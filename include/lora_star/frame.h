@@ -55,7 +55,6 @@ enum ls_frame_type {
 
 /** Fixed header size in bytes */
 #define LS_HDR_SIZE         (sizeof(struct ls_frame_hdr))
-#define LS_HEADER_SIZE      LS_HDR_SIZE /**< Alias for @ref LS_HDR_SIZE */
 /** MIC size in bytes */
 #define LS_MIC_SIZE         4U
 /** Bytes a frame adds to its payload: header and MIC. */
@@ -87,7 +86,8 @@ struct ls_frame {
 	uint8_t *buf;       /**< Pointer to the raw frame buffer */
 	size_t buf_size;    /**< Total size of @p buf in bytes */
 	size_t payload_len; /**< Application payload length in bytes */
-	uint8_t rssi;
+	/** RSSI of the received frame in dBm (negative). */
+	int8_t rssi;
 };
 
 /**

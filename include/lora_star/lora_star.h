@@ -104,8 +104,8 @@ struct ls_ctx {
 	bool always_on_rx;
 
 	/** @cond INTERNAL */
+	/** Events for the LoRa Star thread (struct ls_event). */
 	struct k_msgq _msgq;
-	uint8_t _msgq_buf[CONFIG_LORA_STAR_MSGQ_DEPTH * sizeof(struct ls_frame)];
 	/** Registered frame callbacks; a free entry has a NULL @c cb. */
 	struct ls_frame_handler _handlers[CONFIG_LORA_STAR_MAX_FRAME_CBS];
 	/** Protects @c _handlers; held while the callbacks run. */
@@ -306,7 +306,7 @@ typedef void (*ls_send_cb)(int ret, void *user_data);
  * @param len        Payload length in bytes (0 to @ref LS_MAX_PAYLOAD_SIZE).
  * @param done_cb    Completion callback, or NULL.
  * @param user_data  Opaque pointer forwarded to @p done_cb.
- * @return 0 on success, -ENOMEM if the TX queue is full,
+ * @return 0 if the frame was queued, -ENOMSG if the event queue is full,
  *         -EINVAL on invalid arguments.
  */
 int ls_send_data_async(struct ls_ctx *ctx, uint16_t dst, const uint8_t *data, size_t len,
@@ -328,7 +328,7 @@ int ls_send_data_async(struct ls_ctx *ctx, uint16_t dst, const uint8_t *data, si
  * @param len        Payload length in bytes (0 to @ref LS_MAX_PAYLOAD_SIZE).
  * @param done_cb    Completion callback, or NULL.
  * @param user_data  Opaque pointer forwarded to @p done_cb.
- * @return 0 on success, -ENOMEM if the TX queue is full,
+ * @return 0 if the frame was queued, -ENOMSG if the event queue is full,
  *         -EINVAL on invalid arguments.
  */
 int ls_send_data_ack_async(struct ls_ctx *ctx, uint16_t dst, const uint8_t *data, size_t len,
