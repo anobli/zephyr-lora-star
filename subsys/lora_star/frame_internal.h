@@ -24,37 +24,13 @@
 size_t ls_frame_size(size_t payload_len);
 
 /**
- * @brief Initialise a frame with an existing buffer.
+ * @brief Initialise a frame.
  *
- * Assigns @p buf to the frame so that the typed accessors can be used.
- * The buffer must be at least ls_frame_size(payload_len) bytes.
- * @param frame    Pointer to the frame to initialise.
- * @param payload_len Length of the application payload in bytes.
- * @param buf      Buffer to use for this frame.
- * @param buf_size Size of @p buf in bytes.
- * @return 0 or -ENOMEM if buffer is too small.
+ * Resets @p payload_len to zero.  The embedded buffer is ready for use
+ * immediately via the typed accessors.
+ * @param frame Pointer to the frame to initialise.
  */
-int ls_frame_init(struct ls_frame *frame, size_t payload_len, uint8_t *buf, size_t buf_size);
-
-/**
- * @brief Allocate and initialise a frame on the heap.
- *
- * Allocates a frame struct and a backing buffer large enough to hold a
- * payload of @p payload_len bytes, including the fixed header and MIC.
- * The frame must be released with ls_frame_free() when no longer needed.
- * @param payload_len Length of the application payload in bytes.
- * @return Pointer to the allocated frame, or NULL on allocation failure.
- */
-int ls_frame_alloc_buf(struct ls_frame *frame, size_t payload_len);
-
-/**
- * @brief Free a frame allocated by ls_frame_alloc().
- *
- * Releases the backing buffer and the frame struct.  Passing NULL is safe
- * and has no effect.
- * @param frame Pointer to the frame to free.
- */
-void ls_frame_free_buf(struct ls_frame *frame);
+void ls_frame_init(struct ls_frame *frame);
 
 /**
  * @brief Set the frame type.
@@ -110,15 +86,17 @@ void ls_frame_set_fcnt(struct ls_frame *frame, uint32_t fcnt);
 void ls_frame_set_flags(struct ls_frame *frame, uint8_t flags);
 
 /**
- * @brief Write the payload into the frame buffer.
+ * @brief Write the payload into the frame buffer and record its length.
  *
- * Copies @c frame->payload_len bytes from @p payload into the payload region
- * of the frame.  The length is fixed at initialisation time; pass a buffer of
- * at least that size.
+ * Copies @p len bytes from @p payload into the payload region of the frame
+ * and sets @c frame->payload_len.  For zero-payload frames (e.g. ACK) simply
+ * omit this call; @c payload_len remains 0 after ls_frame_init().
  * @param frame   Pointer to the frame.
- * @param payload Pointer to the payload data to copy (at least @c frame->payload_len bytes).
+ * @param payload Pointer to the payload data to copy (at least @p len bytes).
+ * @param len     Payload length in bytes.
+ * @return 0 on success, -EINVAL if @p len exceeds @ref LS_MAX_PAYLOAD_SIZE.
  */
-void ls_frame_set_payload(struct ls_frame *frame, const uint8_t *payload);
+int ls_frame_set_payload(struct ls_frame *frame, const uint8_t *payload, size_t len);
 
 /**
  * @brief Write the Message Integrity Code (MIC).

@@ -12,10 +12,10 @@
  *
  *   TYPE(1B) | SRC(2B) | DST(2B) | FCNT(4B) | FLAGS(1B) | PAYLOAD(0-114B) | MIC(4B)
  *
- * Callers allocate a buffer (or use ls_frame_alloc()), initialise it with
- * ls_frame_init(), then use the typed accessors to read or write individual
- * fields.  The MIC must be computed over the *encrypted* payload and written
- * last (encrypt-then-MAC).
+ * A frame callback reads the frame it is given with the functions below.
+ * The stack builds the frames it sends itself (frame_internal.h): the payload
+ * of DATA and ACK frames is encrypted, then the MIC is computed over the
+ * header and the encrypted payload.
  */
 
 #ifndef LORA_STAR_LS_FRAME_H
@@ -81,11 +81,10 @@ struct ls_frame_hdr {
 	uint8_t flags; /**< Flag bitmask (combination of LS_FLAG_*) */
 } __packed;
 
-/** Frame handle that pairs a raw byte buffer with its size. */
+/** Frame with embedded storage for the raw on-wire bytes. */
 struct ls_frame {
-	uint8_t *buf;       /**< Pointer to the raw frame buffer */
-	size_t buf_size;    /**< Total size of @p buf in bytes */
-	size_t payload_len; /**< Application payload length in bytes */
+	uint8_t buf[LS_MAX_FRAME_SIZE]; /**< Raw frame buffer */
+	size_t payload_len;             /**< Application payload length in bytes */
 	/** RSSI of the received frame in dBm (negative). */
 	int8_t rssi;
 };
@@ -130,8 +129,8 @@ uint8_t ls_frame_get_flags(struct ls_frame *frame);
  * @brief Get a pointer to the payload region and its length.
  *
  * Sets @p *payload to the start of the payload within the frame buffer and
- * @p *payload_len to @c frame->payload_len (as recorded at initialisation time).
- * The returned pointer is valid for the lifetime of the frame buffer.
+ * @p *payload_len to @c frame->payload_len.  The returned pointer is valid
+ * for the lifetime of the frame.
  * @param frame       Pointer to the frame.
  * @param payload     Output: set to the start of the payload in the buffer, or
  *                    to NULL if @p frame is NULL.  May be NULL.
