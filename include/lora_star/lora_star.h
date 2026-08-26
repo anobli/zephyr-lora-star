@@ -293,9 +293,8 @@ typedef void (*ls_send_cb)(int ret, void *user_data);
 /**
  * @brief Send a DATA frame without waiting for an acknowledgement (async).
  *
- * Copies @p data into an internal TX queue and returns immediately.
- * @p done_cb is invoked from the TX thread once the frame has been
- * transmitted (or on failure).
+ * Copies @p data into the event queue and returns immediately.  @p done_cb is
+ * called from the LoRa Star thread once the frame has been transmitted (or on failure).
  *
  * Safe to call from any context including ISRs, GPIO callbacks, and the
  * system workqueue.
@@ -315,9 +314,10 @@ int ls_send_data_async(struct ls_ctx *ctx, uint16_t dst, const uint8_t *data, si
 /**
  * @brief Send a DATA frame and wait for an ACK (async).
  *
- * Copies @p data into an internal TX queue and returns immediately.
- * @p done_cb is invoked from the TX thread with the result (0 on ACK,
- * -ETIMEDOUT after all retries, negative errno on other failures).
+ * Convenience wrapper around ls_send_async().  Copies @p data into the
+ * internal TX queue and returns immediately.  @p done_cb is invoked from the
+ * LoRa Star thread with the result (0 on ACK received, -ETIMEDOUT after all
+ * retries, negative errno on other failures).
  *
  * Safe to call from any context including ISRs, GPIO callbacks, and the
  * system workqueue.
