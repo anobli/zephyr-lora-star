@@ -16,6 +16,23 @@
 /** AES-128 block size; CTR mode requires a full-block IV. */
 #define LS_CTR_NONCE_SIZE 16U
 
+/**
+ * @brief Run AES-128-CTR over a buffer in-place.
+ *
+ * Encryption and decryption are the same computation in CTR mode; @p encrypt
+ * selects the PSA operation.  Used for the payload of the frames
+ * (@ref ls_frame_encrypt(), @ref ls_frame_decrypt()) and for the network key
+ * in a JOIN_ACCEPT.
+ *
+ * The same key and nonce must never encrypt two different contents.
+ *
+ * @param buf     Buffer to encrypt or decrypt in-place.
+ * @param len     Length of @p buf in bytes, up to @ref LS_MAX_PAYLOAD_SIZE.
+ * @param key     16-byte key.
+ * @param nonce   16-byte CTR nonce/IV block.
+ * @param encrypt Non-zero for encryption, zero for decryption.
+ * @return 0 or a negative number in case of error.
+ */
 int ls_crypto_ctr(uint8_t *buf, size_t len, const uint8_t key[LS_NETWORK_KEY_SIZE],
 		  const uint8_t nonce[LS_CTR_NONCE_SIZE], int encrypt);
 

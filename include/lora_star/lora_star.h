@@ -130,6 +130,13 @@ struct ls_ctx {
  */
 struct ls_ctx *ls_init(const struct device *lora_dev);
 
+/**
+ * @brief Get the LoRa Star protocol context.
+ *
+ * @return Pointer to the static @ref ls_ctx instance, initialised by @ref ls_init().
+ */
+struct ls_ctx *ls_get_ctx(void);
+
 #ifdef CONFIG_LORA_STAR_COORDINATOR
 
 /* Coordinator context, see lora_star/coord.h. */
@@ -141,7 +148,7 @@ struct ls_coord_ctx;
  * Stored in Settings under `ls/coord/node/<addr>` and mirrored in the
  * in-RAM node table.  @c fcnt_last is the anti-replay checkpoint for this
  * node, enforced on every received uplink by @ref ls_coord_replay_check().
- * Populated either by pairing (@ref ls_pairing_coord_init()) or directly via
+ * Populated either by pairing (ls_pairing_coord_init()) or directly via
  * @c ls_coord_add_node() for nodes provisioned out of band.
  */
 struct ls_node_record {
@@ -191,6 +198,13 @@ int ls_init_coord(struct ls_ctx *ctx);
  * @return true if paired, false otherwise.
  */
 bool ls_is_paired(const struct ls_ctx *ctx);
+
+/**
+ * @brief Check whether the network key has been set.
+ *
+ * @param ctx  LoRa Star context.
+ * @return true if @p ctx->network_key has been set, false otherwise.
+ */
 bool ls_is_network_key_set(const struct ls_ctx *ctx);
 
 /**

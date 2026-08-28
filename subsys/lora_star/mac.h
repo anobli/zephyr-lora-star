@@ -13,6 +13,15 @@
 
 #include <lora_star/mac.h>
 
+/**
+ * @brief Initialise the MAC layer.
+ *
+ * Initialises the radio (ls_radio_init()).  Called once by @ref ls_init(),
+ * before any send or receive operation.
+ *
+ * @param ctx  LoRa Star context.
+ * @return 0 on success, negative errno on failure.
+ */
 int ls_mac_init(struct ls_ctx *ctx);
 
 /**
