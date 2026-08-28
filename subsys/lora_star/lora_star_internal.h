@@ -46,11 +46,11 @@ void ls_set_own_addr(struct ls_ctx *ctx, uint16_t addr);
  *
  * Frame type determines MAC behaviour:
  *
- * - DATA / ACK: stamps FCNT from @p ctx->fcnt (post-increment), AES-128-CTR
- *   encrypts the payload, then AES-CMAC signs the frame.  Pass NULL for @p key
- *   to use @p ctx->network_key.
+ * - DATA / ACK: stamps FCNT from @p ctx->fcnt (pre-increment, so the first
+ *   value sent is 1), AES-128-CTR encrypts the payload, then AES-CMAC signs
+ *   the frame.  Pass NULL for @p key to use @p ctx->network_key.
  *
- * - JOIN_ACCEPT: stamps FCNT from @p ctx->fcnt (post-increment), then
+ * - JOIN_ACCEPT: stamps FCNT from @p ctx->fcnt (pre-increment), then
  *   AES-CMAC signs the frame with @p key.  No encryption.
  *
  * - JOIN_REQ: leaves FCNT at 0 (caller convention), then AES-CMAC signs
