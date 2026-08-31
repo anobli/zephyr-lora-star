@@ -86,7 +86,14 @@ struct ls_ctx {
 
 	bool addr_found;
 
-	/** Monotonic TX frame counter, stamped as FCNT on every transmitted frame. */
+	/**
+	 * Monotonic TX frame counter, stamped as FCNT on every transmitted frame.
+	 *
+	 * Persisted periodically by ls_mac_send() (every
+	 * @c CONFIG_LORA_STAR_FCNT_REBOOT_INCREMENT increments) so that the
+	 * reboot guard applied in @ref ls_init() is always sufficient to keep
+	 * FCNT strictly ahead of the last value a peer actually accepted.
+	 */
 	uint32_t fcnt;
 
 	/** Network key used by the MAC layer to encrypt and sign DATA and ACK frames. */
@@ -111,6 +118,7 @@ struct ls_ctx {
 	/** Protects @c _handlers; held while the callbacks run. */
 	struct k_mutex _handlers_lock;
 	uint32_t _rx_fcnt_last;
+	uint32_t _fcnt_saved;
 	/** @endcond */
 };
 
@@ -147,7 +155,7 @@ struct ls_coord_ctx;
  *
  * Stored in Settings under `ls/coord/node/<addr>` and mirrored in the
  * in-RAM node table.  @c fcnt_last is the anti-replay checkpoint for this
- * node, enforced on every received uplink by @ref ls_coord_replay_check().
+ * node, enforced on every received uplink by ls_coord_replay_check().
  * Populated either by pairing (ls_pairing_coord_init()) or directly via
  * @c ls_coord_add_node() for nodes provisioned out of band.
  */

@@ -16,6 +16,7 @@
 #include <lora_star/mac.h>
 #include <lora_star/coord.h>
 
+#include "coord_internal.h"
 #include "event.h"
 #include "frame_internal.h"
 #include "lora_star_internal.h"
@@ -101,6 +102,7 @@ struct ls_ctx *ls_init(const struct device *lora_dev)
 	memset(ctx->_handlers, 0, sizeof(ctx->_handlers));
 
 	ctx->_rx_fcnt_last = 0;
+	ctx->_fcnt_saved = 0;
 	k_mutex_init(&ctx->_handlers_lock);
 
 	ret = ls_mac_init(ctx);

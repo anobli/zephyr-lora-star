@@ -36,6 +36,7 @@
 #include <lora_star/lora_star.h>
 #include <lora_star/mac.h>
 #include <lora_star/coord.h>
+#include <lora_star/pairing.h>
 #include <lora_star/pairing_button.h>
 
 LOG_MODULE_REGISTER(gpio_mirror, LOG_LEVEL_INF);

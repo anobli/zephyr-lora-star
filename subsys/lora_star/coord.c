@@ -7,6 +7,7 @@
 
 #include <lora_star/coord.h>
 
+#include "coord_internal.h"
 #include "storage.h"
 
 #include <zephyr/logging/log.h>

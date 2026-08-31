@@ -8,6 +8,7 @@
 #include <string.h>
 #include <errno.h>
 #include <lora_star/frame.h>
+#include <lora_star/pairing.h>
 #include "frame_internal.h"
 #include "pairing_internal.h"
 

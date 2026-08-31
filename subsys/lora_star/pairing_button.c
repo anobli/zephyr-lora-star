@@ -15,8 +15,9 @@
 #include <zephyr/logging/log.h>
 
 #include <lora_star/lora_star.h>
-#include "pairing_internal.h"
+#include <lora_star/pairing.h>
 #include <lora_star/pairing_button.h>
+#include "pairing_internal.h"
 
 LOG_MODULE_REGISTER(ls_pairing_button, CONFIG_LORA_STAR_LOG_LEVEL);
 

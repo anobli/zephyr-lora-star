@@ -17,7 +17,9 @@
 #include <lora_star/lora_star.h>
 #include <lora_star/mac.h>
 #include <lora_star/coord.h>
+#include <lora_star/pairing.h>
 
+#include "coord_internal.h"
 #include "crypto.h"
 #include "event.h"
 #include "lora_star_internal.h"
