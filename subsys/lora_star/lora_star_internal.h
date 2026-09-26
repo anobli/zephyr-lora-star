@@ -16,9 +16,10 @@
 /**
  * @brief Set the network key.
  *
- * Called by the pairing application after the network key has been received and
- * decrypted from the JOIN_ACCEPT.  The key is subsequently used by the MAC layer
- * to encrypt and sign DATA and ACK frames.
+ * Called by the pairing application after the network key has been received
+ * and decrypted from the JOIN_ACCEPT. The key is subsequently used to
+ * bootstrap the rejoin handshake (see lora_star/rejoin.h) — not for DATA/ACK
+ * traffic directly, which uses a session key derived during that handshake.
  *
  * @param ctx  LoRa Star context.
  * @param key  16-byte network key.
@@ -48,13 +49,20 @@ void ls_set_own_addr(struct ls_ctx *ctx, uint16_t addr);
  *
  * - DATA / ACK: stamps FCNT from @p ctx->fcnt (pre-increment, so the first
  *   value sent is 1), AES-128-CTR encrypts the payload, then AES-CMAC signs
- *   the frame.  Pass NULL for @p key to use @p ctx->network_key.
+ *   the frame.  Pass NULL for @p key to sign/encrypt with @p dst's current
+ *   session key, resolved automatically (the node's own session key when
+ *   sending to the coordinator, or the addressed node's session key when
+ *   the coordinator is sending) — fails with -ENOTCONN if no session is
+ *   active yet for that peer.
  *
- * - JOIN_ACCEPT: stamps FCNT from @p ctx->fcnt (pre-increment), then
- *   AES-CMAC signs the frame with @p key.  No encryption.
+ * - JOIN_ACCEPT / REJOIN_ACCEPT: stamps FCNT from @p ctx->fcnt
+ *   (pre-increment), then AES-CMAC signs the frame with @p key, which must
+ *   be supplied explicitly (there is no destination session to resolve yet
+ *   — that is what these frames are establishing).  No encryption.
  *
- * - JOIN_REQ: leaves FCNT at 0 (caller convention), then AES-CMAC signs
- *   the frame with @p key.  No encryption.
+ * - JOIN_REQ / REJOIN_REQ: leaves FCNT at 0 (caller convention), then
+ *   AES-CMAC signs the frame with @p key (also required explicitly).  No
+ *   encryption.
  *
  * @p src, @p dst, and @p flags are written into the frame header verbatim.
  * Pass @p ctx->own_addr as @p src for DATA and ACK frames.
@@ -66,9 +74,9 @@ void ls_set_own_addr(struct ls_ctx *ctx, uint16_t addr);
  * @param flags       Frame flags byte (combination of LS_FLAG_* constants).
  * @param payload     Payload buffer, or NULL when @p payload_len is 0.
  * @param payload_len Payload length in bytes (0 to @ref LS_MAX_PAYLOAD_SIZE).
- * @param key         Signing/encryption key.  NULL falls back to
- *                    @p ctx->network_key (valid only for DATA and ACK);
- *                    must be non-NULL for JOIN frames.
+ * @param key         Signing/encryption key.  NULL resolves @p dst's session
+ *                    key automatically (valid only for DATA and ACK); must
+ *                    be non-NULL for JOIN/REJOIN frames.
  * @param want_resp   When true, arm the retry timer and wait for a response.
  * @param resp_type   Expected response frame type; ignored when !want_resp.
  * @param resp_src    Expected response source address (@ref LS_BCAST_ADDR matches any).
@@ -78,6 +86,7 @@ void ls_set_own_addr(struct ls_ctx *ctx, uint16_t addr);
  *                    May be NULL.
  * @param user_data   Forwarded to @p done_cb.
  * @return 0 if the event was enqueued, -ENOMEM if the TX queue is full,
+ *         -ENOTCONN if @p key is NULL and @p dst has no active session,
  *         -EINVAL on invalid arguments.
  */
 int ls_send_async(struct ls_ctx *ctx, enum ls_frame_type type, uint16_t src, uint16_t dst,

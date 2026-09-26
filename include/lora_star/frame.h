@@ -47,6 +47,14 @@ enum ls_frame_type {
 	LS_TYPE_DATA = 0x03,
 	/** Acknowledgement frame */
 	LS_TYPE_ACK = 0x04,
+	/** Session (re)establishment request from an already-keyed node */
+	LS_TYPE_REJOIN_REQ = 0x05,
+	/** Session (re)establishment response from coordinator */
+	LS_TYPE_REJOIN_ACCEPT = 0x06,
+	/** Coordinator notice: DATA/ACK rejected, sender should rejoin */
+	LS_TYPE_SESSION_UNKNOWN = 0x07,
+	/** Coordinator boot broadcast: all nodes should rejoin */
+	LS_TYPE_COORD_HELLO = 0x08,
 };
 
 /* FLAGS bits */

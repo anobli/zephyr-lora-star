@@ -456,6 +456,7 @@ ZTEST(lora_star_callbacks, test_null_arguments)
 	zassert_is_null(ls_register_frame_cb(g_ctx, &filter, NULL, NULL));
 	ls_unregister_frame_cb(NULL, NULL);
 	zassert_false(ls_is_network_key_set(NULL));
+	zassert_false(ls_is_session_active(NULL));
 #ifdef CONFIG_LORA_STAR_COORDINATOR
 	zassert_equal(ls_init_coord(NULL), -EINVAL);
 #endif

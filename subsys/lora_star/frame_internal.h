@@ -83,9 +83,9 @@ void ls_frame_set_dst(struct ls_frame *frame, uint16_t dst);
 /**
  * @brief Set the frame counter.
  *
- * The frame counter must be strictly monotonic per sender and must persist
- * across reboots (add @c FCNT_REBOOT_INCREMENT after a restore) to prevent
- * replay attacks.
+ * The frame counter must be strictly monotonic per sender within a session.
+ * Replay protection across reboots comes from the session key changing on
+ * every rejoin (see lora_star/rejoin.h), not from FCNT itself persisting.
  * @param frame Pointer to the frame.
  * @param fcnt  Frame counter value to write.
  */

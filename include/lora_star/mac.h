@@ -12,9 +12,14 @@
  * @brief Start asynchronous frame reception.
  *
  * Configures the radio for async RX.  Each received frame is validated: DATA
- * and ACK frames have their MIC verified (frames with an invalid MIC are
- * silently dropped) and their payload decrypted before being pushed into
- * @p ctx->_msgq.  JOIN_REQ and JOIN_ACCEPT frames are pushed as-is.
+ * and ACK frames are matched to the sender's current session key, have their
+ * MIC verified (frames with an invalid MIC are silently dropped) and their
+ * payload decrypted before being pushed into @p ctx->_msgq.  A DATA/ACK
+ * frame with no matching session is dropped; if this is the coordinator and
+ * the sender is a known node, a SESSION_UNKNOWN notice is sent back (see
+ * lora_star/rejoin.h) instead of decrypting.  JOIN/REJOIN/SESSION_UNKNOWN/
+ * COORD_HELLO frames are pushed as-is, unauthenticated at this layer — each
+ * handler verifies its own MIC.
  *
  * @param ctx  LoRa Star context.
  * @return 0 on success, negative errno on failure.
