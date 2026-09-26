@@ -25,6 +25,7 @@
 #include "frame_internal.h"
 #include "lora_star_internal.h"
 #include "mac.h"
+#include "rejoin_internal.h"
 #include "storage.h"
 
 LOG_MODULE_REGISTER(lora_star, CONFIG_LORA_STAR_LOG_LEVEL);

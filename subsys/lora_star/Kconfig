@@ -5,6 +5,7 @@ menu "LoRa Star Protocol"
 
 config LORA_STAR
 	bool "LoRa Star protocol library"
+	depends on LORA
 	depends on MBEDTLS
 	depends on MBEDTLS_BUILTIN
 	depends on PSA_CRYPTO
@@ -30,7 +31,6 @@ if LORA_STAR
 
 choice LORA_STAR_ROLE
 	prompt "LoRa Star device role"
-	depends on LORA
 	default LORA_STAR_ROLE_COORDINATOR
 	help
 	  Select which role(s) this device builds.  Exactly one coordinator
