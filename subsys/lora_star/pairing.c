@@ -10,7 +10,6 @@
 #include <mbedtls/constant_time.h>
 
 #include <zephyr/kernel.h>
-#include <zephyr/drivers/hwinfo.h>
 #include <zephyr/logging/log.h>
 #include <zephyr/random/random.h>
 #include <zephyr/sys/byteorder.h>
@@ -652,7 +651,7 @@ static int ls_pairing_trigger_node(struct ls_ctx *ctx, ls_pairing_cb cb, void *u
 		return -EALREADY;
 	}
 
-	hwinfo_get_device_id(trigger_node_ctx.dev_eui, LS_DEV_EUI_SIZE);
+	ls_get_dev_eui(trigger_node_ctx.dev_eui);
 
 	LOG_INF("Starting pairing");
 	return ls_pairing_node_start(ctx, &trigger_node_ctx, cb, user_data);

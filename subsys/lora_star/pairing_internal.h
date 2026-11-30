@@ -138,7 +138,7 @@ int ls_pairing_coord_start(struct ls_coord_pairing_ctx *pair_ctx, ls_pairing_cb 
 /**
  * @brief Node-side pairing context.
  *
- * The caller must populate @c dev_eui (e.g. via @c hwinfo_get_device_id())
+ * The caller must populate @c dev_eui (e.g. via @ref ls_get_dev_eui())
  * before calling @ref ls_pairing_node_start(), which sets the other fields.
  */
 struct ls_node_pairing_ctx {

@@ -16,7 +16,6 @@
 #include <lora_star/coord.h>
 #include <lora_star/rejoin.h>
 #ifdef CONFIG_LORA_STAR_NODE
-#include <zephyr/drivers/hwinfo.h>
 #endif
 
 #include "coord_internal.h"
@@ -394,7 +393,7 @@ static int ls_recovery_notice_cb(struct ls_ctx *ctx, struct ls_frame *frame, voi
 	LOG_INF("%s received — rejoining",
 		type == LS_TYPE_COORD_HELLO ? "COORD_HELLO" : "SESSION_UNKNOWN");
 
-	hwinfo_get_device_id(dev_eui, sizeof(dev_eui));
+	ls_get_dev_eui(dev_eui);
 	ret = ls_rejoin_start(ctx, dev_eui, NULL, NULL);
 	if (ret < 0 && ret != -EBUSY) {
 		LOG_WRN("Rejoin failed to start: %d", ret);
