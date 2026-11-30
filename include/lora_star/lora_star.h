@@ -569,4 +569,15 @@ int ls_send_data_ack_async(struct ls_ctx *ctx,
 			   uint16_t dst, const uint8_t *data, size_t len,
 			   ls_send_cb done_cb, void *user_data);
 
+/**
+ * @brief Perform a factory reset
+ *
+ * Perform a factory reset.
+ * This erases all settings and saved data.
+ * This should be in same state as a new and unused device.
+ *
+ * If CONFIG_REBOOT is enabled, this should reboot the device.
+ */
+int ls_factory_reset(void);
+
 #endif /* LORA_STAR_H */
