@@ -496,4 +496,17 @@ int ls_send_data_async(struct ls_ctx *ctx, uint16_t dst, const uint8_t *data, si
 int ls_send_data_ack_async(struct ls_ctx *ctx, uint16_t dst, const uint8_t *data, size_t len,
 			   ls_send_cb done_cb, void *user_data);
 
+/**
+ * @brief Perform a factory reset.
+ *
+ * Erases what the device saved: its network key, its address and the node
+ * table (coordinator).
+ *
+ * With @c CONFIG_REBOOT, the device then reboots and this does not return.
+ * Without it, the state in RAM stays in use until the next reboot.
+ *
+ * @return 0.  A Settings key that could not be erased is ignored.
+ */
+int ls_factory_reset(void);
+
 #endif /* LORA_STAR_H */

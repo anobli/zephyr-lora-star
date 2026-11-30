@@ -8,6 +8,7 @@
 #include <string.h>
 #include <stdlib.h>
 #include <zephyr/settings/settings.h>
+#include <zephyr/sys/reboot.h>
 #include <zephyr/logging/log.h>
 #include "storage.h"
 
@@ -220,3 +221,31 @@ int ls_storage_coord_save_node(uint16_t short_addr, const struct ls_node_record 
 	return settings_save_one(key, rec, sizeof(*rec));
 }
 #endif
+
+int ls_factory_reset(void)
+{
+	int count = 0;
+
+	settings_delete(KEY_COMMON_ADDR);
+	settings_delete(KEY_COMMON_NETKEY);
+	settings_delete(KEY_COORD_NEXT_ADDR);
+
+#ifdef CONFIG_LORA_STAR_COORDINATOR
+	if (g_coord.next_addr) {
+		count = *g_coord.next_addr;
+	}
+#endif
+
+	for (int i = 0; i < count; i++) {
+		char key[32];
+
+		snprintf(key, sizeof(key), KEY_COORD_NODE_FMT, i);
+		settings_delete(key);
+	}
+
+#ifdef CONFIG_REBOOT
+	sys_reboot(SYS_REBOOT_COLD);
+#endif
+
+	return 0;
+}
