@@ -1,0 +1,20 @@
+/*
+ * Three radios in one process. Each instance has its own sockets, so on the
+ * simulated channel they behave exactly like three separate processes.
+ */
+/ {
+	radio_a: lora-udp-a {
+		compatible = "zephyr,lora-udp";
+		status = "okay";
+	};
+
+	radio_b: lora-udp-b {
+		compatible = "zephyr,lora-udp";
+		status = "okay";
+	};
+
+	radio_c: lora-udp-c {
+		compatible = "zephyr,lora-udp";
+		status = "okay";
+	};
+};

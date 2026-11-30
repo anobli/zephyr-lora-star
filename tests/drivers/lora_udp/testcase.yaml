@@ -1,0 +1,15 @@
+common:
+  tags:
+    - lora_star
+    - lora_udp
+  platform_allow:
+    - native_sim
+    - native_sim/native/64
+  integration_platforms:
+    - native_sim
+tests:
+  lora_star.drivers.lora_udp: {}
+  lora_star.drivers.lora_udp.bad_group:
+    extra_configs:
+      - CONFIG_TEST_LORA_UDP_EXPECT_INIT_FAIL=y
+      - CONFIG_NATIVE_EXTRA_CMDLINE_ARGS="--lora-udp-group=10.0.0.1"

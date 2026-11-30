@@ -1,0 +1,7 @@
+config TEST_LORA_UDP_EXPECT_INIT_FAIL
+	bool "Expect every lora_udp radio to fail initialisation"
+	help
+	  Set by the scenario that passes an invalid --lora-udp-group, to
+	  check that the driver refuses it instead of the normal test suite.
+
+source "Kconfig.zephyr"
