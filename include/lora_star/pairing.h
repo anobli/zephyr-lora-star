@@ -17,47 +17,66 @@
 #include <lora_star/frame.h>
 #include <lora_star/coord.h>
 
-/*
- * Coordinator side
- */
-
-#ifdef CONFIG_LORA_STAR_COORDINATOR
-
 /**
- * @brief Callback invoked when a node successfully completes pairing.
+ * @brief Callback invoked once when a pairing attempt ends.
  *
- * Called from the LoRa Star thread after JOIN_ACCEPT has been transmitted and
- * the node record has been persisted to storage.
+ * Given when pairing is started (@ref ls_pairing_trigger(),
+ * ls_pairing_coord_start(), ls_pairing_node_start()) and bound to
+ * that attempt: it cannot be changed while pairing runs, and it is called
+ * exactly once, after the attempt is over, so it may start a new one.
+ *
+ * On a coordinator, @p result is 0 when a node joined (JOIN_ACCEPT sent,
+ * node record persisted), -ETIMEDOUT when the window closed with no join,
+ * or another negative errno on failure.  @p short_addr and @p dev_eui are
+ * those of the joined node.
+ *
+ * On a node, @p result is 0 on success, -ETIMEDOUT if all retries were
+ * exhausted, or another negative errno on failure.  @p short_addr is the
+ * address assigned by the coordinator, and @p dev_eui is the node's own.
  *
  * @param ctx        LoRa Star context.
- * @param short_addr ShortAddr assigned to the new (or re-paired) node.
- * @param dev_eui    Node DevEUI (8 bytes).  Valid only for the duration of the call.
- * @param user_data  Opaque pointer supplied at ls_pairing_coord_init() time.
+ * @param result     0 on success, negative errno on failure.
+ * @param short_addr Assigned ShortAddr; @ref LS_BCAST_ADDR on failure.
+ * @param dev_eui    DevEUI of the paired node (8 bytes), or NULL on failure.
+ *                   Valid only for the duration of the call.
+ * @param user_data  Opaque pointer given with the callback.
  */
-typedef void (*ls_pairing_join_cb)(struct ls_ctx *ctx, uint16_t short_addr,
-				   const uint8_t dev_eui[LS_DEV_EUI_SIZE], void *user_data);
-
-#endif /* CONFIG_LORA_STAR_COORDINATOR */
-
-/*
- * Node side
- */
-
-#ifdef CONFIG_LORA_STAR_NODE
+typedef void (*ls_pairing_cb)(struct ls_ctx *ctx, int result, uint16_t short_addr,
+			      const uint8_t *dev_eui, void *user_data);
 
 /**
- * @brief Callback invoked when node pairing completes (success or failure).
+ * @brief Start pairing in this device's role.
  *
- * Called from the internal pairing thread, not from the LoRa Star protocol
- * thread.  The result is 0 on success, -ETIMEDOUT if all retries were
- * exhausted, or another negative errno on hard failure.
+ * Opens the pairing window on a coordinator, or broadcasts a JOIN_REQ on a
+ * node.  In dual-role builds the role comes from @ref ls_pairing_set_role().
+ * This is what the pairing button and the "lora_star pair" shell command
+ * call; applications starting pairing themselves should use it too.
  *
- * @param ctx       LoRa Star context.
- * @param result    0 on success, negative errno on failure.
- * @param user_data Opaque pointer supplied in ls_node_pairing_ctx.
+ * Thread-safe; must not be called from an ISR.
+ *
+ * @param cb         Called once when this attempt ends; may be NULL.
+ * @param user_data  Forwarded to @p cb.
+ * @return 0 on success (@p cb will be called), -EALREADY if pairing is
+ *         already in progress (@p cb will not be called), negative errno on
+ *         other failure (@p cb will not be called).
  */
-typedef void (*ls_pairing_node_done_cb)(struct ls_ctx *ctx, int result, void *user_data);
+int ls_pairing_trigger(ls_pairing_cb cb, void *user_data);
 
-#endif /* CONFIG_LORA_STAR_NODE */
+#if defined(CONFIG_LORA_STAR_COORDINATOR) && defined(CONFIG_LORA_STAR_NODE)
+
+/**
+ * @brief Set the role @ref ls_pairing_trigger() pairs as.
+ *
+ * Required only for dual-role builds (@c CONFIG_LORA_STAR_ROLE_DUAL), where
+ * the role is chosen at runtime and cannot be inferred from @p ls_ctx::own_addr
+ * (an unpaired node also sits at @ref LS_COORD_ADDR). Call once, as soon as
+ * the application has decided its own role.
+ *
+ * @param is_coordinator  True to open a pairing window, false to broadcast a
+ *                        JOIN_REQ.
+ */
+void ls_pairing_set_role(bool is_coordinator);
+
+#endif /* CONFIG_LORA_STAR_COORDINATOR && CONFIG_LORA_STAR_NODE */
 
 #endif /* LORA_STAR_PAIRING_H */

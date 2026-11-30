@@ -21,11 +21,16 @@ static struct ls_ctx *ctx;
  * Application callbacks
  */
 
-static void on_join(struct ls_ctx *ls, uint16_t short_addr, const uint8_t dev_eui[LS_DEV_EUI_SIZE],
-		    void *user_data)
+static __maybe_unused void on_pairing_done(struct ls_ctx *ls, int result, uint16_t short_addr,
+					   const uint8_t *dev_eui, void *user_data)
 {
 	ARG_UNUSED(ls);
 	ARG_UNUSED(user_data);
+
+	if (result < 0) {
+		LOG_INF("Pairing window closed: %d", result);
+		return;
+	}
 
 	LOG_INF("New node: addr=0x%04x EUI=%02x%02x%02x%02x%02x%02x%02x%02x", short_addr,
 		dev_eui[0], dev_eui[1], dev_eui[2], dev_eui[3], dev_eui[4], dev_eui[5], dev_eui[6],
@@ -74,7 +79,9 @@ int main(void)
 		return ret;
 	}
 
-	ls_pairing_button_set_join_cb(on_join, NULL);
+#ifdef CONFIG_LORA_STAR_PAIRING_BUTTON
+	ls_pairing_button_set_cb(on_pairing_done, NULL);
+#endif
 
 	ls_register_data_cb(ctx, LS_BCAST_ADDR, on_data, NULL);
 

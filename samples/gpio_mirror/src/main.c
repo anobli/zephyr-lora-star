@@ -185,11 +185,16 @@ static void coord_send_state(uint8_t state)
 	}
 }
 
-static void coord_on_join(struct ls_ctx *ls, uint16_t short_addr,
-			  const uint8_t dev_eui[LS_DEV_EUI_SIZE], void *user_data)
+static __maybe_unused void coord_on_join(struct ls_ctx *ls, int result, uint16_t short_addr,
+					 const uint8_t *dev_eui, void *user_data)
 {
 	ARG_UNUSED(ls);
 	ARG_UNUSED(user_data);
+
+	if (result < 0) {
+		LOG_INF("Pairing window closed: %d", result);
+		return;
+	}
 
 	LOG_INF("Node joined: addr=0x%04x EUI=%02x%02x%02x%02x%02x%02x%02x%02x", short_addr,
 		dev_eui[0], dev_eui[1], dev_eui[2], dev_eui[3], dev_eui[4], dev_eui[5], dev_eui[6],
@@ -338,7 +343,9 @@ static int coord_init(const struct device *lora_dev)
 		return ret;
 	}
 
-	ls_pairing_button_set_join_cb(coord_on_join, NULL);
+#ifdef CONFIG_LORA_STAR_PAIRING_BUTTON
+	ls_pairing_button_set_cb(coord_on_join, NULL);
+#endif
 
 	ls_register_data_cb(g_ctx, LS_BCAST_ADDR, coord_on_recv, NULL);
 
@@ -414,9 +421,12 @@ static int node_on_recv(struct ls_ctx *ls, struct ls_frame *frame, void *user_da
 	return 0;
 }
 
-static void node_pairing_done(struct ls_ctx *ctx, int result, void *user_data)
+static __maybe_unused void node_pairing_done(struct ls_ctx *ctx, int result, uint16_t short_addr,
+					     const uint8_t *dev_eui, void *user_data)
 {
 	ARG_UNUSED(ctx);
+	ARG_UNUSED(short_addr);
+	ARG_UNUSED(dev_eui);
 	ARG_UNUSED(user_data);
 
 	if (result < 0) {
@@ -434,7 +444,9 @@ static int node_init(const struct device *lora_dev)
 		return -EIO;
 	}
 
-	ls_pairing_button_set_done_cb(node_pairing_done, NULL);
+#ifdef CONFIG_LORA_STAR_PAIRING_BUTTON
+	ls_pairing_button_set_cb(node_pairing_done, NULL);
+#endif
 
 	ls_register_data_cb(g_ctx, LS_BCAST_ADDR, node_on_recv, NULL);
 
@@ -478,7 +490,7 @@ int main(void)
 		g_is_coord ? "active" : "inactive");
 
 	/* Tell the pairing-button driver which role to trigger on press. */
-	ls_pairing_button_set_role(g_is_coord);
+	ls_pairing_set_role(g_is_coord);
 
 	ret = g_is_coord ? coord_init(lora_dev) : node_init(lora_dev);
 	if (ret < 0) {

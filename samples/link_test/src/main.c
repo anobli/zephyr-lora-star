@@ -164,11 +164,16 @@ static void stats_work_fn(struct k_work *work)
 	k_work_schedule(&g_stats_work, K_SECONDS(CONFIG_LORA_STAR_LINK_TEST_STATS_S));
 }
 
-static void coord_on_join(struct ls_ctx *ls, uint16_t short_addr,
-			  const uint8_t dev_eui[LS_DEV_EUI_SIZE], void *user_data)
+static __maybe_unused void coord_on_join(struct ls_ctx *ls, int result, uint16_t short_addr,
+					 const uint8_t *dev_eui, void *user_data)
 {
 	ARG_UNUSED(ls);
 	ARG_UNUSED(user_data);
+
+	if (result < 0) {
+		LOG_INF("Pairing window closed: %d", result);
+		return;
+	}
 
 	LOG_INF("Node joined: addr=0x%04x EUI=%02x%02x%02x%02x%02x%02x%02x%02x", short_addr,
 		dev_eui[0], dev_eui[1], dev_eui[2], dev_eui[3], dev_eui[4], dev_eui[5], dev_eui[6],
@@ -201,7 +206,9 @@ static int coord_init(const struct device *lora_dev)
 		return ret;
 	}
 
-	ls_pairing_button_set_join_cb(coord_on_join, NULL);
+#ifdef CONFIG_LORA_STAR_PAIRING_BUTTON
+	ls_pairing_button_set_cb(coord_on_join, NULL);
+#endif
 
 	/* Restore peer address from a previous session if available. */
 	coord = ls_coord_get();
@@ -239,9 +246,12 @@ static const struct gpio_dt_spec status_led = GPIO_DT_SPEC_GET(DT_ALIAS(led0), g
 #define HAVE_STATUS_LED 0
 #endif
 
-static void node_pairing_done(struct ls_ctx *ctx, int result, void *user_data)
+static __maybe_unused void node_pairing_done(struct ls_ctx *ctx, int result, uint16_t short_addr,
+					     const uint8_t *dev_eui, void *user_data)
 {
 	ARG_UNUSED(ctx);
+	ARG_UNUSED(short_addr);
+	ARG_UNUSED(dev_eui);
 	ARG_UNUSED(user_data);
 
 	if (result < 0) {
@@ -277,7 +287,9 @@ static int node_init(const struct device *lora_dev)
 		return -EIO;
 	}
 
-	ls_pairing_button_set_done_cb(node_pairing_done, NULL);
+#ifdef CONFIG_LORA_STAR_PAIRING_BUTTON
+	ls_pairing_button_set_cb(node_pairing_done, NULL);
+#endif
 
 #if HAVE_STATUS_LED
 	if (device_is_ready(status_led.port)) {
@@ -318,7 +330,7 @@ int main(void)
 		IS_ENABLED(CONFIG_LORA_STAR_LINK_TEST_COORDINATOR) ? "COORDINATOR" : "NODE");
 
 	/* Tell the pairing-button driver which role to trigger on press. */
-	ls_pairing_button_set_role(IS_ENABLED(CONFIG_LORA_STAR_LINK_TEST_COORDINATOR));
+	ls_pairing_set_role(IS_ENABLED(CONFIG_LORA_STAR_LINK_TEST_COORDINATOR));
 
 #if IS_ENABLED(CONFIG_LORA_STAR_LINK_TEST_COORDINATOR)
 	ret = coord_init(lora_dev);

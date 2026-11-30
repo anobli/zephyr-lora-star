@@ -10,6 +10,7 @@
 #include <mbedtls/constant_time.h>
 
 #include <zephyr/kernel.h>
+#include <zephyr/drivers/hwinfo.h>
 #include <zephyr/logging/log.h>
 #include <zephyr/random/random.h>
 #include <zephyr/sys/byteorder.h>
@@ -183,12 +184,30 @@ static int ls_pairing_hkdf_pairing_key(const uint8_t shared[LS_PUBKEY_SIZE],
 
 #ifdef CONFIG_LORA_STAR_COORDINATOR
 
-static void ls_pairing_close_window(struct ls_coord_pairing_ctx *pair_ctx)
+/*
+ * Close the window and report its outcome.  short_addr/dev_eui identify the
+ * joined node when result is 0.  The callback is detached before it runs, so
+ * it may open a new window.
+ */
+static void ls_pairing_close_window(struct ls_coord_pairing_ctx *pair_ctx, int result,
+				    uint16_t short_addr, const uint8_t *dev_eui)
 {
+	ls_pairing_cb cb = pair_ctx->_cb;
+	void *cb_ud = pair_ctx->_cb_ud;
+
 	ls_unregister_frame_cb(pair_ctx->_ctx, pair_ctx->_join_req_hdl);
 	pair_ctx->_join_req_hdl = NULL;
 	pair_ctx->_pairing_open = false;
+	k_work_cancel_delayable(&pair_ctx->_close_work);
+	pair_ctx->_cb = NULL;
+	pair_ctx->_cb_ud = NULL;
+
 	LOG_INF("Pairing window closed");
+
+	if (cb) {
+		cb(pair_ctx->_ctx, result, result == 0 ? short_addr : LS_BCAST_ADDR,
+		   result == 0 ? dev_eui : NULL, cb_ud);
+	}
 }
 
 static void ls_pairing_close_work_handler(struct k_work *work)
@@ -196,7 +215,7 @@ static void ls_pairing_close_work_handler(struct k_work *work)
 	struct ls_coord_pairing_ctx *pair_ctx =
 		CONTAINER_OF(work, struct ls_coord_pairing_ctx, _close_work.work);
 
-	ls_pairing_close_window(pair_ctx);
+	ls_pairing_close_window(pair_ctx, -ETIMEDOUT, LS_BCAST_ADDR, NULL);
 }
 
 static int ls_pairing_join_req_cb(struct ls_ctx *ctx, struct ls_frame *frame, void *user_data)
@@ -312,32 +331,24 @@ static int ls_pairing_join_req_cb(struct ls_ctx *ctx, struct ls_frame *frame, vo
 	memset(pair_ctx->_priv_key, 0, sizeof(pair_ctx->_priv_key));
 	memset(pair_ctx->_pub_key, 0, sizeof(pair_ctx->_pub_key));
 
-	ls_pairing_close_window(pair_ctx);
-	k_work_cancel_delayable(&pair_ctx->_close_work);
-
 	LOG_INF("Node 0x%04x %s", short_addr, is_repair ? "re-paired" : "joined");
 
-	if (pair_ctx->_join_cb) {
-		pair_ctx->_join_cb(ctx, short_addr, jr->dev_eui, pair_ctx->_join_cb_ud);
-	}
+	ls_pairing_close_window(pair_ctx, 0, short_addr, jr->dev_eui);
 
 	return -1;
 }
 
-int ls_pairing_coord_init(struct ls_ctx *ctx, struct ls_coord_pairing_ctx *pair_ctx,
-			  ls_pairing_join_cb cb, void *user_data)
+int ls_pairing_coord_init(struct ls_ctx *ctx, struct ls_coord_pairing_ctx *pair_ctx)
 {
 	memset(pair_ctx, 0, sizeof(*pair_ctx));
 	pair_ctx->_ctx = ctx;
-	pair_ctx->_join_cb = cb;
-	pair_ctx->_join_cb_ud = user_data;
 
 	k_work_init_delayable(&pair_ctx->_close_work, ls_pairing_close_work_handler);
 
 	return 0;
 }
 
-int ls_pairing_coord_start(struct ls_coord_pairing_ctx *pair_ctx)
+int ls_pairing_coord_start(struct ls_coord_pairing_ctx *pair_ctx, ls_pairing_cb cb, void *user_data)
 {
 	static const struct ls_frame_filter jr_filter = {
 		.type = LS_TYPE_JOIN_REQ,
@@ -345,6 +356,10 @@ int ls_pairing_coord_start(struct ls_coord_pairing_ctx *pair_ctx)
 		.dst = LS_BCAST_ADDR,
 	};
 	int ret;
+
+	if (pair_ctx->_pairing_open) {
+		return -EALREADY;
+	}
 
 	ret = ls_pairing_ecdh_gen_keypair(pair_ctx->_pub_key, pair_ctx->_priv_key);
 	if (ret < 0) {
@@ -360,6 +375,8 @@ int ls_pairing_coord_start(struct ls_coord_pairing_ctx *pair_ctx)
 		return -ENOMEM;
 	}
 
+	pair_ctx->_cb = cb;
+	pair_ctx->_cb_ud = user_data;
 	pair_ctx->_pairing_open = true;
 	k_work_schedule(&pair_ctx->_close_work, K_SECONDS(CONFIG_LORA_STAR_PAIRING_WINDOW_S));
 
@@ -470,12 +487,17 @@ fail:
  * rejoin handshake to turn the freshly received network key into a working
  * session (see lora_star/rejoin.h) — pairing alone only gets the node the
  * long-term key, not a session DATA/ACK traffic can use.  Delivers the final
- * pairing result to the application via pair_ctx->done_cb.
+ * pairing result to the application via the callback given at start.
  */
 static void ls_pairing_node_on_done(int ret, void *user_data)
 {
 	struct ls_node_pairing_ctx *pair_ctx = user_data;
 	int result = (ret == 0) ? pair_ctx->_result : ret;
+	ls_pairing_cb cb = pair_ctx->_cb;
+	void *cb_ud = pair_ctx->_cb_ud;
+
+	pair_ctx->_cb = NULL;
+	pair_ctx->_cb_ud = NULL;
 
 	ls_unregister_frame_cb(pair_ctx->_ctx, pair_ctx->_join_accept_hdl);
 	pair_ctx->_join_accept_hdl = NULL;
@@ -488,8 +510,10 @@ static void ls_pairing_node_on_done(int ret, void *user_data)
 		}
 	}
 
-	if (pair_ctx->done_cb) {
-		pair_ctx->done_cb(pair_ctx->_ctx, result, pair_ctx->done_user_data);
+	/* The handler is gone: a new attempt may be started from cb. */
+	if (cb) {
+		cb(pair_ctx->_ctx, result, result == 0 ? pair_ctx->_ctx->own_addr : LS_BCAST_ADDR,
+		   result == 0 ? pair_ctx->dev_eui : NULL, cb_ud);
 	}
 }
 
@@ -499,10 +523,11 @@ static void ls_pairing_node_on_done(int ret, void *user_data)
  * Generates a fresh ECDH keypair and nonce, builds a JOIN_REQ payload
  * (all crypto in the caller's context), then enqueues an @ref ls_send_async()
  * request.  The LoRa Star thread handles signing, transmission, response
- * waiting, and retries transparently.  The result is delivered via
- * pair_ctx->done_cb from the LoRa Star thread context.
+ * waiting, and retries transparently.  The result is delivered via cb from
+ * the LoRa Star thread context.
  */
-int ls_pairing_node_start(struct ls_ctx *ctx, struct ls_node_pairing_ctx *pair_ctx)
+int ls_pairing_node_start(struct ls_ctx *ctx, struct ls_node_pairing_ctx *pair_ctx,
+			  ls_pairing_cb cb, void *user_data)
 {
 	static const struct ls_frame_filter ja_filter = {
 		.type = LS_TYPE_JOIN_ACCEPT,
@@ -516,6 +541,11 @@ int ls_pairing_node_start(struct ls_ctx *ctx, struct ls_node_pairing_ctx *pair_c
 
 	if (ctx == NULL || pair_ctx == NULL) {
 		return -EINVAL;
+	}
+
+	/* A previous attempt is still waiting for its JOIN_ACCEPT. */
+	if (pair_ctx->_join_accept_hdl != NULL) {
+		return -EALREADY;
 	}
 
 	pair_ctx->_ctx = ctx;
@@ -538,6 +568,10 @@ int ls_pairing_node_start(struct ls_ctx *ctx, struct ls_node_pairing_ctx *pair_c
 		memset(pair_ctx->_pub_key, 0, sizeof(pair_ctx->_pub_key));
 		return -ENOMEM;
 	}
+
+	/* Bound to this attempt: a new start returns -EALREADY until it ends. */
+	pair_ctx->_cb = cb;
+	pair_ctx->_cb_ud = user_data;
 
 	memcpy(jr.dev_eui, pair_ctx->dev_eui, LS_DEV_EUI_SIZE);
 	memcpy(jr.node_pub_key, pair_ctx->_pub_key, LS_PUBKEY_SIZE);
@@ -568,9 +602,112 @@ int ls_pairing_node_start(struct ls_ctx *ctx, struct ls_node_pairing_ctx *pair_c
 
 	ls_unregister_frame_cb(ctx, pair_ctx->_join_accept_hdl);
 	pair_ctx->_join_accept_hdl = NULL;
+	pair_ctx->_cb = NULL;
+	pair_ctx->_cb_ud = NULL;
 	memset(pair_ctx->_priv_key, 0, sizeof(pair_ctx->_priv_key));
 	memset(pair_ctx->_pub_key, 0, sizeof(pair_ctx->_pub_key));
 	return ret;
 }
 
 #endif /* CONFIG_LORA_STAR_NODE */
+
+/*
+ * Role-aware entry point (pairing button, shell, application)
+ */
+
+/* Serialises triggers coming from different threads (workqueue, shell, app). */
+static K_MUTEX_DEFINE(trigger_lock);
+
+#ifdef CONFIG_LORA_STAR_COORDINATOR
+
+static struct ls_coord_pairing_ctx trigger_coord_ctx;
+static bool trigger_coord_ready;
+
+static int ls_pairing_trigger_coord(struct ls_ctx *ctx, ls_pairing_cb cb, void *user_data)
+{
+	int ret;
+
+	if (!trigger_coord_ready) {
+		ret = ls_pairing_coord_init(ctx, &trigger_coord_ctx);
+		if (ret < 0) {
+			LOG_ERR("ls_pairing_coord_init failed: %d", ret);
+			return ret;
+		}
+		trigger_coord_ready = true;
+	}
+
+	return ls_pairing_coord_start(&trigger_coord_ctx, cb, user_data);
+}
+
+#endif /* CONFIG_LORA_STAR_COORDINATOR */
+
+#ifdef CONFIG_LORA_STAR_NODE
+
+static struct ls_node_pairing_ctx trigger_node_ctx;
+
+static int ls_pairing_trigger_node(struct ls_ctx *ctx, ls_pairing_cb cb, void *user_data)
+{
+	/* Not while an attempt runs: it reads dev_eui from the LoRa Star thread. */
+	if (trigger_node_ctx._join_accept_hdl != NULL) {
+		return -EALREADY;
+	}
+
+	hwinfo_get_device_id(trigger_node_ctx.dev_eui, LS_DEV_EUI_SIZE);
+
+	LOG_INF("Starting pairing");
+	return ls_pairing_node_start(ctx, &trigger_node_ctx, cb, user_data);
+}
+
+#endif /* CONFIG_LORA_STAR_NODE */
+
+#if defined(CONFIG_LORA_STAR_COORDINATOR) && defined(CONFIG_LORA_STAR_NODE)
+
+static bool trigger_role_set;
+static bool trigger_role_is_coord;
+
+void ls_pairing_set_role(bool is_coordinator)
+{
+	trigger_role_set = true;
+	trigger_role_is_coord = is_coordinator;
+}
+
+static int ls_pairing_trigger_role(struct ls_ctx *ctx, ls_pairing_cb cb, void *user_data)
+{
+	if (!trigger_role_set) {
+		LOG_WRN("Role not set — call ls_pairing_set_role() first; defaulting to node");
+	}
+
+	return trigger_role_is_coord ? ls_pairing_trigger_coord(ctx, cb, user_data)
+				     : ls_pairing_trigger_node(ctx, cb, user_data);
+}
+
+#elif defined(CONFIG_LORA_STAR_COORDINATOR)
+
+static int ls_pairing_trigger_role(struct ls_ctx *ctx, ls_pairing_cb cb, void *user_data)
+{
+	return ls_pairing_trigger_coord(ctx, cb, user_data);
+}
+
+#else
+
+static int ls_pairing_trigger_role(struct ls_ctx *ctx, ls_pairing_cb cb, void *user_data)
+{
+	return ls_pairing_trigger_node(ctx, cb, user_data);
+}
+
+#endif
+
+int ls_pairing_trigger(ls_pairing_cb cb, void *user_data)
+{
+	int ret;
+
+	k_mutex_lock(&trigger_lock, K_FOREVER);
+	ret = ls_pairing_trigger_role(ls_get_ctx(), cb, user_data);
+	k_mutex_unlock(&trigger_lock);
+
+	if (ret < 0 && ret != -EALREADY) {
+		LOG_WRN("Failed to start pairing: %d", ret);
+	}
+
+	return ret;
+}

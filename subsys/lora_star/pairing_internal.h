@@ -85,8 +85,11 @@ struct ls_coord_pairing_ctx {
 	/** Ends the window. */
 	struct k_work_delayable _close_work;
 	struct ls_frame_handler *_join_req_hdl;
-	ls_pairing_join_cb _join_cb;
-	void *_join_cb_ud;
+	/** Called when the window ends; may be NULL. */
+	ls_pairing_cb _cb;
+	/** Forwarded to @c _cb. */
+	void *_cb_ud;
+	/** LoRa Star context. */
 	struct ls_ctx *_ctx;
 	/** @endcond */
 };
@@ -100,27 +103,29 @@ struct ls_coord_pairing_ctx {
  *
  * @param ctx        LoRa Star context.
  * @param pair_ctx   Pairing context to initialize; zeroed and populated.
- * @param cb         Called when a node completes pairing; may be NULL.
- * @param user_data  Forwarded to @p cb.
  * @return 0 on success, negative errno on failure.
  */
-int ls_pairing_coord_init(struct ls_ctx *ctx, struct ls_coord_pairing_ctx *pair_ctx,
-			  ls_pairing_join_cb cb, void *user_data);
+int ls_pairing_coord_init(struct ls_ctx *ctx, struct ls_coord_pairing_ctx *pair_ctx);
 
 /**
  * @brief Open the pairing window.
  *
  * Generates an ephemeral ECDH keypair, registers a JOIN_REQ frame handler,
  * and schedules the @c CONFIG_LORA_STAR_PAIRING_WINDOW_S auto-close timer.
- * The window closes automatically after the first successful join or when the
- * timer fires.  Call @ref ls_pairing_coord_start() again to re-open.
+ * The window closes after the first successful join or when the timer
+ * fires; @p cb is then called, from the LoRa Star thread, with
+ * the outcome.  Call @ref ls_pairing_coord_start() again to re-open.
  *
- * @param pair_ctx Coordinator pairing context (must have been initialized with
- *                 @ref ls_pairing_coord_init()).
- * @return 0 on success, -ENOMEM if the frame callback registry is full,
- *         negative errno on ECDH failure.
+ * @param pair_ctx  Coordinator pairing context (must have been initialized
+ *                  with @ref ls_pairing_coord_init()).
+ * @param cb        Called once when the window closes; may be NULL.
+ * @param user_data Forwarded to @p cb.
+ * @return 0 on success, -EALREADY if the pairing window is already open,
+ *         -ENOMEM if the frame callback registry is full,
+ *         negative errno on ECDH failure.  @p cb is called only on success.
  */
-int ls_pairing_coord_start(struct ls_coord_pairing_ctx *pair_ctx);
+int ls_pairing_coord_start(struct ls_coord_pairing_ctx *pair_ctx, ls_pairing_cb cb,
+			   void *user_data);
 
 #endif /* CONFIG_LORA_STAR_COORDINATOR */
 
@@ -134,18 +139,18 @@ int ls_pairing_coord_start(struct ls_coord_pairing_ctx *pair_ctx);
  * @brief Node-side pairing context.
  *
  * The caller must populate @c dev_eui (e.g. via @c hwinfo_get_device_id())
- * and optionally @c done_cb / @c done_user_data before calling
- * @ref ls_pairing_node_start().  All other fields are managed internally.
+ * before calling @ref ls_pairing_node_start(), which sets the other fields.
  */
 struct ls_node_pairing_ctx {
 	/** Device EUI — caller fills this in before ls_pairing_node_start(). */
 	uint8_t dev_eui[LS_DEV_EUI_SIZE];
-	/** Called when pairing finishes; may be NULL. */
-	ls_pairing_node_done_cb done_cb;
-	/** Forwarded to @p done_cb. */
-	void *done_user_data;
 
 	/** @cond INTERNAL */
+	/** Called when the attempt ends; may be NULL. */
+	ls_pairing_cb _cb;
+	/** Forwarded to @c _cb. */
+	void *_cb_ud;
+	/** LoRa Star context. */
 	struct ls_ctx *_ctx;
 	/** Ephemeral private key of the attempt. */
 	uint8_t _priv_key[LS_PUBKEY_SIZE];
@@ -168,17 +173,23 @@ struct ls_node_pairing_ctx {
  * the session to Settings.  Retries up to @c CONFIG_LORA_STAR_TX_MAX_RETRIES
  * times with backoff.
  *
- * The result is delivered via @c pair_ctx->done_cb (if non-NULL) from the
- * TX thread context.
+ * The result is delivered via @p cb (if non-NULL) from the LoRa Star thread.
  *
  * @pre @c pair_ctx->dev_eui must be filled in by the caller.
  * @pre @ref ls_init() must have been called first.
  *
- * @param ctx      LoRa Star context.
- * @param pair_ctx Node pairing context.
- * @return 0 if the pairing work was submitted, negative errno on error.
+ * @param ctx       LoRa Star context.
+ * @param pair_ctx  Node pairing context.
+ * @param cb        Called once when pairing ends; may be NULL.
+ * @param user_data Forwarded to @p cb.
+ * @return 0 if the attempt was started, -EINVAL if @p ctx or @p pair_ctx is
+ *         NULL, -EALREADY if a previous attempt on @p pair_ctx has not
+ *         finished yet, -ENOMSG if the event queue is full, another negative
+ *         errno if the keys cannot be generated.  @p cb is called only when 0
+ *         is returned.
  */
-int ls_pairing_node_start(struct ls_ctx *ctx, struct ls_node_pairing_ctx *pair_ctx);
+int ls_pairing_node_start(struct ls_ctx *ctx, struct ls_node_pairing_ctx *pair_ctx,
+			  ls_pairing_cb cb, void *user_data);
 
 #endif /* CONFIG_LORA_STAR_NODE */
 

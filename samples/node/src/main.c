@@ -17,14 +17,17 @@ LOG_MODULE_REGISTER(node_sample, LOG_LEVEL_INF);
 
 static struct ls_ctx *ctx;
 
-static void on_pairing_done(struct ls_ctx *ls, int result, void *user_data)
+static __maybe_unused void on_pairing_done(struct ls_ctx *ls, int result, uint16_t short_addr,
+					   const uint8_t *dev_eui, void *user_data)
 {
+	ARG_UNUSED(ls);
+	ARG_UNUSED(dev_eui);
 	ARG_UNUSED(user_data);
 
 	if (result < 0) {
 		LOG_WRN("Pairing failed: %d", result);
 	} else {
-		LOG_INF("Paired — ShortAddr 0x%04x", ls->own_addr);
+		LOG_INF("Paired — ShortAddr 0x%04x", short_addr);
 	}
 }
 
@@ -41,7 +44,9 @@ int main(void)
 		return -EIO;
 	}
 
-	ls_pairing_button_set_done_cb(on_pairing_done, NULL);
+#ifdef CONFIG_LORA_STAR_PAIRING_BUTTON
+	ls_pairing_button_set_cb(on_pairing_done, NULL);
+#endif
 
 	if (ls_is_paired(ctx)) {
 		LOG_INF("Session restored — ShortAddr 0x%04x", ctx->own_addr);

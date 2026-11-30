@@ -9,13 +9,10 @@
 #include <zephyr/init.h>
 #include <zephyr/device.h>
 #include <zephyr/drivers/gpio.h>
-#include <zephyr/drivers/hwinfo.h>
 #include <zephyr/logging/log.h>
 
-#include <lora_star/lora_star.h>
 #include <lora_star/pairing.h>
 #include <lora_star/pairing_button.h>
-#include "pairing_internal.h"
 
 LOG_MODULE_REGISTER(ls_pairing_button, CONFIG_LORA_STAR_LOG_LEVEL);
 
@@ -31,128 +28,38 @@ struct ls_pairing_button_data {
 	struct k_work pairing_work;
 };
 
-/*
- * Coordinator path
- */
+/* At most one button (BUILD_ASSERT above), so one callback. */
+static K_MUTEX_DEFINE(btn_cb_lock);
+static ls_pairing_cb btn_cb;
+static void *btn_cb_ud;
 
-#ifdef CONFIG_LORA_STAR_COORDINATOR
-
-static struct ls_coord_pairing_ctx coord_pair_ctx;
-static bool coord_pair_ready;
-static ls_pairing_join_cb coord_join_cb;
-static void *coord_join_cb_ud;
-
-void ls_pairing_button_set_join_cb(ls_pairing_join_cb cb, void *user_data)
+void ls_pairing_button_set_cb(ls_pairing_cb cb, void *user_data)
 {
-	coord_join_cb = cb;
-	coord_join_cb_ud = user_data;
+	k_mutex_lock(&btn_cb_lock, K_FOREVER);
+	btn_cb = cb;
+	btn_cb_ud = user_data;
+	k_mutex_unlock(&btn_cb_lock);
 }
 
-static void ls_coord_pairing_trigger(struct ls_ctx *ctx)
+static void ls_pairing_work_handler(struct k_work *work)
 {
+	ls_pairing_cb cb;
+	void *cb_ud;
 	int ret;
 
-	if (!coord_pair_ready) {
-		ret = ls_pairing_coord_init(ctx, &coord_pair_ctx, coord_join_cb, coord_join_cb_ud);
-		if (ret < 0) {
-			LOG_ERR("ls_pairing_coord_init failed: %d", ret);
-			return;
-		}
-		coord_pair_ready = true;
-	}
-
-	LOG_INF("Pairing button pressed — opening pairing window");
-	ret = ls_pairing_coord_start(&coord_pair_ctx);
-	if (ret < 0) {
-		LOG_WRN("Failed to open pairing window: %d", ret);
-	}
-}
-
-#endif /* CONFIG_LORA_STAR_COORDINATOR */
-
-/*
- * Node path
- */
-
-#ifdef CONFIG_LORA_STAR_NODE
-
-static struct ls_node_pairing_ctx node_pair_ctx;
-static ls_pairing_node_done_cb node_done_cb;
-static void *node_done_cb_ud;
-
-void ls_pairing_button_set_done_cb(ls_pairing_node_done_cb cb, void *user_data)
-{
-	node_done_cb = cb;
-	node_done_cb_ud = user_data;
-}
-
-static void ls_node_pairing_trigger(struct ls_ctx *ctx)
-{
-	int ret;
-
-	hwinfo_get_device_id(node_pair_ctx.dev_eui, LS_DEV_EUI_SIZE);
-	node_pair_ctx.done_cb = node_done_cb;
-	node_pair_ctx.done_user_data = node_done_cb_ud;
-
-	LOG_INF("Pairing button pressed — starting pairing");
-	ret = ls_pairing_node_start(ctx, &node_pair_ctx);
-	if (ret < 0) {
-		LOG_WRN("Failed to start pairing: %d", ret);
-	}
-}
-
-#endif /* CONFIG_LORA_STAR_NODE */
-
-/*
- * Role dispatch
- */
-
-#if defined(CONFIG_LORA_STAR_COORDINATOR) && defined(CONFIG_LORA_STAR_NODE)
-
-static bool dual_role_set;
-static bool dual_role_is_coord;
-
-void ls_pairing_button_set_role(bool is_coordinator)
-{
-	dual_role_set = true;
-	dual_role_is_coord = is_coordinator;
-}
-
-static void ls_pairing_work_handler(struct k_work *work)
-{
-	struct ls_ctx *ctx = ls_get_ctx();
-
 	ARG_UNUSED(work);
 
-	if (!dual_role_set) {
-		LOG_WRN("Role not set — call ls_pairing_button_set_role() first; "
-			"defaulting to node");
+	k_mutex_lock(&btn_cb_lock, K_FOREVER);
+	cb = btn_cb;
+	cb_ud = btn_cb_ud;
+	k_mutex_unlock(&btn_cb_lock);
+
+	LOG_INF("Pairing button pressed");
+	ret = ls_pairing_trigger(cb, cb_ud);
+	if (ret == -EALREADY) {
+		LOG_INF("Pairing already in progress");
 	}
-
-	if (dual_role_is_coord) {
-		ls_coord_pairing_trigger(ctx);
-	} else {
-		ls_node_pairing_trigger(ctx);
-	}
 }
-
-#elif defined(CONFIG_LORA_STAR_COORDINATOR)
-
-static void ls_pairing_work_handler(struct k_work *work)
-{
-	ARG_UNUSED(work);
-	ls_coord_pairing_trigger(ls_get_ctx());
-}
-
-#elif defined(CONFIG_LORA_STAR_NODE)
-
-static void ls_pairing_work_handler(struct k_work *work)
-{
-	ARG_UNUSED(work);
-	ls_node_pairing_trigger(ls_get_ctx());
-}
-
-#endif
 
 /*
  * GPIO wiring

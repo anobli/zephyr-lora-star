@@ -180,12 +180,16 @@ static struct ls_coord_pairing_ctx g_pair_ctx;
 static struct k_sem g_join_sem;
 static uint16_t g_joined_addr;
 
-static void test_join_cb(struct ls_ctx *ctx, uint16_t short_addr,
-			 const uint8_t dev_eui[LS_DEV_EUI_SIZE], void *user_data)
+static void test_pairing_cb(struct ls_ctx *ctx, int result, uint16_t short_addr,
+			    const uint8_t *dev_eui, void *user_data)
 {
 	ARG_UNUSED(ctx);
 	ARG_UNUSED(dev_eui);
 	ARG_UNUSED(user_data);
+
+	if (result < 0) {
+		return;
+	}
 
 	g_joined_addr = short_addr;
 	k_sem_give(&g_join_sem);
@@ -200,7 +204,7 @@ static void *pairing_suite_setup(void)
 	ret = ls_init_coord(g_ctx);
 	zassert_equal(ret, 0, "ls_init_coord failed: %d", ret);
 
-	ret = ls_pairing_coord_init(g_ctx, &g_pair_ctx, test_join_cb, NULL);
+	ret = ls_pairing_coord_init(g_ctx, &g_pair_ctx);
 	zassert_equal(ret, 0, "ls_pairing_coord_init failed: %d", ret);
 
 	return NULL;
@@ -218,7 +222,7 @@ static void coord_before(void *fixture)
 	ls_fake_radio_reset();
 	ls_mac_recv(g_ctx);
 
-	ret = ls_pairing_coord_start(&g_pair_ctx);
+	ret = ls_pairing_coord_start(&g_pair_ctx, test_pairing_cb, NULL);
 	zassert_equal(ret, 0, "ls_pairing_coord_start failed: %d", ret);
 }
 
@@ -230,6 +234,7 @@ static void coord_after(void *fixture)
 		ls_unregister_frame_cb(g_ctx, g_pair_ctx._join_req_hdl);
 		g_pair_ctx._join_req_hdl = NULL;
 		g_pair_ctx._pairing_open = false;
+		g_pair_ctx._cb = NULL;
 		k_work_cancel_delayable(&g_pair_ctx._close_work);
 	}
 }
@@ -358,7 +363,7 @@ ZTEST(lora_star_pairing_coord, test_coord_join_repair)
 	/* Step 2: re-open the pairing window for the re-pair attempt */
 	k_sem_init(&g_join_sem, 0, 1);
 	g_joined_addr = 0;
-	ret = ls_pairing_coord_start(&g_pair_ctx);
+	ret = ls_pairing_coord_start(&g_pair_ctx, test_pairing_cb, NULL);
 	zassert_equal(ret, 0, "re-open pairing failed: %d", ret);
 
 	next_addr_before = ls_coord_get()->next_addr;
