@@ -234,6 +234,16 @@ config LORA_STAR_THREAD_PRIORITY
 	  remains free to service the LoRa radio DIO1 IRQ work item while the
 	  protocol thread is blocked in lora_send().
 
+config LORA_STAR_SHELL
+	bool "LoRa Star shell commands"
+	depends on SHELL
+	default y
+	help
+	  Add a "lora_star" shell command for manual testing:
+	  "lora_star pair" starts pairing exactly like the pairing button
+	  (needs LORA_STAR_PAIRING), and "lora_star factory_reset" erases
+	  all LoRa Star settings.
+
 module = LORA_STAR
 module-str = lora_star
 source "subsys/logging/Kconfig.template.log_config"
