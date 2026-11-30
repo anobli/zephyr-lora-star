@@ -128,7 +128,8 @@ int ls_pairing_coord_init(struct ls_ctx *ctx, struct ls_coord_pairing_ctx *pair_
  *
  * @param pair_ctx Coordinator pairing context (must have been initialized with
  *                 @ref ls_pairing_coord_init()).
- * @return 0 on success, -ENOMEM if the frame callback registry is full,
+ * @return 0 on success, -EALREADY if the pairing window is already open,
+ *         -ENOMEM if the frame callback registry is full,
  *         negative errno on ECDH failure.
  */
 int ls_pairing_coord_start(struct ls_coord_pairing_ctx *pair_ctx);
@@ -198,7 +199,8 @@ struct ls_node_pairing_ctx {
  *
  * @param ctx      LoRa Star context.
  * @param pair_ctx Node pairing context.
- * @return 0 if the pairing work was submitted, negative errno on error.
+ * @return 0 if the pairing work was submitted, -EALREADY if a previous
+ *         attempt on @p pair_ctx has not finished yet, negative errno on error.
  */
 int ls_pairing_node_start(struct ls_ctx *ctx, struct ls_node_pairing_ctx *pair_ctx);
 

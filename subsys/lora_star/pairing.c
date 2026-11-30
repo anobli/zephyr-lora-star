@@ -348,6 +348,10 @@ int ls_pairing_coord_start(struct ls_coord_pairing_ctx *pair_ctx)
 	};
 	int ret;
 
+	if (pair_ctx->_pairing_open) {
+		return -EALREADY;
+	}
+
 	ret = pairing_ecdh_gen_keypair(pair_ctx->_pub_key, pair_ctx->_priv_key);
 	if (ret < 0) {
 		LOG_ERR("ECDH keygen failed");
@@ -521,6 +525,11 @@ int ls_pairing_node_start(struct ls_ctx *ctx, struct ls_node_pairing_ctx *pair_c
 
 	if (ctx == NULL || pair_ctx == NULL) {
 		return -EINVAL;
+	}
+
+	/* A previous attempt is still waiting for its JOIN_ACCEPT. */
+	if (pair_ctx->_join_accept_hdl != NULL) {
+		return -EALREADY;
 	}
 
 	pair_ctx->_ctx    = ctx;
