@@ -222,26 +222,48 @@ int ls_storage_coord_save_node(uint16_t short_addr, const struct ls_node_record 
 }
 #endif
 
+#ifdef CONFIG_LORA_STAR_COORDINATOR
+static int read_next_addr_cb(const char *key, size_t len, settings_read_cb read_cb,
+			     void *cb_arg, void *param)
+{
+	ARG_UNUSED(key);
+
+	if (len == sizeof(uint16_t) && read_cb(cb_arg, param, len) == len) {
+		return 0;
+	}
+
+	return -EINVAL;
+}
+
+/*
+ * Delete every per-node record. Addresses are handed out incrementally from
+ * LS_ADDR_MIN, so all records sit below the persisted next_addr.
+ */
+static void delete_coord_nodes(void)
+{
+	uint16_t next_addr = LS_ADDR_MIN;
+
+	settings_load_subtree_direct(KEY_COORD_NEXT_ADDR, read_next_addr_cb, &next_addr);
+
+	for (uint32_t addr = LS_ADDR_MIN; addr < next_addr; addr++) {
+		char key[32];
+
+		snprintf(key, sizeof(key), KEY_COORD_NODE_FMT, addr);
+		settings_delete(key);
+	}
+}
+#endif
+
 int ls_factory_reset(void)
 {
-	int count = 0;
+#ifdef CONFIG_LORA_STAR_COORDINATOR
+	/* Before next_addr itself is deleted: it bounds the node records. */
+	delete_coord_nodes();
+#endif
 
 	settings_delete(KEY_COMMON_ADDR);
 	settings_delete(KEY_COMMON_NETKEY);
 	settings_delete(KEY_COORD_NEXT_ADDR);
-
-#ifdef CONFIG_LORA_STAR_COORDINATOR
-	if (g_coord.next_addr) {
-		count = *g_coord.next_addr;
-	}
-#endif
-
-	for (int i = 0; i < count; i++) {
-		char key[32];
-
-		snprintf(key, sizeof(key), KEY_COORD_NODE_FMT, i);
-		settings_delete(key);
-	}
 
 #ifdef CONFIG_REBOOT
 	sys_reboot(SYS_REBOOT_COLD);
