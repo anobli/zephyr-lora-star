@@ -1,0 +1,11 @@
+compatible: "zephyr,lora-udp"
+description: |
+  LoRa driver that carries frames between native_sim processes over a
+  host-local UDP multicast group, instead of the air. Every radio on the
+  same group:port hears every frame sent by the others, so any number of
+  LoRa Star coordinators and nodes can exercise the real join/pairing/
+  keepalive/data protocol against each other on one machine.
+
+  The group and port are set at runtime with --lora-udp-group= and
+  --lora-udp-port= (both optional), not via devicetree, so no property is
+  needed here beyond status = "okay".

@@ -1,0 +1,19 @@
+config LORA_UDP
+	bool "UDP-multicast LoRa driver for interactive native_sim testing"
+	depends on LORA
+	depends on ARCH_POSIX
+	help
+	  Carries LoRa Star frames between native_sim processes over a
+	  host-local UDP multicast group, instead of the air. Every process
+	  on the same group:port hears every frame, like radios sharing a
+	  channel, so any number of coordinators and nodes (e.g. a
+	  LORA_PROXY_INPUT coordinator and several LORA_PROXY_OUTPUT nodes)
+	  can exercise the real join/pairing/keepalive/data protocol against
+	  each other on one machine, instead of each talking to the no-op
+	  CONFIG_LORA_FAKE mock.
+	  The group and port default to 239.255.76.83:47000 and can be
+	  changed at runtime with --lora-udp-group= and --lora-udp-port=.
+	  Traffic uses TTL 0 on the loopback interface and never leaves the
+	  host. RSSI/SNR, airtime, collisions and loss are not modelled.
+	  Requires a DT node with compatible = "zephyr,lora-udp" and
+	  status = "okay" in the board overlay.
