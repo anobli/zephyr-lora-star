@@ -146,6 +146,21 @@ struct ls_ctx *ls_init(const struct device *lora_dev);
  */
 struct ls_ctx *ls_get_ctx(void);
 
+#ifdef CONFIG_LORA_STAR_NODE
+/**
+ * @brief Get this device's DevEUI.
+ *
+ * The first @ref LS_DEV_EUI_SIZE bytes of the hardware device ID, zero-padded
+ * when the ID is shorter (e.g. 4 bytes on native_sim), so the DevEUI is the
+ * same every time it is read.
+ *
+ * @param dev_eui Buffer receiving the DevEUI.
+ * @return 0 on success, negative errno if the device ID is unavailable
+ *         (@p dev_eui is then all zeros).
+ */
+int ls_get_dev_eui(uint8_t dev_eui[LS_DEV_EUI_SIZE]);
+#endif
+
 #ifdef CONFIG_LORA_STAR_COORDINATOR
 
 struct ls_coord_ctx;

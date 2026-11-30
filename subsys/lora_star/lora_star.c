@@ -141,7 +141,7 @@ struct ls_ctx *ls_init(const struct device *lora_dev)
 	if (ls_is_paired(ctx)) {
 		uint8_t dev_eui[LS_DEV_EUI_SIZE];
 
-		hwinfo_get_device_id(dev_eui, sizeof(dev_eui));
+		ls_get_dev_eui(dev_eui);
 		ret = ls_rejoin_start(ctx, dev_eui, NULL, NULL);
 		if (ret < 0) {
 			LOG_WRN("Automatic rejoin failed to start: %d", ret);
@@ -158,6 +158,18 @@ struct ls_ctx *ls_get_ctx(void)
 {
 	return &ls_ctx_instance;
 }
+
+#ifdef CONFIG_LORA_STAR_NODE
+int ls_get_dev_eui(uint8_t dev_eui[LS_DEV_EUI_SIZE])
+{
+	ssize_t ret;
+
+	memset(dev_eui, 0, LS_DEV_EUI_SIZE);
+	ret = hwinfo_get_device_id(dev_eui, LS_DEV_EUI_SIZE);
+
+	return ret < 0 ? (int)ret : 0;
+}
+#endif
 
 #ifdef CONFIG_LORA_STAR_COORDINATOR
 int ls_init_coord(struct ls_ctx *ctx)

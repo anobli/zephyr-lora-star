@@ -159,7 +159,7 @@ typedef void (*ls_pairing_node_done_cb)(struct ls_ctx *ctx, int result,
 /**
  * @brief Node-side pairing context.
  *
- * The caller must populate @c dev_eui (e.g. via @c hwinfo_get_device_id())
+ * The caller must populate @c dev_eui (e.g. via @ref ls_get_dev_eui())
  * and optionally @c done_cb / @c done_user_data before calling
  * @ref ls_pairing_node_start().  All other fields are managed internally.
  */

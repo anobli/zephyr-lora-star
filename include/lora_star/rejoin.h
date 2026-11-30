@@ -155,7 +155,7 @@ typedef void (*ls_rejoin_done_cb)(struct ls_ctx *ctx, int result, void *user_dat
  * following a coordinator reboot).
  *
  * @param ctx        LoRa Star context; @p ctx->network_key must already be set.
- * @param dev_eui    This device's DevEUI (e.g. from @c hwinfo_get_device_id()).
+ * @param dev_eui    This device's DevEUI (e.g. from @ref ls_get_dev_eui()).
  * @param done_cb    Called with the result; may be NULL.
  * @param user_data  Forwarded to @p done_cb.
  * @return 0 if the handshake was submitted, negative errno on error.

@@ -12,7 +12,6 @@
 #include <errno.h>
 
 #include <zephyr/kernel.h>
-#include <zephyr/drivers/hwinfo.h>
 #include <zephyr/logging/log.h>
 
 #include <lora_star/lora_star.h>
@@ -87,7 +86,7 @@ static int node_pairing_trigger(struct ls_ctx *ctx)
 {
 	int ret;
 
-	hwinfo_get_device_id(node_pair_ctx.dev_eui, LS_DEV_EUI_SIZE);
+	ls_get_dev_eui(node_pair_ctx.dev_eui);
 	node_pair_ctx.done_cb        = node_done_cb;
 	node_pair_ctx.done_user_data = node_done_cb_ud;
 
