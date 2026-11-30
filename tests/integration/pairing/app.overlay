@@ -1,0 +1,10 @@
+/ {
+	aliases {
+		lora0 = &lora_udp;
+	};
+
+	lora_udp: lora-udp {
+		compatible = "zephyr,lora-udp";
+		status = "okay";
+	};
+};
