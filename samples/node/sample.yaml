@@ -3,6 +3,7 @@ common:
     - lora_star
   platform_allow:
     - lora_e5_dev_board
+    - native_sim
   integration_platforms:
     - lora_e5_dev_board
   build_only: true

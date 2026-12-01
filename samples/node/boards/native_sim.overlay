@@ -1,0 +1,14 @@
+/*
+ * Simulated radio: frames go over a host UDP multicast group, so several
+ * native_sim processes (coordinator and nodes) share one LoRa channel.
+ */
+/ {
+	aliases {
+		lora0 = &lora_udp;
+	};
+
+	lora_udp: lora-udp {
+		compatible = "zephyr,lora-udp";
+		status = "okay";
+	};
+};
