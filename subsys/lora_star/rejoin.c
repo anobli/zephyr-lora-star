@@ -341,7 +341,7 @@ int ls_rejoin_start(struct ls_ctx *ctx, const uint8_t dev_eui[LS_DEV_EUI_SIZE],
 	/* LS_BCAST_ADDR if we don't have an address yet; the coordinator
 	 * resolves us by DevEUI regardless (see ls_rejoin_req_cb()).
 	 */
-	src = (ctx->own_addr != LS_COORD_ADDR) ? ctx->own_addr : LS_BCAST_ADDR;
+	src = ctx->own_addr; /* LS_ADDR_UNASSIGNED, i.e. broadcast, until assigned */
 
 	window_ms = ls_mac_airtime_ms(ctx, LS_FRAME_SIZE(LS_REJOIN_ACCEPT_PAYLOAD_SIZE)) +
 		    CONFIG_LORA_STAR_ACK_GUARD_MS;

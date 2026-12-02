@@ -100,7 +100,9 @@ struct ls_ctx *ls_init(const struct device *lora_dev)
 
 	k_msgq_init(&ctx->_msgq, ls_msgq_buf, sizeof(struct ls_event), CONFIG_LORA_STAR_MSGQ_DEPTH);
 	ctx->radio_dev = lora_dev;
-	ls_set_own_addr(ctx, LS_COORD_ADDR);
+	/* A node until ls_init_coord(); a node has no address until it joins. */
+	ctx->role = IS_ENABLED(CONFIG_LORA_STAR_NODE) ? LS_ROLE_NODE : LS_ROLE_COORDINATOR;
+	ls_set_own_addr(ctx, ctx->role == LS_ROLE_NODE ? LS_ADDR_UNASSIGNED : LS_COORD_ADDR);
 	ctx->fcnt = 0;
 	ctx->always_on_rx = false;
 	memset(ctx->network_key, 0, sizeof(ctx->network_key));
@@ -212,6 +214,7 @@ int ls_init_coord(struct ls_ctx *ctx)
 	}
 #endif
 
+	ctx->role = LS_ROLE_COORDINATOR;
 	ls_set_own_addr(ctx, LS_COORD_ADDR);
 	ctx->always_on_rx = true;
 
@@ -269,7 +272,8 @@ bool ls_is_network_key_set(const struct ls_ctx *ctx)
 
 bool ls_is_paired(const struct ls_ctx *ctx)
 {
-	return ls_is_network_key_set(ctx) && ctx->own_addr != LS_COORD_ADDR;
+	return ls_is_network_key_set(ctx) && ctx->own_addr != LS_COORD_ADDR &&
+	       ctx->own_addr != LS_ADDR_UNASSIGNED;
 }
 
 bool ls_is_session_active(const struct ls_ctx *ctx)
@@ -452,7 +456,7 @@ static void ls_handle_tx(struct ls_ctx *ctx, struct ls_pending *ps, const struct
 		ev->tx.timeout_ms
 			? ev->tx.timeout_ms
 			: (ls_mac_airtime_ms(ctx, LS_FRAME_SIZE(ev->tx.frame.payload_len)) +
-			   ls_mac_airtime_ms(ctx, LS_FRAME_SIZE(ctx->own_addr == LS_COORD_ADDR
+			   ls_mac_airtime_ms(ctx, LS_FRAME_SIZE(ls_is_coordinator(ctx)
 									? 0
 									: LS_MAX_PAYLOAD_SIZE)) +
 			   CONFIG_LORA_STAR_ACK_GUARD_MS + LS_DATA_ACK_PROC_GUARD_MS);
@@ -462,15 +466,13 @@ static void ls_handle_tx(struct ls_ctx *ctx, struct ls_pending *ps, const struct
 }
 
 /*
- * Dispatches to the role-specific anti-replay check based on own_addr, which
- * is LS_COORD_ADDR (0x0000) only for the coordinator — see ls_init_coord()
- * and ls_init().  Assumes at least one of CONFIG_LORA_STAR_COORDINATOR /
- * CONFIG_LORA_STAR_NODE is enabled; unenforced, but a build with neither
- * has no role to run anyway.
+ * Dispatches to the role-specific anti-replay check.  Assumes at least one of
+ * CONFIG_LORA_STAR_COORDINATOR / CONFIG_LORA_STAR_NODE is enabled; unenforced,
+ * but a build with neither has no role to run anyway.
  */
 static bool ls_replay_check(struct ls_ctx *ctx, uint16_t src, uint32_t fcnt)
 {
-	if (ctx->own_addr == LS_COORD_ADDR) {
+	if (ls_is_coordinator(ctx)) {
 		return ls_coord_replay_check(ctx, src, fcnt);
 	}
 	return ls_node_replay_check(ctx, src, fcnt);
@@ -597,11 +599,11 @@ static void ls_thread_fn(void *p1, void *p2, void *p3)
  * Resolves the key to use for an outgoing DATA/ACK frame addressed to dst:
  * the node's own session key when sending to the coordinator, or that
  * node's session key when the coordinator is sending. NULL if dst has no
- * active session yet. Mirrors ls_replay_check()'s own_addr-based dispatch.
+ * active session yet. Mirrors ls_replay_check()'s role-based dispatch.
  */
 static const uint8_t *ls_resolve_tx_key(struct ls_ctx *ctx, uint16_t dst)
 {
-	if (ctx->own_addr == LS_COORD_ADDR) {
+	if (ls_is_coordinator(ctx)) {
 		return ls_coord_get_session_key(dst);
 	}
 	return ls_is_session_active(ctx) ? ctx->_session_key : NULL;
@@ -624,7 +626,7 @@ int ls_send_ack(struct ls_ctx *ctx, uint16_t dst)
 	}
 
 	/* Piggyback the downlink queued with ls_coord_send(), if any. */
-	if (ctx->own_addr == LS_COORD_ADDR) {
+	if (ls_is_coordinator(ctx)) {
 		has_downlink = ls_coord_take_downlink(dst, downlink, &downlink_len, &downlink_cb,
 						      &downlink_cb_ud);
 	}

@@ -32,7 +32,7 @@ int ls_mac_init(struct ls_ctx *ctx)
  */
 static const uint8_t *ls_resolve_rx_key(struct ls_ctx *ctx, uint16_t src)
 {
-	if (ctx->own_addr == LS_COORD_ADDR) {
+	if (ls_is_coordinator(ctx)) {
 		return ls_coord_get_session_key(src);
 	}
 	return (src == LS_COORD_ADDR && ls_is_session_active(ctx)) ? ctx->_session_key : NULL;
@@ -138,7 +138,7 @@ static void ls_mac_recv_cb(const struct device *dev, uint8_t *data, uint16_t siz
 			 * so this can't be used to make the coordinator chatter
 			 * back to arbitrary spoofed addresses.
 			 */
-			if (ctx->own_addr == LS_COORD_ADDR && ls_coord_notify_allowed(frame_src)) {
+			if (ls_is_coordinator(ctx) && ls_coord_notify_allowed(frame_src)) {
 				(void)ls_send_async(ctx, LS_TYPE_SESSION_UNKNOWN, LS_COORD_ADDR,
 						    frame_src, 0, NULL, 0, ctx->network_key, false,
 						    0, 0, 0, NULL, NULL);

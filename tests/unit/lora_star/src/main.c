@@ -459,6 +459,7 @@ ZTEST(lora_star_callbacks, test_null_arguments)
 	ls_unregister_frame_cb(NULL, NULL);
 	zassert_false(ls_is_network_key_set(NULL));
 	zassert_false(ls_is_session_active(NULL));
+	zassert_false(ls_is_coordinator(NULL));
 #ifdef CONFIG_LORA_STAR_NODE
 	zassert_equal(ls_get_dev_eui(NULL), -EINVAL);
 #endif
@@ -480,6 +481,7 @@ static void send_before(void *fixture)
 {
 	ARG_UNUSED(fixture);
 	ls_fake_radio_reset();
+	g_ctx->role = LS_ROLE_NODE;
 	ls_set_own_addr(g_ctx, 0x0001);
 	ls_set_network_key(g_ctx, test_network_key);
 	g_ctx->fcnt = 0;
@@ -703,6 +705,7 @@ static void downlink_before(void *fixture)
 
 	ARG_UNUSED(fixture);
 	ls_fake_radio_reset();
+	g_ctx->role = LS_ROLE_COORDINATOR;
 	ls_set_own_addr(g_ctx, LS_COORD_ADDR);
 	g_ctx->always_on_rx = false;
 	g_dl_done_calls = 0;
@@ -801,6 +804,7 @@ ZTEST(lora_star_downlink, test_node_delivers_ack_downlink_to_data_cb)
 	struct ls_frame ack;
 
 	/* Act as node 0x0001 with a session to the coordinator. */
+	g_ctx->role = LS_ROLE_NODE;
 	ls_set_own_addr(g_ctx, 0x0001);
 	g_ctx->_session_active = true;
 	g_ctx->_session_rx_fcnt = 0;
@@ -833,6 +837,46 @@ ZTEST(lora_star_downlink, test_node_delivers_ack_downlink_to_data_cb)
 	zassert_equal(g_last_type, LS_TYPE_ACK);
 	zassert_equal(g_rx_payload_len, sizeof(data));
 	zassert_mem_equal(g_rx_payload, data, sizeof(data));
+}
+
+/*
+ * An unaddressed node must not take itself for the coordinator: a DATA frame
+ * from a node in the (dual-role) coordinator table must not be accepted with
+ * that node's session key, nor answered with SESSION_UNKNOWN.
+ */
+ZTEST(lora_star_downlink, test_unaddressed_node_is_not_coordinator)
+{
+	static const uint8_t data[] = {0x55};
+	struct ls_frame frame;
+	uint32_t len;
+
+	g_ctx->role = LS_ROLE_NODE;
+	ls_set_own_addr(g_ctx, LS_ADDR_UNASSIGNED);
+	g_ctx->_session_active = false;
+	zassert_false(ls_is_coordinator(g_ctx));
+	zassert_false(ls_is_paired(g_ctx), "a node without address is not paired");
+
+	k_mutex_lock(&g_ctx->_handlers_lock, K_FOREVER);
+	memset(g_ctx->_handlers, 0, sizeof(g_ctx->_handlers));
+	k_mutex_unlock(&g_ctx->_handlers_lock);
+	zassert_not_null(ls_register_data_cb(g_ctx, LS_BCAST_ADDR, record_payload_cb, NULL));
+
+	ls_frame_init(&frame);
+	ls_frame_set_type(&frame, LS_TYPE_DATA);
+	ls_frame_set_src(&frame, DL_NODE_ADDR);
+	ls_frame_set_dst(&frame, LS_ADDR_UNASSIGNED);
+	ls_frame_set_fcnt(&frame, 100);
+	ls_frame_set_flags(&frame, 0);
+	zassert_ok(ls_frame_set_payload(&frame, data, sizeof(data)));
+	zassert_ok(ls_frame_encrypt(&frame, test_network_key));
+	zassert_ok(ls_frame_sign(&frame, test_network_key));
+	ls_fake_radio_set_rx(frame.buf, LS_FRAME_SIZE(sizeof(data)), -50, 5);
+	ls_mac_recv(g_ctx);
+	ls_fake_radio_trigger_rx();
+
+	zassert_equal(k_sem_take(&g_cb_sem, K_MSEC(200)), -EAGAIN,
+		      "frame accepted with a coordinator session key");
+	zassert_is_null(ls_fake_radio_get_tx(&len), "an unaddressed node must not answer");
 }
 
 ZTEST_SUITE(lora_star_downlink, NULL, downlink_setup, downlink_before, NULL, NULL);

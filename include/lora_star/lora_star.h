@@ -67,6 +67,14 @@ struct ls_frame_handler {
 	void *user_data;
 };
 
+/** @brief Role a device plays in the network. */
+enum ls_role {
+	/** Node: joins a coordinator and talks only to it. */
+	LS_ROLE_NODE,
+	/** Coordinator: owns the network and its node table. */
+	LS_ROLE_COORDINATOR,
+};
+
 /**
  * @brief LoRa Star protocol context.
  *
@@ -81,7 +89,20 @@ struct ls_ctx {
 	/** LoRa radio device used for all TX and RX operations. */
 	const struct device *radio_dev;
 
-	/** Own short address stamped as SRC on every transmitted frame. */
+	/**
+	 * Role this device plays: @ref LS_ROLE_NODE after @ref ls_init() in
+	 * builds that include the node role, @ref LS_ROLE_COORDINATOR after
+	 * @ref ls_init_coord().  Use @ref ls_is_coordinator() rather than
+	 * comparing @c own_addr with LS_COORD_ADDR: an unaddressed node
+	 * must never be mistaken for the coordinator.
+	 */
+	enum ls_role role;
+
+	/**
+	 * Own short address stamped as SRC on every transmitted frame:
+	 * @ref LS_COORD_ADDR on the coordinator, the address the coordinator
+	 * assigned on a node, or @ref LS_ADDR_UNASSIGNED before that.
+	 */
 	uint16_t own_addr;
 
 	bool addr_found;
@@ -274,6 +295,17 @@ bool ls_is_network_key_set(const struct ls_ctx *ctx);
  * @return true if a session key is currently installed, false otherwise.
  */
 bool ls_is_session_active(const struct ls_ctx *ctx);
+
+/**
+ * @brief Check whether this device runs as the coordinator.
+ *
+ * @param ctx LoRa Star context.
+ * @return true if @c ls_ctx::role is @ref LS_ROLE_COORDINATOR, false on a node.
+ */
+static inline bool ls_is_coordinator(const struct ls_ctx *ctx)
+{
+	return ctx != NULL && ctx->role == LS_ROLE_COORDINATOR;
+}
 
 /*
  * Frames: receive and send (both roles)

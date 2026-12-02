@@ -30,10 +30,12 @@
  */
 
 /* Addressing */
-#define LS_BCAST_ADDR 0xFFFFU /**< Broadcast address (all nodes) */
-#define LS_COORD_ADDR 0x0000U /**< Coordinator address */
-#define LS_ADDR_MIN   0x0001U /**< Minimum valid node address */
-#define LS_ADDR_MAX   0xFFFEU /**< Maximum valid node address */
+#define LS_BCAST_ADDR      0xFFFFU /**< Broadcast address (all nodes) */
+#define LS_COORD_ADDR      0x0000U /**< Coordinator address */
+#define LS_ADDR_MIN        0x0001U /**< Minimum valid node address */
+#define LS_ADDR_MAX        0xFFFEU /**< Maximum valid node address */
+/** Own address of a node the coordinator has not assigned one to yet. */
+#define LS_ADDR_UNASSIGNED LS_BCAST_ADDR
 
 /** Type of a frame. */
 enum ls_frame_type {
