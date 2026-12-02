@@ -18,6 +18,7 @@ LOG_MODULE_REGISTER(ls_storage, CONFIG_LORA_STAR_LOG_LEVEL);
 /* Node address, persisted by older versions; now RAM-only, deleted on reset. */
 #define KEY_COMMON_ADDR   "ls/common/addr"
 #define KEY_COMMON_NETKEY "ls/common/netkey"
+#define KEY_COMMON_ROLE   "ls/common/role"
 
 #define KEY_COORD_ROOT      "ls/coord"
 #define KEY_COORD_NEXT_ADDR "ls/coord/next_addr"
@@ -140,6 +141,33 @@ int ls_storage_save_network_key(struct ls_ctx *ctx)
 	return settings_save_one(KEY_COMMON_NETKEY, ctx->network_key, LS_NETWORK_KEY_SIZE);
 }
 
+int ls_storage_delete_network_key(void)
+{
+	return settings_delete(KEY_COMMON_NETKEY);
+}
+
+static int ls_storage_read_u8_cb(const char *key, size_t len, settings_read_cb read_cb,
+				 void *cb_arg, void *param)
+{
+	ARG_UNUSED(key);
+
+	if (len == sizeof(uint8_t) && read_cb(cb_arg, param, len) == len) {
+		return 0;
+	}
+
+	return -EINVAL;
+}
+
+int ls_storage_load_role(uint8_t *role)
+{
+	return settings_load_subtree_direct(KEY_COMMON_ROLE, ls_storage_read_u8_cb, role);
+}
+
+int ls_storage_save_role(uint8_t role)
+{
+	return settings_save_one(KEY_COMMON_ROLE, &role, sizeof(role));
+}
+
 #ifdef CONFIG_LORA_STAR_COORDINATOR
 int ls_storage_coord_load(struct ls_ctx *ctx, uint16_t *next_addr, ls_storage_node_load_cb cb,
 			  void *user_data)
@@ -218,6 +246,7 @@ int ls_factory_reset(void)
 
 	settings_delete(KEY_COMMON_ADDR);
 	settings_delete(KEY_COMMON_NETKEY);
+	settings_delete(KEY_COMMON_ROLE);
 	settings_delete(KEY_COORD_NEXT_ADDR);
 
 #ifdef CONFIG_REBOOT

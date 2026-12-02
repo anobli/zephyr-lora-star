@@ -238,11 +238,16 @@ static struct ls_coord_pairing_ctx g_pair_ctx;
 static struct k_sem g_join_sem;
 static uint8_t g_paired_eui[LS_DEV_EUI_SIZE];
 
+static int g_pair_result;
+static int g_pair_calls;
+
 static void test_pairing_cb(struct ls_ctx *ctx, int result, const uint8_t *dev_eui, void *user_data)
 {
 	ARG_UNUSED(ctx);
 	ARG_UNUSED(user_data);
 
+	g_pair_result = result;
+	g_pair_calls++;
 	if (result < 0) {
 		return;
 	}
@@ -274,6 +279,9 @@ static void coord_before(void *fixture)
 
 	k_sem_init(&g_join_sem, 0, 1);
 	memset(g_paired_eui, 0, sizeof(g_paired_eui));
+	g_pair_result = 1;
+	g_pair_calls = 0;
+	g_ctx->role = LS_ROLE_COORDINATOR;
 
 	ls_fake_radio_reset();
 	ls_mac_recv(g_ctx);
@@ -440,4 +448,112 @@ ZTEST(lora_star_pairing_coord, test_coord_pair_adds_no_node)
 	}
 }
 
+ZTEST(lora_star_pairing_coord, test_coord_stop)
+{
+	zassert_ok(ls_pairing_coord_stop(&g_pair_ctx));
+
+	zassert_false(g_pair_ctx._pairing_open, "the window must be closed");
+	zassert_is_null(g_pair_ctx._pair_req_hdl);
+	zassert_equal(g_pair_calls, 1, "the callback must be called once");
+	zassert_equal(g_pair_result, -ECANCELED);
+
+	zassert_equal(ls_pairing_coord_stop(&g_pair_ctx), -EALREADY);
+	zassert_equal(g_pair_calls, 1);
+}
+
+ZTEST(lora_star_pairing_coord, test_trigger_cancel)
+{
+	/* The trigger has a window of its own: close the one coord_before opened. */
+	zassert_ok(ls_pairing_coord_stop(&g_pair_ctx));
+	g_pair_calls = 0;
+
+	zassert_false(ls_pairing_in_progress());
+	zassert_ok(ls_pairing_trigger(test_pairing_cb, NULL));
+	zassert_true(ls_pairing_in_progress());
+	zassert_equal(ls_pairing_trigger(test_pairing_cb, NULL), -EALREADY);
+
+	zassert_ok(ls_pairing_cancel());
+	zassert_false(ls_pairing_in_progress());
+	zassert_equal(g_pair_calls, 1);
+	zassert_equal(g_pair_result, -ECANCELED);
+
+	zassert_equal(ls_pairing_cancel(), -EALREADY);
+}
+
 ZTEST_SUITE(lora_star_pairing_coord, NULL, pairing_suite_setup, coord_before, coord_after, NULL);
+
+#ifdef CONFIG_LORA_STAR_NODE
+
+/*
+ * Suite 3: Node pairing cancel (dual-role build)
+ */
+
+static struct ls_node_pairing_ctx g_node_pair_ctx;
+
+static void *node_setup(void)
+{
+	/* ls_init() and ls_init_coord() only once per image. */
+	if (!g_ctx) {
+		return pairing_suite_setup();
+	}
+	return NULL;
+}
+
+static void node_before(void *fixture)
+{
+	ARG_UNUSED(fixture);
+
+	g_pair_result = 1;
+	g_pair_calls = 0;
+	g_ctx->role = LS_ROLE_NODE;
+	g_ctx->always_on_rx = false;
+	ls_fake_radio_reset();
+	memcpy(g_node_pair_ctx.dev_eui, test_dev_eui, LS_DEV_EUI_SIZE);
+}
+
+static void node_after(void *fixture)
+{
+	ARG_UNUSED(fixture);
+	g_ctx->role = LS_ROLE_COORDINATOR;
+	g_ctx->always_on_rx = true;
+}
+
+ZTEST(lora_star_pairing_node, test_node_cancel)
+{
+	const uint8_t *sent;
+	uint32_t len;
+
+	zassert_ok(ls_pairing_node_start(g_ctx, &g_node_pair_ctx, test_pairing_cb, NULL));
+	k_msleep(20);
+	sent = ls_fake_radio_get_tx(&len);
+	zassert_not_null(sent, "PAIR_REQ not sent");
+	zassert_equal(sent[0], LS_TYPE_PAIR_REQ);
+
+	zassert_ok(ls_pairing_node_cancel(&g_node_pair_ctx));
+	zassert_equal(g_pair_calls, 1, "the callback must be called once");
+	zassert_equal(g_pair_result, -ECANCELED);
+	zassert_is_null(g_node_pair_ctx._pair_accept_hdl, "PAIR_ACCEPT handler left behind");
+
+	zassert_equal(ls_pairing_node_cancel(&g_node_pair_ctx), -EALREADY);
+
+	/* No retransmission after a cancel. */
+	ls_fake_radio_reset();
+	k_msleep(3 * CONFIG_LORA_STAR_TX_RETRY_BACKOFF_MS + 500);
+	zassert_is_null(ls_fake_radio_get_tx(&len), "PAIR_REQ sent again after cancel");
+	zassert_equal(g_pair_calls, 1);
+}
+
+ZTEST(lora_star_pairing_node, test_trigger_cancel_node)
+{
+	zassert_false(ls_pairing_in_progress());
+	zassert_ok(ls_pairing_trigger(test_pairing_cb, NULL));
+	zassert_true(ls_pairing_in_progress());
+
+	zassert_ok(ls_pairing_cancel());
+	zassert_false(ls_pairing_in_progress());
+	zassert_equal(g_pair_result, -ECANCELED);
+}
+
+ZTEST_SUITE(lora_star_pairing_node, NULL, node_setup, node_before, node_after, NULL);
+
+#endif /* CONFIG_LORA_STAR_NODE */

@@ -205,12 +205,31 @@ static void ls_pairing_close_window(struct ls_coord_pairing_ctx *pair_ctx, int r
 	}
 }
 
+/* Runs in the LoRa Star thread, like everything else that closes a window. */
+static void ls_pairing_timeout_call(struct ls_ctx *ctx, void *arg)
+{
+	struct ls_coord_pairing_ctx *pair_ctx = arg;
+
+	ARG_UNUSED(ctx);
+
+	/* Closed meanwhile, or closed and opened again (its timer runs). */
+	if (!pair_ctx->_pairing_open ||
+	    k_work_delayable_remaining_get(&pair_ctx->_close_work) != 0) {
+		return;
+	}
+
+	ls_pairing_close_window(pair_ctx, -ETIMEDOUT, NULL);
+}
+
 static void ls_pairing_close_work_handler(struct k_work *work)
 {
 	struct ls_coord_pairing_ctx *pair_ctx =
 		CONTAINER_OF(work, struct ls_coord_pairing_ctx, _close_work.work);
 
-	ls_pairing_close_window(pair_ctx, -ETIMEDOUT, NULL);
+	if (ls_post_call(pair_ctx->_ctx, ls_pairing_timeout_call, pair_ctx) < 0) {
+		/* Event queue full: try again shortly. */
+		k_work_schedule(&pair_ctx->_close_work, K_MSEC(10));
+	}
 }
 
 static int ls_pairing_pair_req_cb(struct ls_ctx *ctx, struct ls_frame *frame, void *user_data)
@@ -370,6 +389,29 @@ int ls_pairing_coord_start(struct ls_coord_pairing_ctx *pair_ctx, ls_pairing_cb 
 
 	LOG_INF("Pairing window open (%d s)", CONFIG_LORA_STAR_PAIRING_WINDOW_S);
 	return 0;
+}
+
+static int ls_pairing_coord_stop_sync(struct ls_ctx *ctx, void *arg)
+{
+	struct ls_coord_pairing_ctx *pair_ctx = arg;
+
+	ARG_UNUSED(ctx);
+
+	if (!pair_ctx->_pairing_open) {
+		return -EALREADY;
+	}
+
+	ls_pairing_close_window(pair_ctx, -ECANCELED, NULL);
+	return 0;
+}
+
+int ls_pairing_coord_stop(struct ls_coord_pairing_ctx *pair_ctx)
+{
+	if (pair_ctx->_ctx == NULL) {
+		return -EALREADY;
+	}
+
+	return ls_call_sync(pair_ctx->_ctx, ls_pairing_coord_stop_sync, pair_ctx);
 }
 
 #endif /* CONFIG_LORA_STAR_COORDINATOR */
@@ -594,6 +636,29 @@ int ls_pairing_node_start(struct ls_ctx *ctx, struct ls_node_pairing_ctx *pair_c
 	return ret;
 }
 
+static int ls_pairing_node_cancel_sync(struct ls_ctx *ctx, void *arg)
+{
+	struct ls_node_pairing_ctx *pair_ctx = arg;
+
+	/* Its completion (ls_pairing_node_on_done()) reports -ECANCELED. */
+	if (ls_cancel_request(ctx, ls_pairing_node_on_done, pair_ctx) < 0) {
+		return -EALREADY;
+	}
+
+	memset(pair_ctx->_priv_key, 0, sizeof(pair_ctx->_priv_key));
+	memset(pair_ctx->_pub_key, 0, sizeof(pair_ctx->_pub_key));
+	return 0;
+}
+
+int ls_pairing_node_cancel(struct ls_node_pairing_ctx *pair_ctx)
+{
+	if (pair_ctx->_ctx == NULL) {
+		return -EALREADY;
+	}
+
+	return ls_call_sync(pair_ctx->_ctx, ls_pairing_node_cancel_sync, pair_ctx);
+}
+
 #endif /* CONFIG_LORA_STAR_NODE */
 
 /*
@@ -645,42 +710,20 @@ static int ls_pairing_trigger_node(struct ls_ctx *ctx, ls_pairing_cb cb, void *u
 
 #endif /* CONFIG_LORA_STAR_NODE */
 
-#if defined(CONFIG_LORA_STAR_COORDINATOR) && defined(CONFIG_LORA_STAR_NODE)
-
-static bool trigger_role_set;
-static bool trigger_role_is_coord;
-
-void ls_pairing_set_role(bool is_coordinator)
-{
-	trigger_role_set = true;
-	trigger_role_is_coord = is_coordinator;
-}
-
 static int ls_pairing_trigger_role(struct ls_ctx *ctx, ls_pairing_cb cb, void *user_data)
 {
-	if (!trigger_role_set) {
-		LOG_WRN("Role not set — call ls_pairing_set_role() first; defaulting to node");
+#ifdef CONFIG_LORA_STAR_COORDINATOR
+	if (ls_is_coordinator(ctx)) {
+		return ls_pairing_trigger_coord(ctx, cb, user_data);
 	}
-
-	return trigger_role_is_coord ? ls_pairing_trigger_coord(ctx, cb, user_data)
-				     : ls_pairing_trigger_node(ctx, cb, user_data);
-}
-
-#elif defined(CONFIG_LORA_STAR_COORDINATOR)
-
-static int ls_pairing_trigger_role(struct ls_ctx *ctx, ls_pairing_cb cb, void *user_data)
-{
-	return ls_pairing_trigger_coord(ctx, cb, user_data);
-}
-
-#else
-
-static int ls_pairing_trigger_role(struct ls_ctx *ctx, ls_pairing_cb cb, void *user_data)
-{
-	return ls_pairing_trigger_node(ctx, cb, user_data);
-}
-
 #endif
+#ifdef CONFIG_LORA_STAR_NODE
+	if (!ls_is_coordinator(ctx)) {
+		return ls_pairing_trigger_node(ctx, cb, user_data);
+	}
+#endif
+	return -ENOTSUP;
+}
 
 int ls_pairing_trigger(ls_pairing_cb cb, void *user_data)
 {
@@ -695,4 +738,42 @@ int ls_pairing_trigger(ls_pairing_cb cb, void *user_data)
 	}
 
 	return ret;
+}
+
+int ls_pairing_cancel(void)
+{
+	struct ls_ctx *ctx = ls_get_ctx();
+
+	/*
+	 * Not under trigger_lock: the pairing callback runs before this
+	 * returns, and may start a new pairing.
+	 */
+#ifdef CONFIG_LORA_STAR_COORDINATOR
+	if (ls_is_coordinator(ctx)) {
+		return trigger_coord_ready ? ls_pairing_coord_stop(&trigger_coord_ctx) : -EALREADY;
+	}
+#endif
+#ifdef CONFIG_LORA_STAR_NODE
+	if (!ls_is_coordinator(ctx)) {
+		return ls_pairing_node_cancel(&trigger_node_ctx);
+	}
+#endif
+	return -EALREADY;
+}
+
+bool ls_pairing_in_progress(void)
+{
+	struct ls_ctx *ctx = ls_get_ctx();
+
+#ifdef CONFIG_LORA_STAR_COORDINATOR
+	if (ls_is_coordinator(ctx)) {
+		return trigger_coord_ctx._pairing_open;
+	}
+#endif
+#ifdef CONFIG_LORA_STAR_NODE
+	if (!ls_is_coordinator(ctx)) {
+		return trigger_node_ctx._pair_accept_hdl != NULL;
+	}
+#endif
+	return false;
 }

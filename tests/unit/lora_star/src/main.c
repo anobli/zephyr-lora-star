@@ -21,6 +21,7 @@
 #include "event.h"
 #include "frame_internal.h"
 #include "lora_star_internal.h"
+#include "storage.h"
 
 /*
  * Shared state
@@ -455,6 +456,8 @@ ZTEST(lora_star_callbacks, test_null_arguments)
 #ifdef CONFIG_LORA_STAR_COORDINATOR
 	zassert_equal(ls_init_coord(NULL), -EINVAL);
 #endif
+	zassert_equal(ls_network_key_kcv(g_ctx, NULL), -EINVAL);
+	zassert_equal(ls_set_boot_role(NULL, LS_ROLE_NODE), -EINVAL);
 	ls_notify_register(NULL, NULL);
 	ls_notify_register(g_ctx, NULL);
 	ls_notify_unregister(g_ctx, NULL);
@@ -1096,3 +1099,188 @@ ZTEST(lora_star_status, test_stats_rx)
 }
 
 ZTEST_SUITE(lora_star_status, NULL, status_setup, status_before, NULL, NULL);
+
+/*
+ * Suite 6: lora_star_keys
+ * Covers the network key, session and boot role management API.
+ */
+
+static const uint8_t other_network_key[LS_NETWORK_KEY_SIZE] = {
+	0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0xA6, 0xA7,
+	0xA8, 0xA9, 0xAA, 0xAB, 0xAC, 0xAD, 0xAE, 0xAF,
+};
+
+#define KEYS_NODE_ADDR 0x000D
+
+static const uint8_t keys_node_eui[LS_DEV_EUI_SIZE] = {0x5A, 0x0D, 0x02, 0x03,
+						       0x04, 0x05, 0x06, 0x07};
+
+/* Read the stored network key back, without touching g_ctx. */
+static void load_stored_key(uint8_t key[LS_NETWORK_KEY_SIZE])
+{
+	struct ls_ctx saved = *g_ctx;
+
+	memset(g_ctx->network_key, 0, LS_NETWORK_KEY_SIZE);
+	zassert_ok(ls_storage_load_network_key(g_ctx));
+	memcpy(key, g_ctx->network_key, LS_NETWORK_KEY_SIZE);
+	memcpy(g_ctx->network_key, saved.network_key, LS_NETWORK_KEY_SIZE);
+}
+
+static void *keys_setup(void)
+{
+	suite_setup();
+	zassert_ok(ls_coord_table_init(g_ctx));
+	return NULL;
+}
+
+static void keys_before(void *fixture)
+{
+	ARG_UNUSED(fixture);
+	ls_fake_radio_reset();
+	st_become_node();
+}
+
+ZTEST(lora_star_keys, test_kcv_known_vector)
+{
+	/* AES-CMAC(01..10, "lora_star kcv")[0..3], from an independent implementation. */
+	static const uint8_t expected[LS_KCV_SIZE] = {0x8c, 0xd3, 0x70, 0x01};
+	uint8_t kcv[LS_KCV_SIZE];
+
+	zassert_ok(ls_network_key_kcv(g_ctx, kcv));
+	zassert_mem_equal(kcv, expected, LS_KCV_SIZE, "KCV %02x%02x%02x%02x", kcv[0], kcv[1],
+			  kcv[2], kcv[3]);
+}
+
+ZTEST(lora_star_keys, test_kcv_without_key)
+{
+	static const uint8_t zero[LS_NETWORK_KEY_SIZE];
+	uint8_t kcv[LS_KCV_SIZE];
+
+	ls_set_network_key(g_ctx, zero);
+	zassert_equal(ls_network_key_kcv(g_ctx, kcv), -ENOENT);
+}
+
+ZTEST(lora_star_keys, test_key_update_rejects_zero_key)
+{
+	static const uint8_t zero[LS_NETWORK_KEY_SIZE];
+
+	zassert_equal(ls_network_key_update(g_ctx, zero), -EINVAL);
+	zassert_equal(ls_network_key_update(g_ctx, NULL), -EINVAL);
+	zassert_mem_equal(g_ctx->network_key, test_network_key, LS_NETWORK_KEY_SIZE);
+}
+
+ZTEST(lora_star_keys, test_key_update_node)
+{
+	uint8_t stored[LS_NETWORK_KEY_SIZE];
+	uint8_t kcv_before[LS_KCV_SIZE], kcv_after[LS_KCV_SIZE];
+
+	zassert_ok(ls_network_key_kcv(g_ctx, kcv_before));
+	zassert_ok(ls_network_key_update(g_ctx, other_network_key));
+
+	zassert_mem_equal(g_ctx->network_key, other_network_key, LS_NETWORK_KEY_SIZE);
+	zassert_false(ls_is_session_active(g_ctx), "the old session must be dropped");
+	zassert_equal(g_ctx->own_addr, LS_ADDR_UNASSIGNED, "the node must forget its address");
+
+	zassert_ok(ls_network_key_kcv(g_ctx, kcv_after));
+	zassert_true(memcmp(kcv_before, kcv_after, LS_KCV_SIZE) != 0, "KCV must change");
+
+	load_stored_key(stored);
+	zassert_mem_equal(stored, other_network_key, LS_NETWORK_KEY_SIZE, "key not persisted");
+}
+
+ZTEST(lora_star_keys, test_key_update_coordinator_drops_sessions)
+{
+	struct ls_status status;
+
+	g_ctx->role = LS_ROLE_COORDINATOR;
+	ls_set_own_addr(g_ctx, LS_COORD_ADDR);
+	zassert_equal(ls_coord_add_node(g_ctx, keys_node_eui, KEYS_NODE_ADDR, NULL),
+		      KEYS_NODE_ADDR);
+	ls_coord_set_session(KEYS_NODE_ADDR, test_network_key);
+
+	zassert_ok(ls_network_key_update(g_ctx, other_network_key));
+
+	zassert_ok(ls_get_status(g_ctx, &status));
+	zassert_equal(status.sessions, 0, "every node session must be dropped");
+	zassert_true(status.nodes > 0, "the node table must be kept");
+	zassert_equal(status.addr, LS_COORD_ADDR);
+}
+
+ZTEST(lora_star_keys, test_key_generate)
+{
+	zassert_ok(ls_network_key_generate(g_ctx));
+	zassert_true(ls_is_network_key_set(g_ctx));
+	zassert_true(memcmp(g_ctx->network_key, test_network_key, LS_NETWORK_KEY_SIZE) != 0,
+		     "a new key must be generated");
+}
+
+ZTEST(lora_star_keys, test_key_clear)
+{
+	uint8_t stored[LS_NETWORK_KEY_SIZE];
+	uint8_t kcv[LS_KCV_SIZE];
+
+	zassert_ok(ls_network_key_update(g_ctx, other_network_key));
+	zassert_ok(ls_network_key_clear(g_ctx));
+
+	zassert_false(ls_is_network_key_set(g_ctx));
+	zassert_false(ls_is_session_active(g_ctx));
+	zassert_equal(ls_network_key_kcv(g_ctx, kcv), -ENOENT);
+
+	load_stored_key(stored);
+	zassert_false(memcmp(stored, other_network_key, LS_NETWORK_KEY_SIZE) == 0,
+		      "the stored key must be deleted");
+}
+
+ZTEST(lora_star_keys, test_session_clear_node)
+{
+	zassert_ok(ls_session_clear(g_ctx));
+
+	zassert_false(ls_is_session_active(g_ctx));
+	zassert_equal(g_ctx->own_addr, 0x0001, "the address is kept");
+	zassert_mem_equal(g_ctx->network_key, test_network_key, LS_NETWORK_KEY_SIZE,
+			  "the key is kept");
+}
+
+ZTEST(lora_star_keys, test_session_clear_coordinator)
+{
+	struct ls_status before, after;
+
+	g_ctx->role = LS_ROLE_COORDINATOR;
+	ls_set_own_addr(g_ctx, LS_COORD_ADDR);
+	zassert_equal(ls_coord_add_node(g_ctx, keys_node_eui, KEYS_NODE_ADDR, NULL),
+		      KEYS_NODE_ADDR);
+	ls_coord_set_session(KEYS_NODE_ADDR, test_network_key);
+	zassert_ok(ls_get_status(g_ctx, &before));
+	zassert_true(before.sessions > 0);
+
+	zassert_ok(ls_session_clear(g_ctx));
+
+	zassert_ok(ls_get_status(g_ctx, &after));
+	zassert_equal(after.sessions, 0);
+	zassert_equal(after.nodes, before.nodes, "nodes are kept");
+	zassert_is_null(ls_coord_get_session_key(KEYS_NODE_ADDR));
+}
+
+ZTEST(lora_star_keys, test_boot_role)
+{
+	enum ls_role initial = ls_get_boot_role(g_ctx);
+	uint8_t stored = 0xFF;
+
+	zassert_equal(initial,
+		      IS_ENABLED(CONFIG_LORA_STAR_NODE) ? LS_ROLE_NODE : LS_ROLE_COORDINATOR,
+		      "default boot role");
+
+	if (!IS_ENABLED(CONFIG_LORA_STAR_NODE)) {
+		zassert_equal(ls_set_boot_role(g_ctx, LS_ROLE_NODE), -ENOTSUP);
+	}
+
+	zassert_ok(ls_set_boot_role(g_ctx, LS_ROLE_COORDINATOR));
+	zassert_equal(ls_get_boot_role(g_ctx), LS_ROLE_COORDINATOR);
+	zassert_ok(ls_storage_load_role(&stored));
+	zassert_equal(stored, LS_ROLE_COORDINATOR, "boot role not persisted");
+
+	/* Back to the default, for the tests that follow. */
+	zassert_ok(ls_set_boot_role(g_ctx, initial));
+}
+
+ZTEST_SUITE(lora_star_keys, NULL, keys_setup, keys_before, NULL, NULL);

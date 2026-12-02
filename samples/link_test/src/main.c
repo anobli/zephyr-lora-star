@@ -346,9 +346,6 @@ int main(void)
 	LOG_INF("link_test starting as %s",
 		IS_ENABLED(CONFIG_LORA_STAR_LINK_TEST_COORDINATOR) ? "COORDINATOR" : "NODE");
 
-	/* Tell the pairing-button driver which role to trigger on press. */
-	ls_pairing_set_role(IS_ENABLED(CONFIG_LORA_STAR_LINK_TEST_COORDINATOR));
-
 #if IS_ENABLED(CONFIG_LORA_STAR_LINK_TEST_COORDINATOR)
 	ret = coord_init(lora_dev);
 #else

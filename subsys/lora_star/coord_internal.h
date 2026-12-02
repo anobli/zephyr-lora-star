@@ -107,6 +107,14 @@ const uint8_t *ls_coord_get_session_key(uint16_t short_addr);
 void ls_coord_set_session(uint16_t short_addr, const uint8_t session_key[LS_NETWORK_KEY_SIZE]);
 
 /**
+ * @brief Drop the session of every node.
+ *
+ * Nodes stay in the table with their addresses; their frames are refused
+ * until they join again.  Call from the LoRa Star thread.
+ */
+void ls_coord_clear_sessions(void);
+
+/**
  * @brief Rate-gate a SESSION_UNKNOWN notice for a node.
  *
  * Called from the MAC RX path (see @c mac.c) when a DATA/ACK frame claiming
@@ -155,6 +163,11 @@ static inline const uint8_t *ls_coord_get_session_key(uint16_t short_addr)
 {
 	ARG_UNUSED(short_addr);
 	return NULL;
+}
+
+/* Coordinator role not built: there are no node sessions to drop. */
+static inline void ls_coord_clear_sessions(void)
+{
 }
 
 /* Coordinator role not built — never called by mac.c's RX path, but keeps

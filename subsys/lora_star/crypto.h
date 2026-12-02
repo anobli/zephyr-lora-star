@@ -58,6 +58,18 @@ int ls_crypto_hkdf(const uint8_t *ikm, size_t ikm_len, const uint8_t *salt, size
 		   const uint8_t *info, size_t info_len, uint8_t key[LS_NETWORK_KEY_SIZE]);
 
 /**
+ * @brief Compute a 4-byte MIC: the first bytes of AES-CMAC(key, buf).
+ *
+ * @param buf      Data to authenticate.
+ * @param buf_len  Length of @p buf in bytes.
+ * @param key      16-byte AES key.
+ * @param mic      Receives the MIC.
+ * @return 0 on success, -EIO on crypto failure.
+ */
+int ls_crypto_mic(const uint8_t *buf, size_t buf_len, const uint8_t key[LS_NETWORK_KEY_SIZE],
+		  uint8_t mic[LS_MIC_SIZE]);
+
+/**
  * @brief Encrypt the frame payload in-place using AES-128-CTR.
  *
  * The CTR nonce is derived deterministically as FCNT (4B LE) || SRC (2B LE) || 0x00…(10B).

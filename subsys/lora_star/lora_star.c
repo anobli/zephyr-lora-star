@@ -21,6 +21,7 @@
 #endif
 
 #include "coord_internal.h"
+#include "crypto.h"
 #include "event.h"
 #include "frame_internal.h"
 #include "join_internal.h"
@@ -76,7 +77,10 @@ static void ls_backoff_timer_cb(struct k_timer *timer)
  * Only one such TX can be pending at a time; the thread serialises all sends.
  */
 struct ls_pending {
+	/** Waiting for the response to saved_tx. */
 	bool active;
+	/** Between two attempts: saved_tx is sent again when the backoff ends. */
+	bool retry_pending;
 	enum ls_frame_type resp_type;
 	uint16_t resp_src;
 	int retries;
@@ -92,6 +96,23 @@ static void ls_thread_fn(void *p1, void *p2, void *p3);
 K_THREAD_DEFINE(ls_tid, CONFIG_LORA_STAR_THREAD_STACK_SIZE, ls_thread_fn, &ls_ctx_instance, NULL,
 		NULL, CONFIG_LORA_STAR_THREAD_PRIORITY, 0, -1);
 
+/* Role of a device that has none saved. */
+#define LS_DEFAULT_ROLE (IS_ENABLED(CONFIG_LORA_STAR_NODE) ? LS_ROLE_NODE : LS_ROLE_COORDINATOR)
+
+/* The firmware is built with the code of this role. */
+static bool ls_role_is_supported(enum ls_role role)
+{
+	return role == LS_ROLE_NODE ? IS_ENABLED(CONFIG_LORA_STAR_NODE)
+				    : IS_ENABLED(CONFIG_LORA_STAR_COORDINATOR);
+}
+
+/* Take a role, with the address it starts with: a node gets its own when it joins. */
+static void ls_set_role(struct ls_ctx *ctx, enum ls_role role)
+{
+	ctx->role = role;
+	ls_set_own_addr(ctx, role == LS_ROLE_NODE ? LS_ADDR_UNASSIGNED : LS_COORD_ADDR);
+}
+
 struct ls_ctx *ls_init(const struct device *lora_dev)
 {
 	struct ls_ctx *ctx = &ls_ctx_instance;
@@ -103,9 +124,8 @@ struct ls_ctx *ls_init(const struct device *lora_dev)
 
 	k_msgq_init(&ctx->_msgq, ls_msgq_buf, sizeof(struct ls_event), CONFIG_LORA_STAR_MSGQ_DEPTH);
 	ctx->radio_dev = lora_dev;
-	/* A node until ls_init_coord(); a node has no address until it joins. */
-	ctx->role = IS_ENABLED(CONFIG_LORA_STAR_NODE) ? LS_ROLE_NODE : LS_ROLE_COORDINATOR;
-	ls_set_own_addr(ctx, ctx->role == LS_ROLE_NODE ? LS_ADDR_UNASSIGNED : LS_COORD_ADDR);
+	/* Until the saved role is read. */
+	ls_set_role(ctx, LS_DEFAULT_ROLE);
 	ctx->fcnt = 0;
 	ctx->always_on_rx = false;
 	memset(ctx->network_key, 0, sizeof(ctx->network_key));
@@ -130,6 +150,7 @@ struct ls_ctx *ls_init(const struct device *lora_dev)
 		goto done;
 	}
 
+	ls_set_role(ctx, ls_get_boot_role(ctx));
 	ls_storage_load_network_key(ctx);
 
 #ifdef CONFIG_LORA_STAR_DEFAULT_NETWORK_KEY
@@ -145,7 +166,7 @@ struct ls_ctx *ls_init(const struct device *lora_dev)
 	}
 
 	/* Keyed (paired before, or provisioned): get an address and a session. */
-	if (ls_is_network_key_set(ctx)) {
+	if (ctx->role == LS_ROLE_NODE && ls_is_network_key_set(ctx)) {
 		uint8_t dev_eui[LS_DEV_EUI_SIZE];
 
 		ls_get_dev_eui(dev_eui);
@@ -221,8 +242,7 @@ int ls_init_coord(struct ls_ctx *ctx)
 	}
 #endif
 
-	ctx->role = LS_ROLE_COORDINATOR;
-	ls_set_own_addr(ctx, LS_COORD_ADDR);
+	ls_set_role(ctx, LS_ROLE_COORDINATOR);
 	ctx->always_on_rx = true;
 
 	ret = ls_coord_table_init(ctx);
@@ -574,6 +594,7 @@ static void ls_handle_timeout(struct ls_ctx *ctx, struct ls_pending *ps)
 		}
 
 		sys_rand_get(&jitter, sizeof(jitter));
+		ps->retry_pending = true;
 		k_timer_start(&backoff_timer,
 			      K_MSEC(CONFIG_LORA_STAR_TX_RETRY_BACKOFF_MS +
 				     (jitter % CONFIG_LORA_STAR_TX_RETRY_BACKOFF_MS)),
@@ -588,6 +609,12 @@ static void ls_handle_timeout(struct ls_ctx *ctx, struct ls_pending *ps)
 static void ls_handle_retry(struct ls_ctx *ctx, struct ls_pending *ps)
 {
 	int remaining = ps->retries;
+
+	/* Cancelled during the backoff (ls_cancel_request()). */
+	if (!ps->retry_pending) {
+		return;
+	}
+	ps->retry_pending = false;
 
 	ls_handle_tx(ctx, ps, &ps->saved_tx);
 	if (ps->active) {
@@ -632,6 +659,22 @@ static void ls_thread_fn(void *p1, void *p2, void *p3)
 	}
 }
 
+int ls_cancel_request(struct ls_ctx *ctx, ls_send_cb done_cb, void *user_data)
+{
+	struct ls_pending *ps = &ls_pending_state;
+
+	if ((!ps->active && !ps->retry_pending) || ps->saved_tx.tx.done_cb != done_cb ||
+	    ps->saved_tx.tx.user_data != user_data) {
+		return -ENOENT;
+	}
+
+	k_timer_stop(&ack_timer);
+	k_timer_stop(&backoff_timer);
+	ps->retry_pending = false;
+	ls_pending_clear(ctx, ps, -ECANCELED);
+	return 0;
+}
+
 int ls_post_call(struct ls_ctx *ctx, ls_call_fn fn, void *arg)
 {
 	struct ls_event ev = {
@@ -655,8 +698,7 @@ static void ls_status_fill(struct ls_ctx *ctx, struct ls_status *status)
 	status->network_key_set = ls_is_network_key_set(ctx);
 	status->session_active = ls_is_session_active(ctx);
 	status->fcnt = ctx->fcnt;
-	/* Between two attempts, only the backoff timer runs. */
-	status->busy = ls_pending_state.active || k_timer_remaining_ticks(&backoff_timer) != 0;
+	status->busy = ls_pending_state.active || ls_pending_state.retry_pending;
 
 #ifdef CONFIG_LORA_STAR_COORDINATOR
 	if (ls_is_coordinator(ctx)) {
@@ -675,30 +717,29 @@ static void ls_status_fill(struct ls_ctx *ctx, struct ls_status *status)
 #endif
 }
 
-struct status_call {
-	struct ls_status *status;
+struct sync_call {
+	ls_sync_fn fn;
+	void *arg;
+	int ret;
 	struct k_sem done;
 };
 
-static void ls_status_call_fn(struct ls_ctx *ctx, void *arg)
+static void ls_sync_call_fn(struct ls_ctx *ctx, void *arg)
 {
-	struct status_call *call = arg;
+	struct sync_call *call = arg;
 
-	ls_status_fill(ctx, call->status);
+	call->ret = call->fn(ctx, call->arg);
 	k_sem_give(&call->done);
 }
 
-int ls_get_status(struct ls_ctx *ctx, struct ls_status *status)
+int ls_call_sync(struct ls_ctx *ctx, ls_sync_fn fn, void *arg)
 {
-	struct status_call call = {.status = status};
+	struct sync_call call = {.fn = fn, .arg = arg};
 	struct ls_event ev = {
 		.type = LS_EVENT_CALL,
-		.call = {.fn = ls_status_call_fn, .arg = &call},
+		.call = {.fn = ls_sync_call_fn, .arg = &call},
 	};
 
-	if (status == NULL) {
-		return -EINVAL;
-	}
 	if (ctx == NULL || ctx->radio_dev == NULL) {
 		return -ENODEV;
 	}
@@ -706,15 +747,179 @@ int ls_get_status(struct ls_ctx *ctx, struct ls_status *status)
 		return -EWOULDBLOCK;
 	}
 	if (k_current_get() == ls_tid) {
-		ls_status_fill(ctx, status);
-		return 0;
+		return fn(ctx, arg);
 	}
 
 	k_sem_init(&call.done, 0, 1);
 	/* Wait for room: the call must run before call leaves this stack. */
 	(void)k_msgq_put(&ctx->_msgq, &ev, K_FOREVER);
 	k_sem_take(&call.done, K_FOREVER);
+	return call.ret;
+}
+
+static int ls_status_sync_fn(struct ls_ctx *ctx, void *arg)
+{
+	ls_status_fill(ctx, arg);
 	return 0;
+}
+
+int ls_get_status(struct ls_ctx *ctx, struct ls_status *status)
+{
+	if (status == NULL) {
+		return -EINVAL;
+	}
+
+	return ls_call_sync(ctx, ls_status_sync_fn, status);
+}
+
+/*
+ * Network key, sessions and role
+ */
+
+static const uint8_t kcv_input[] = "lora_star kcv";
+
+/* Runs in the LoRa Star thread: sessions are derived from the network key. */
+static void ls_drop_sessions(struct ls_ctx *ctx, bool forget_addr)
+{
+	if (ls_is_coordinator(ctx)) {
+		ls_coord_clear_sessions();
+		return;
+	}
+
+	ctx->_session_active = false;
+	ctx->_session_rx_fcnt = 0;
+	memset(ctx->_session_key, 0, sizeof(ctx->_session_key));
+	if (forget_addr) {
+		ls_set_own_addr(ctx, LS_ADDR_UNASSIGNED);
+	}
+}
+
+static int ls_kcv_sync_fn(struct ls_ctx *ctx, void *arg)
+{
+	if (!ls_is_network_key_set(ctx)) {
+		return -ENOENT;
+	}
+
+	return ls_crypto_mic(kcv_input, sizeof(kcv_input) - 1, ctx->network_key, arg);
+}
+
+int ls_network_key_kcv(struct ls_ctx *ctx, uint8_t kcv[LS_KCV_SIZE])
+{
+	if (kcv == NULL) {
+		return -EINVAL;
+	}
+
+	BUILD_ASSERT(LS_KCV_SIZE == LS_MIC_SIZE);
+
+	return ls_call_sync(ctx, ls_kcv_sync_fn, kcv);
+}
+
+static int ls_key_update_sync_fn(struct ls_ctx *ctx, void *arg)
+{
+	uint8_t old[LS_NETWORK_KEY_SIZE];
+	int ret;
+
+	memcpy(old, ctx->network_key, sizeof(old));
+	memcpy(ctx->network_key, arg, LS_NETWORK_KEY_SIZE);
+
+	ret = ls_storage_save_network_key(ctx);
+	if (ret < 0) {
+		memcpy(ctx->network_key, old, sizeof(old));
+	} else {
+		ls_drop_sessions(ctx, true);
+	}
+
+	memset(old, 0, sizeof(old));
+	return ret;
+}
+
+int ls_network_key_update(struct ls_ctx *ctx, const uint8_t key[LS_NETWORK_KEY_SIZE])
+{
+	static const uint8_t zero[LS_NETWORK_KEY_SIZE];
+
+	if (key == NULL || mbedtls_ct_memcmp(key, zero, LS_NETWORK_KEY_SIZE) == 0) {
+		return -EINVAL;
+	}
+
+	return ls_call_sync(ctx, ls_key_update_sync_fn, (void *)key);
+}
+
+int ls_network_key_generate(struct ls_ctx *ctx)
+{
+	uint8_t key[LS_NETWORK_KEY_SIZE];
+	int ret;
+
+	do {
+		if (psa_generate_random(key, sizeof(key)) != PSA_SUCCESS) {
+			return -EIO;
+		}
+	} while (key[0] == 0 && memcmp(key, key + 1, sizeof(key) - 1) == 0);
+
+	ret = ls_network_key_update(ctx, key);
+	memset(key, 0, sizeof(key));
+	return ret;
+}
+
+static int ls_key_clear_sync_fn(struct ls_ctx *ctx, void *arg)
+{
+	int ret;
+
+	ARG_UNUSED(arg);
+
+	ret = ls_storage_delete_network_key();
+	if (ret < 0) {
+		return ret;
+	}
+
+	memset(ctx->network_key, 0, sizeof(ctx->network_key));
+	ctx->network_key_found = false;
+	ls_drop_sessions(ctx, true);
+	return 0;
+}
+
+int ls_network_key_clear(struct ls_ctx *ctx)
+{
+	return ls_call_sync(ctx, ls_key_clear_sync_fn, NULL);
+}
+
+static int ls_session_clear_sync_fn(struct ls_ctx *ctx, void *arg)
+{
+	ARG_UNUSED(arg);
+
+	ls_drop_sessions(ctx, false);
+	return 0;
+}
+
+int ls_session_clear(struct ls_ctx *ctx)
+{
+	return ls_call_sync(ctx, ls_session_clear_sync_fn, NULL);
+}
+
+enum ls_role ls_get_boot_role(const struct ls_ctx *ctx)
+{
+	/* Stays so if none is saved. */
+	uint8_t role = LS_DEFAULT_ROLE;
+
+	ARG_UNUSED(ctx);
+
+	if (ls_storage_load_role(&role) < 0 || !ls_role_is_supported(role)) {
+		return LS_DEFAULT_ROLE;
+	}
+
+	return role;
+}
+
+int ls_set_boot_role(struct ls_ctx *ctx, enum ls_role role)
+{
+	if (ctx == NULL) {
+		return -EINVAL;
+	}
+
+	if (!ls_role_is_supported(role)) {
+		return -ENOTSUP;
+	}
+
+	return ls_storage_save_role(role);
 }
 
 void ls_get_stats(struct ls_ctx *ctx, struct ls_stats *stats)

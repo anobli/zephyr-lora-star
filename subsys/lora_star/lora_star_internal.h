@@ -112,4 +112,18 @@ int ls_send_async(struct ls_ctx *ctx, enum ls_frame_type type, uint16_t src, uin
  */
 void ls_notify(struct ls_ctx *ctx, const struct ls_notify *notify);
 
+/**
+ * @brief Cancel the request in flight, if it is the one given.
+ *
+ * Identifies the request (sent with @ref ls_send_async(), @c want_resp set)
+ * by its completion callback and user data.  Its callback is called with
+ * -ECANCELED.  Call from the LoRa Star thread.
+ *
+ * @param ctx        LoRa Star context.
+ * @param done_cb    @c done_cb of the request.
+ * @param user_data  @c user_data of the request.
+ * @return 0 when cancelled, -ENOENT if that request is not in flight.
+ */
+int ls_cancel_request(struct ls_ctx *ctx, ls_send_cb done_cb, void *user_data);
+
 #endif /* LS_LORA_STAR_INTERNAL_H */

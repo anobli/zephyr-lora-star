@@ -196,6 +196,17 @@ void ls_coord_set_session(uint16_t short_addr, const uint8_t session_key[LS_NETW
 	node->session_active = true;
 }
 
+void ls_coord_clear_sessions(void)
+{
+	struct ls_coord_ctx *coord = ls_coord_get();
+
+	for (int i = 0; i < CONFIG_LORA_STAR_MAX_NODES; i++) {
+		memset(coord->nodes[i].session_key, 0, LS_NETWORK_KEY_SIZE);
+		coord->nodes[i].session_fcnt_last = 0;
+		coord->nodes[i].session_active = false;
+	}
+}
+
 /*
  * Downlinks queued with ls_coord_send(), one per node table slot.  Kept out
  * of struct coord_node: they are RAM-only, and guarded by their own lock

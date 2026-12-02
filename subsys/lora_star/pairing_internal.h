@@ -108,8 +108,8 @@ int ls_pairing_coord_init(struct ls_ctx *ctx, struct ls_coord_pairing_ctx *pair_
  *
  * Generates an ephemeral ECDH keypair, registers a PAIR_REQ frame handler,
  * and schedules the @c CONFIG_LORA_STAR_PAIRING_WINDOW_S auto-close timer.
- * The window closes after the first PAIR_ACCEPT is sent or when the timer
- * fires; @p cb is then called, from the LoRa Star thread, with
+ * The window closes after the first PAIR_ACCEPT is sent, when the timer
+ * fires, or on @ref ls_pairing_coord_stop(); @p cb is then called, from the LoRa Star thread, with
  * the outcome.  Call @ref ls_pairing_coord_start() again to re-open.
  *
  * @param pair_ctx  Coordinator pairing context (must have been initialized
@@ -122,6 +122,16 @@ int ls_pairing_coord_init(struct ls_ctx *ctx, struct ls_coord_pairing_ctx *pair_
  */
 int ls_pairing_coord_start(struct ls_coord_pairing_ctx *pair_ctx, ls_pairing_cb cb,
 			   void *user_data);
+
+/**
+ * @brief Close the pairing window now.
+ *
+ * The callback given at start is called with -ECANCELED.  Not from an ISR.
+ *
+ * @param pair_ctx  Coordinator pairing context.
+ * @return 0 when closed, -EALREADY if the window was not open.
+ */
+int ls_pairing_coord_stop(struct ls_coord_pairing_ctx *pair_ctx);
 
 #endif /* CONFIG_LORA_STAR_COORDINATOR */
 
@@ -186,6 +196,16 @@ struct ls_node_pairing_ctx {
  */
 int ls_pairing_node_start(struct ls_ctx *ctx, struct ls_node_pairing_ctx *pair_ctx,
 			  ls_pairing_cb cb, void *user_data);
+
+/**
+ * @brief Abandon a pairing attempt.
+ *
+ * The callback given at start is called with -ECANCELED.  Not from an ISR.
+ *
+ * @param pair_ctx  Node pairing context.
+ * @return 0 when abandoned, -EALREADY if no attempt was running.
+ */
+int ls_pairing_node_cancel(struct ls_node_pairing_ctx *pair_ctx);
 
 #endif /* CONFIG_LORA_STAR_NODE */
 

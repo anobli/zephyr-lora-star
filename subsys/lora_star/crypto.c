@@ -203,8 +203,8 @@ int ls_frame_decrypt(struct ls_frame *frame, const uint8_t key[LS_NETWORK_KEY_SI
 	return ls_frame_crypto_ctr(frame, key, 0);
 }
 
-static int ls_crypto_compute_mic(const uint8_t *buf, size_t buf_len,
-				 const uint8_t key[LS_NETWORK_KEY_SIZE], uint8_t mic[LS_MIC_SIZE])
+int ls_crypto_mic(const uint8_t *buf, size_t buf_len, const uint8_t key[LS_NETWORK_KEY_SIZE],
+		  uint8_t mic[LS_MIC_SIZE])
 {
 	psa_key_attributes_t attr = PSA_KEY_ATTRIBUTES_INIT;
 	psa_key_id_t key_id = PSA_KEY_ID_NULL;
@@ -249,7 +249,7 @@ int ls_frame_sign(struct ls_frame *frame, const uint8_t key[LS_NETWORK_KEY_SIZE]
 	uint8_t mic[LS_MIC_SIZE];
 	int ret;
 
-	ret = ls_crypto_compute_mic(frame->buf, ls_frame_content_size(frame), key, mic);
+	ret = ls_crypto_mic(frame->buf, ls_frame_content_size(frame), key, mic);
 	if (ret < 0) {
 		return ret;
 	}
@@ -266,7 +266,7 @@ int ls_frame_check_signature(struct ls_frame *frame, const uint8_t key[LS_NETWOR
 	int ret;
 
 	ls_frame_get_mic(frame, rx_mic);
-	ret = ls_crypto_compute_mic(frame->buf, ls_frame_content_size(frame), key, exp_mic);
+	ret = ls_crypto_mic(frame->buf, ls_frame_content_size(frame), key, exp_mic);
 	if (ret < 0) {
 		return ret;
 	}

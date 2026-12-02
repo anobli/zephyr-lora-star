@@ -506,9 +506,6 @@ int main(void)
 	LOG_INF("Role: %s (SW0 sampled as %s)", g_is_coord ? "COORDINATOR" : "NODE",
 		g_is_coord ? "active" : "inactive");
 
-	/* Tell the pairing-button driver which role to trigger on press. */
-	ls_pairing_set_role(g_is_coord);
-
 	ret = g_is_coord ? coord_init(lora_dev) : node_init(lora_dev);
 	if (ret < 0) {
 		return ret;

@@ -102,4 +102,23 @@ struct ls_event {
  */
 int ls_post_call(struct ls_ctx *ctx, ls_call_fn fn, void *arg);
 
+/**
+ * @brief Function run in the LoRa Star thread by @ref ls_call_sync().
+ *
+ * @param ctx  LoRa Star context.
+ * @param arg  As given to @ref ls_call_sync().
+ * @return What @ref ls_call_sync() returns.
+ */
+typedef int (*ls_sync_fn)(struct ls_ctx *ctx, void *arg);
+
+/**
+ * @brief Run @p fn(ctx, @p arg) in the LoRa Star thread and wait for it.
+ *
+ * Runs @p fn directly when called from the LoRa Star thread.
+ *
+ * @return What @p fn returned, -ENODEV if @ref ls_init() was not called,
+ *         -EWOULDBLOCK from an ISR.
+ */
+int ls_call_sync(struct ls_ctx *ctx, ls_sync_fn fn, void *arg);
+
 #endif /* LORA_STAR_EVENT_H */

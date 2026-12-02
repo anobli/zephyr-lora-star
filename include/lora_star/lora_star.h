@@ -125,8 +125,8 @@ struct ls_ctx {
 	const struct device *radio_dev;
 
 	/**
-	 * Role this device plays: @ref LS_ROLE_NODE after @ref ls_init() in
-	 * builds that include the node role, @ref LS_ROLE_COORDINATOR after
+	 * Role this device plays: the boot role after @ref ls_init() (see
+	 * @ref ls_get_boot_role()), @ref LS_ROLE_COORDINATOR after
 	 * @ref ls_init_coord().  Use @ref ls_is_coordinator() rather than
 	 * comparing @c own_addr with LS_COORD_ADDR: an unaddressed node
 	 * must never be mistaken for the coordinator.
@@ -375,6 +375,106 @@ void ls_get_stats(struct ls_ctx *ctx, struct ls_stats *stats);
  * @param ctx  LoRa Star context.
  */
 void ls_reset_stats(struct ls_ctx *ctx);
+
+/** Size of a network key check value, in bytes (see @ref ls_network_key_kcv()). */
+#define LS_KCV_SIZE 4U
+
+/**
+ * @brief Compute the check value of the network key.
+ *
+ * KCV = AES-CMAC(network key, "lora_star kcv"), first @ref LS_KCV_SIZE
+ * bytes.  Two devices hold the same network key when their KCVs match, and
+ * the KCV reveals nothing useful about the key, so it can be shown and
+ * compared freely (e.g. by tests, or on a support call).
+ *
+ * @param ctx  LoRa Star context.
+ * @param kcv  Receives the check value.
+ * @return 0 on success, -ENOENT if no network key is set, -EIO on crypto
+ *         failure.
+ */
+int ls_network_key_kcv(struct ls_ctx *ctx, uint8_t kcv[LS_KCV_SIZE]);
+
+/**
+ * @brief Replace the network key.
+ *
+ * Saves @p key to Settings, then installs it and drops every session, which
+ * were derived from the old key: a node also forgets its address; a
+ * coordinator keeps its node table.  Nothing is started: a node gets an
+ * address and a session again with @ref ls_join_start() (or a reboot).
+ * Runs in the LoRa Star thread, the caller waits.  Not from an ISR.
+ *
+ * @param ctx  LoRa Star context.
+ * @param key  New 16-byte network key; must not be all zeros.
+ * @return 0 on success, -EINVAL on an all-zero key, negative errno if it
+ *         could not be saved (nothing changed then).
+ */
+int ls_network_key_update(struct ls_ctx *ctx, const uint8_t key[LS_NETWORK_KEY_SIZE]);
+
+/**
+ * @brief Replace the network key with a random one.
+ *
+ * Like @ref ls_network_key_update().  Meant for a coordinator starting a
+ * new network: every node must then be paired again.
+ *
+ * @param ctx  LoRa Star context.
+ * @return 0 on success, -EIO if no random number could be generated, or an
+ *         error of @ref ls_network_key_update().
+ */
+int ls_network_key_generate(struct ls_ctx *ctx);
+
+/**
+ * @brief Forget the network key.
+ *
+ * Deletes it from Settings, zeroes it, and drops every session (a node also
+ * forgets its address).  The device is then unpaired.  Runs in the LoRa
+ * Star thread, the caller waits.  Not from an ISR.
+ *
+ * @param ctx  LoRa Star context.
+ * @return 0 on success, negative errno if it could not be deleted (nothing
+ *         changed then).
+ */
+int ls_network_key_clear(struct ls_ctx *ctx);
+
+/**
+ * @brief Drop the current session(s).
+ *
+ * On a node, the session with the coordinator; on a coordinator, the
+ * session of every node.  Addresses and keys are kept.  DATA and ACK frames
+ * are then refused until a join establishes a session again: a node joins
+ * with @ref ls_join_start(), and a coordinator answers the frames it can no
+ * longer verify with SESSION_UNKNOWN, which makes nodes join.  Runs in the
+ * LoRa Star thread, the caller waits.  Not from an ISR.
+ *
+ * @param ctx  LoRa Star context.
+ * @return 0 on success, -ENODEV if @ref ls_init() was not called,
+ *         -EWOULDBLOCK from an ISR.
+ */
+int ls_session_clear(struct ls_ctx *ctx);
+
+/**
+ * @brief Role to boot as.
+ *
+ * The role saved in Settings by @ref ls_set_boot_role(). Without one, @ref LS_ROLE_NODE
+ * when the node role is built, @ref LS_ROLE_COORDINATOR otherwise.  @ref ls_init()
+ * brings the device up in this role, except the coordinator service itself:
+ * call @ref ls_init_coord() when this is @ref LS_ROLE_COORDINATOR.
+ *
+ * @param ctx  LoRa Star context.
+ * @return The role to boot as.
+ */
+enum ls_role ls_get_boot_role(const struct ls_ctx *ctx);
+
+/**
+ * @brief Choose the role to boot as.
+ *
+ * Saved to Settings; applies from the next boot.
+ *
+ * @param ctx   LoRa Star context.
+ * @param role  Role to boot as.
+ * @return 0 on success, -EINVAL if @p ctx is NULL, -ENOTSUP if @p role is not
+ *         built in, negative errno if it could not be saved.
+ */
+int ls_set_boot_role(struct ls_ctx *ctx, enum ls_role role);
 
 /**
  * @brief Check whether this device runs as the coordinator.
@@ -639,7 +739,7 @@ void ls_notify_unregister(struct ls_ctx *ctx, struct ls_notify_listener *listene
 /**
  * @brief Perform a factory reset.
  *
- * Erases what the device saved: its network key, its address and the node
+ * Erases what the device saved: its network key, its boot role and the node
  * table (coordinator).
  *
  * With @c CONFIG_REBOOT, the device then reboots and this does not return.

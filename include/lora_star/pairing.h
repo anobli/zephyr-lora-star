@@ -54,7 +54,7 @@ typedef void (*ls_pairing_cb)(struct ls_ctx *ctx, int result, const uint8_t *dev
  * @brief Start pairing in this device's role.
  *
  * Opens the pairing window on a coordinator, or broadcasts a PAIR_REQ on a
- * node.  In dual-role builds the role comes from @ref ls_pairing_set_role().
+ * node, as @c ls_ctx::role says (see @ref ls_is_coordinator()).
  * This is what the pairing button and the "lora_star pair" shell command
  * call; applications starting pairing themselves should use it too.
  *
@@ -68,20 +68,21 @@ typedef void (*ls_pairing_cb)(struct ls_ctx *ctx, int result, const uint8_t *dev
  */
 int ls_pairing_trigger(ls_pairing_cb cb, void *user_data);
 
-#if defined(CONFIG_LORA_STAR_COORDINATOR) && defined(CONFIG_LORA_STAR_NODE)
+/**
+ * @brief Stop the pairing started with @ref ls_pairing_trigger().
+ *
+ * Its callback is called with -ECANCELED.  Not from an ISR, nor from a
+ * pairing callback.
+ *
+ * @return 0 when stopped, -EALREADY if no pairing was in progress.
+ */
+int ls_pairing_cancel(void);
 
 /**
- * @brief Set the role @ref ls_pairing_trigger() pairs as.
+ * @brief Check whether a pairing started with @ref ls_pairing_trigger() runs.
  *
- * Required only for dual-role builds (@c CONFIG_LORA_STAR_ROLE_DUAL), where
- * the role is chosen at runtime and cannot be inferred from the build. Call
- * once, as soon as the application has decided its own role.
- *
- * @param is_coordinator  True to open a pairing window, false to broadcast a
- *                        PAIR_REQ.
+ * @return true from the start of the pairing until its callback is called.
  */
-void ls_pairing_set_role(bool is_coordinator);
-
-#endif /* CONFIG_LORA_STAR_COORDINATOR && CONFIG_LORA_STAR_NODE */
+bool ls_pairing_in_progress(void);
 
 #endif /* LORA_STAR_PAIRING_H */

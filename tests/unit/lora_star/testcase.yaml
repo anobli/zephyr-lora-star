@@ -11,3 +11,7 @@ common:
     - native_sim
 tests:
   lora_star.unit.lora_star: {}
+  lora_star.unit.lora_star.dual:
+    extra_configs:
+      - CONFIG_LORA_STAR_ROLE_DUAL=y
+      - CONFIG_HWINFO=y

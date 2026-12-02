@@ -41,6 +41,29 @@ int ls_storage_load_network_key(struct ls_ctx *ctx);
  */
 int ls_storage_save_network_key(struct ls_ctx *ctx);
 
+/**
+ * @brief Delete the network key from Settings.
+ *
+ * @return 0 on success, negative errno on failure.
+ */
+int ls_storage_delete_network_key(void);
+
+/**
+ * @brief Load the role to boot as.
+ *
+ * @param role  Left untouched if no role is stored.
+ * @return 0 on success, negative errno on failure.
+ */
+int ls_storage_load_role(uint8_t *role);
+
+/**
+ * @brief Save the role to boot as.
+ *
+ * @param role  An @ref ls_role value.
+ * @return 0 on success, negative errno on failure.
+ */
+int ls_storage_save_role(uint8_t role);
+
 #ifdef CONFIG_LORA_STAR_COORDINATOR
 /**
  * @brief Callback invoked for each node record loaded during coordinator startup.
