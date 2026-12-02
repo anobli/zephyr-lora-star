@@ -87,7 +87,7 @@ SHELL_STATIC_SUBCMD_SET_CREATE(
 	ls_cmds,
 	SHELL_COND_CMD(CONFIG_LORA_STAR_PAIRING, pair, NULL,
 		       "Start pairing: open the pairing window (coordinator) or "
-		       "send a JOIN_REQ (node)",
+		       "send a PAIR_REQ (node)",
 		       cmd_pair),
 	SHELL_CMD(factory_reset, NULL,
 		  "Erase the network key, address and paired nodes, then reboot "

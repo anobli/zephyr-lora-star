@@ -15,7 +15,7 @@
 #include <lora_star/lora_star.h>
 #include <lora_star/mac.h>
 #include <lora_star/coord.h>
-#include <lora_star/rejoin.h>
+#include <lora_star/join.h>
 #ifdef CONFIG_LORA_STAR_NODE
 #include <zephyr/drivers/hwinfo.h>
 #endif
@@ -23,9 +23,9 @@
 #include "coord_internal.h"
 #include "event.h"
 #include "frame_internal.h"
+#include "join_internal.h"
 #include "lora_star_internal.h"
 #include "mac.h"
-#include "rejoin_internal.h"
 #include "storage.h"
 
 LOG_MODULE_REGISTER(lora_star, CONFIG_LORA_STAR_LOG_LEVEL);
@@ -138,7 +138,7 @@ struct ls_ctx *ls_init(const struct device *lora_dev)
 	}
 
 #ifdef CONFIG_LORA_STAR_NODE
-	ret = ls_rejoin_node_init(ctx);
+	ret = ls_join_node_init(ctx);
 	if (ret < 0) {
 		LOG_WRN("Session-recovery handlers failed to register: %d", ret);
 	}
@@ -147,14 +147,19 @@ struct ls_ctx *ls_init(const struct device *lora_dev)
 		uint8_t dev_eui[LS_DEV_EUI_SIZE];
 
 		ls_get_dev_eui(dev_eui);
-		ret = ls_rejoin_start(ctx, dev_eui, NULL, NULL);
+		ret = ls_join_start(ctx, dev_eui, NULL, NULL);
 		if (ret < 0) {
-			LOG_WRN("Automatic rejoin failed to start: %d", ret);
+			LOG_WRN("Automatic join failed to start: %d", ret);
 		}
 	}
 #endif
 
 done:
+	/*
+	 * Last, once all it uses is ready. The JOIN_REQ of ls_join_start()
+	 * waits in the event queue: the thread sends it, then listens for the
+	 * JOIN_ACCEPT.
+	 */
 	k_thread_start(ls_tid);
 	return ctx;
 }
@@ -224,9 +229,9 @@ int ls_init_coord(struct ls_ctx *ctx)
 		return ret;
 	}
 
-	ret = ls_rejoin_coord_init(ctx);
+	ret = ls_join_coord_init(ctx);
 	if (ret < 0) {
-		LOG_ERR("ls_rejoin_coord_init failed: %d", ret);
+		LOG_ERR("ls_join_coord_init failed: %d", ret);
 		return ret;
 	}
 
@@ -508,7 +513,7 @@ static void ls_handle_rx(struct ls_ctx *ctx, struct ls_pending *ps, struct ls_ev
 
 	/*
 	 * For DATA/ACK responses the MAC already verified the MIC, so a match
-	 * is always valid.  For JOIN_REQ responses (JOIN_ACCEPT), the dispatch
+	 * is always valid.  For PAIR_REQ responses (PAIR_ACCEPT), the dispatch
 	 * handler verifies the pairing MIC; if it returns 0 (not consumed) the
 	 * frame was rejected and we keep waiting.
 	 */

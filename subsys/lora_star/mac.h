@@ -38,11 +38,11 @@ int ls_mac_init(struct ls_ctx *ctx);
  *   value sent is 1), encrypts the payload with AES-128-CTR, then
  *   authenticates the frame with AES-CMAC, both using @p key.
  *
- * - JOIN_ACCEPT / REJOIN_ACCEPT: stamps FCNT from @p ctx->fcnt
+ * - PAIR_ACCEPT / JOIN_ACCEPT: stamps FCNT from @p ctx->fcnt
  *   (pre-increment), then signs the frame with AES-CMAC using @p key. No
  *   payload encryption.
  *
- * - JOIN_REQ / REJOIN_REQ: leaves FCNT unchanged (caller sets it to 0), then
+ * - PAIR_REQ / JOIN_REQ: leaves FCNT unchanged (caller sets it to 0), then
  *   signs the frame with AES-CMAC using @p key. No payload encryption.
  *
  * The SRC field is never modified; the caller must set it before this call.

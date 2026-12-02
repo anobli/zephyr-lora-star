@@ -34,7 +34,7 @@
  * Uniqueness guarantee: as long as (FCNT, SRC) never repeats for a given
  * session key, the nonce never repeats and CTR remains secure.  FCNT is
  * strictly monotonic within a session and every session uses a fresh key
- * (see the rejoin handshake), so this holds without needing FCNT itself to
+ * (see the join handshake), so this holds without needing FCNT itself to
  * survive a reboot.
  *
  * The caller's buffer is overwritten with the encrypted (or decrypted) bytes.
@@ -121,7 +121,7 @@ out:
  *   Extract: PRK = HMAC-SHA256(salt, IKM)
  *   Expand:  output = first LS_NETWORK_KEY_SIZE bytes of HMAC-SHA256(PRK, info)
  *
- * Generic derivation shared by the pairing and rejoin handshakes, each of
+ * Generic derivation shared by the pairing and join handshakes, each of
  * which supplies a different secret as IKM (an ECDH shared secret, or the
  * long-term network key) and different salt/info to keep the outputs of the
  * two protocols from ever coinciding.

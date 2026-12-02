@@ -445,7 +445,7 @@ ZTEST(lora_star_crypto, test_hkdf_ikm_changes_output)
 
 	zassert_true(memcmp(key_a, key_b, LS_NETWORK_KEY_SIZE) != 0,
 		     "different IKM must derive different keys — this is what makes a fresh "
-		     "rejoin session key unpredictable without the network key");
+		     "join session key unpredictable without the network key");
 }
 
 ZTEST_SUITE(lora_star_crypto, NULL, NULL, NULL, NULL, NULL);

@@ -284,7 +284,7 @@ ZTEST(lora_star_callbacks, test_register_data_cb_filter)
 ZTEST(lora_star_callbacks, test_dispatch_type_match)
 {
 	struct ls_frame_filter filter = {
-		.type = LS_TYPE_JOIN_REQ,
+		.type = LS_TYPE_PAIR_REQ,
 		.src = LS_BCAST_ADDR,
 		.dst = LS_BCAST_ADDR,
 	};
@@ -294,11 +294,11 @@ ZTEST(lora_star_callbacks, test_dispatch_type_match)
 	hdl = ls_register_frame_cb(g_ctx, &filter, record_frame_cb, NULL);
 	zassert_not_null(hdl);
 
-	push_frame(g_ctx, LS_TYPE_JOIN_REQ, 0x0001, LS_COORD_ADDR);
+	push_frame(g_ctx, LS_TYPE_PAIR_REQ, 0x0001, LS_COORD_ADDR);
 	ret = k_sem_take(&g_cb_sem, K_MSEC(500));
 
 	zassert_equal(ret, 0, "callback must fire for matching type");
-	zassert_equal(g_last_type, LS_TYPE_JOIN_REQ);
+	zassert_equal(g_last_type, LS_TYPE_PAIR_REQ);
 }
 
 ZTEST(lora_star_callbacks, test_dispatch_type_wildcard)
@@ -314,7 +314,7 @@ ZTEST(lora_star_callbacks, test_dispatch_type_wildcard)
 	hdl = ls_register_frame_cb(g_ctx, &filter, record_frame_cb, NULL);
 	zassert_not_null(hdl);
 
-	push_frame(g_ctx, LS_TYPE_JOIN_ACCEPT, 0x0001, LS_COORD_ADDR);
+	push_frame(g_ctx, LS_TYPE_PAIR_ACCEPT, 0x0001, LS_COORD_ADDR);
 	ret = k_sem_take(&g_cb_sem, K_MSEC(500));
 
 	zassert_equal(ret, 0, "wildcard-type handler must fire for any frame type");
@@ -333,7 +333,7 @@ ZTEST(lora_star_callbacks, test_dispatch_src_match)
 	hdl = ls_register_frame_cb(g_ctx, &filter, record_frame_cb, NULL);
 	zassert_not_null(hdl);
 
-	push_frame(g_ctx, LS_TYPE_JOIN_REQ, 0x0002, LS_COORD_ADDR);
+	push_frame(g_ctx, LS_TYPE_PAIR_REQ, 0x0002, LS_COORD_ADDR);
 	ret = k_sem_take(&g_cb_sem, K_MSEC(500));
 
 	zassert_equal(ret, 0, "callback must fire for matching src");
@@ -353,7 +353,7 @@ ZTEST(lora_star_callbacks, test_dispatch_dst_match)
 	hdl = ls_register_frame_cb(g_ctx, &filter, record_frame_cb, NULL);
 	zassert_not_null(hdl);
 
-	push_frame(g_ctx, LS_TYPE_JOIN_REQ, 0x0001, 0x0003);
+	push_frame(g_ctx, LS_TYPE_PAIR_REQ, 0x0001, 0x0003);
 	ret = k_sem_take(&g_cb_sem, K_MSEC(500));
 
 	zassert_equal(ret, 0, "callback must fire for matching dst");
@@ -373,7 +373,7 @@ ZTEST(lora_star_callbacks, test_dispatch_no_match_type)
 	hdl = ls_register_frame_cb(g_ctx, &filter, record_frame_cb, NULL);
 	zassert_not_null(hdl);
 
-	push_frame(g_ctx, LS_TYPE_JOIN_REQ, 0x0001, LS_COORD_ADDR);
+	push_frame(g_ctx, LS_TYPE_PAIR_REQ, 0x0001, LS_COORD_ADDR);
 	ret = k_sem_take(&g_cb_sem, K_MSEC(200));
 
 	zassert_equal(ret, -EAGAIN, "callback must not fire when type does not match");
@@ -392,7 +392,7 @@ ZTEST(lora_star_callbacks, test_dispatch_no_match_src)
 	hdl = ls_register_frame_cb(g_ctx, &filter, record_frame_cb, NULL);
 	zassert_not_null(hdl);
 
-	push_frame(g_ctx, LS_TYPE_JOIN_REQ, 0x0001, LS_COORD_ADDR);
+	push_frame(g_ctx, LS_TYPE_PAIR_REQ, 0x0001, LS_COORD_ADDR);
 	ret = k_sem_take(&g_cb_sem, K_MSEC(200));
 
 	zassert_equal(ret, -EAGAIN, "callback must not fire when src does not match");
@@ -411,7 +411,7 @@ ZTEST(lora_star_callbacks, test_dispatch_no_match_dst)
 	hdl = ls_register_frame_cb(g_ctx, &filter, record_frame_cb, NULL);
 	zassert_not_null(hdl);
 
-	push_frame(g_ctx, LS_TYPE_JOIN_REQ, 0x0001, LS_COORD_ADDR);
+	push_frame(g_ctx, LS_TYPE_PAIR_REQ, 0x0001, LS_COORD_ADDR);
 	ret = k_sem_take(&g_cb_sem, K_MSEC(200));
 
 	zassert_equal(ret, -EAGAIN, "callback must not fire when dst does not match");
@@ -437,7 +437,7 @@ ZTEST(lora_star_callbacks, test_dispatch_stop_on_negative)
 	zassert_not_null(hdl1);
 	zassert_not_null(hdl2);
 
-	push_frame(g_ctx, LS_TYPE_JOIN_REQ, 0x0001, LS_COORD_ADDR);
+	push_frame(g_ctx, LS_TYPE_PAIR_REQ, 0x0001, LS_COORD_ADDR);
 	ret = k_sem_take(&g_cb_sem, K_MSEC(500));
 
 	/* If never_called_cb fires, it calls zassert_unreachable. */
@@ -490,7 +490,7 @@ static void send_before(void *fixture)
 	/*
 	 * DATA/ACK traffic is keyed off the session, not the network key —
 	 * fake an already-established session so these tests don't need to
-	 * run the rejoin handshake first. Reusing test_network_key's bytes as
+	 * run the join handshake first. Reusing test_network_key's bytes as
 	 * the session key too means test_send_data_ack_success's frame, built
 	 * and signed with g_ctx->network_key, verifies correctly against
 	 * whatever ls_resolve_rx_key() resolves to on receive.

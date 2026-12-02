@@ -22,7 +22,7 @@
  * Encryption and decryption are the same computation in CTR mode; @p encrypt
  * selects the PSA operation.  Used for the payload of the frames
  * (@ref ls_frame_encrypt(), @ref ls_frame_decrypt()) and for the network key
- * in a JOIN_ACCEPT.
+ * in a PAIR_ACCEPT.
  *
  * The same key and nonce must never encrypt two different contents.
  *
@@ -40,7 +40,7 @@ int ls_crypto_ctr(uint8_t *buf, size_t len, const uint8_t key[LS_NETWORK_KEY_SIZ
  * @brief Derive a 16-byte key using HKDF-SHA256 (RFC 5869).
  *
  * Generic two-step (extract-then-expand) derivation shared by the pairing
- * and rejoin handshakes to turn a secret they already both hold (an ECDH
+ * and join handshakes to turn a secret they already both hold (an ECDH
  * shared secret, or the long-term network key) into a purpose-specific key.
  * @p salt and @p info should differ between uses so the two protocols never
  * derive colliding keys from related inputs.
@@ -82,9 +82,13 @@ int ls_frame_encrypt(struct ls_frame *frame, const uint8_t key[LS_NETWORK_KEY_SI
 int ls_frame_decrypt(struct ls_frame *frame, const uint8_t key[LS_NETWORK_KEY_SIZE]);
 
 /**
- * @brief Compute and add MIC to the frame.
+ * @brief Compute the MIC of a frame and write it at its end.
+ *
+ * The MIC covers the header and the payload, already encrypted if it has to be.
  * @param frame Pointer to the frame.
- * @param key   16-byte session key.
+ * @param key   16-byte key: the session key for DATA, ACK and JOIN_ACCEPT, the
+ *              network key for JOIN_REQ and the notices, a pairing key for
+ *              PAIR_REQ and PAIR_ACCEPT.
  * @return 0 or a negative number in case of error.
  */
 int ls_frame_sign(struct ls_frame *frame, const uint8_t key[LS_NETWORK_KEY_SIZE]);

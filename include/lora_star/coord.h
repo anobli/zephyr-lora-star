@@ -20,9 +20,9 @@
  *
  * Tracks every node this coordinator knows about — its short address,
  * DevEUI, and last-accepted frame counter (@ref ls_node_record) — regardless
- * of how the node was provisioned: via pairing (ls_pairing_coord_init())
- * or registered directly with ls_coord_add_node() for a fixed-key
- * deployment that never uses pairing.  A single static instance is owned by
+ * of how the node was provisioned: via pairing
+ * or when it joins with the network key it already has.
+ * A single static instance is owned by
  * @c coord.c and initialised by @ref ls_init_coord(); obtain a pointer to it
  * via @ref ls_coord_get().
  *

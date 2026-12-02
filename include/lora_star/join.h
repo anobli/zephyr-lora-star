@@ -4,12 +4,12 @@
  */
 
 /**
- * @file rejoin.h
+ * @file join.h
  * @brief Session (re)establishment handshake for already-keyed devices.
  *
  * A device that already holds the network key — because it was paired
  * earlier (see lora_star/pairing.h) or provisioned with a fixed key —
- * announces itself to the coordinator on every boot with REJOIN_REQ. The
+ * announces itself to the coordinator on every boot with JOIN_REQ. The
  * coordinator challenges it to prove it holds the network key and, on
  * success, both sides derive a fresh session key and reset their frame
  * counters to 0. Because the session key is different every time, a frame
@@ -19,7 +19,7 @@
  *
  * This is a distinct handshake from pairing: pairing's ECDH exchange is how
  * a device gets the network key in the first place (once, requiring
- * physical proximity); rejoin is how it establishes a working session with
+ * physical proximity); join is how it establishes a working session with
  * that key (every boot, no proximity requirement — trust comes from
  * already holding the key).
  *
@@ -30,34 +30,34 @@
  * either side persisting anything: LS_TYPE_SESSION_UNKNOWN, sent back to a
  * node whose DATA/ACK the coordinator can no longer verify, and
  * LS_TYPE_COORD_HELLO, broadcast a few times right after the coordinator
- * boots. Both are handled automatically by ls_rejoin_node_init(); see
+ * boots. Both are handled automatically by ls_join_node_init(); see
  * its doc comment for which failure mode each one covers.
  */
 
-#ifndef LORA_STAR_REJOIN_H
-#define LORA_STAR_REJOIN_H
+#ifndef LORA_STAR_JOIN_H
+#define LORA_STAR_JOIN_H
 
 #include <lora_star/lora_star.h>
 
 #ifdef CONFIG_LORA_STAR_NODE
 
 /**
- * @brief Completion callback type for the rejoin handshake.
+ * @brief Completion callback type for the join handshake.
  *
  * Called from the LoRa Star thread context.
  *
  * @param ctx       LoRa Star context.
  * @param result    0 on success, -ETIMEDOUT if all retries were exhausted,
  *                  another negative errno on hard failure.
- * @param user_data Opaque pointer supplied to @ref ls_rejoin_start().
+ * @param user_data Opaque pointer supplied to @ref ls_join_start().
  */
-typedef void (*ls_rejoin_done_cb)(struct ls_ctx *ctx, int result, void *user_data);
+typedef void (*ls_join_done_cb)(struct ls_ctx *ctx, int result, void *user_data);
 
 /**
- * @brief Start the rejoin handshake asynchronously.
+ * @brief Start the join handshake asynchronously.
  *
- * Generates a fresh nonce, broadcasts a REJOIN_REQ signed with the network
- * key, and waits for a valid REJOIN_ACCEPT. On success, installs a fresh
+ * Generates a fresh nonce, broadcasts a JOIN_REQ signed with the network
+ * key, and waits for a valid JOIN_ACCEPT. On success, installs a fresh
  * session key, resets @p ctx->fcnt and the RX anti-replay checkpoint to 0,
  * updates @p ctx->own_addr if the coordinator assigned a different one, and
  * persists the session (address + network key) to Settings. Retries up to
@@ -77,9 +77,9 @@ typedef void (*ls_rejoin_done_cb)(struct ls_ctx *ctx, int result, void *user_dat
  * @param user_data  Forwarded to @p done_cb.
  * @return 0 if the handshake was submitted, negative errno on error.
  */
-int ls_rejoin_start(struct ls_ctx *ctx, const uint8_t dev_eui[LS_DEV_EUI_SIZE],
-		    ls_rejoin_done_cb done_cb, void *user_data);
+int ls_join_start(struct ls_ctx *ctx, const uint8_t dev_eui[LS_DEV_EUI_SIZE],
+		  ls_join_done_cb done_cb, void *user_data);
 
 #endif /* CONFIG_LORA_STAR_NODE */
 
-#endif /* LORA_STAR_REJOIN_H */
+#endif /* LORA_STAR_JOIN_H */

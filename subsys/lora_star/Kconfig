@@ -103,15 +103,15 @@ config LORA_STAR_PAIRING_WINDOW_S
 	default 10
 
 config LORA_STAR_PAIRING_RSSI_THRESHOLD_DBM
-	int "Minimum RSSI for JOIN_REQ acceptance (dBm)"
+	int "Minimum RSSI for PAIR_REQ acceptance (dBm)"
 	default -60
 
 config LORA_STAR_PAIRING_CRYPTO_GUARD_MS
 	int "Extra guard time for coordinator ECDH processing during pairing (ms)"
 	default 1000
 	help
-	  After transmitting a JOIN_REQ the node waits for a JOIN_ACCEPT for
-	  airtime(JOIN_ACCEPT) + ACK_GUARD_MS + this value.  The extra guard
+	  After transmitting a PAIR_REQ the node waits for a PAIR_ACCEPT for
+	  airtime(PAIR_ACCEPT) + ACK_GUARD_MS + this value.  The extra guard
 	  covers the coordinator's ECDH key agreement computation, which takes
 	  200-500 ms in software on a typical Cortex-M MCU.  Increase if pairing
 	  consistently times out on slow hardware.
@@ -122,7 +122,7 @@ config LORA_STAR_PAIRING_BUTTON
 	help
 	  Start pairing from a devicetree-configured GPIO button, with no
 	  application code required: the coordinator opens a pairing window
-	  and the node broadcasts a JOIN_REQ when the button is pressed.
+	  and the node broadcasts a PAIR_REQ when the button is pressed.
 	  Requires a devicetree node with compatible = "lora_star,pairing-button"
 	  and a "gpios" phandle to the button GPIO.
 
@@ -162,8 +162,8 @@ config LORA_STAR_COORD_HELLO_COUNT
 	help
 	  On startup the coordinator broadcasts a network-key-signed HELLO this
 	  many times so an already-paired node currently listening learns its
-	  session is gone and re-runs the rejoin handshake (see
-	  lora_star/rejoin.h). Best-effort: a node that is asleep or
+	  session is gone and re-runs the join handshake (see
+	  lora_star/join.h). Best-effort: a node that is asleep or
 	  duty-cycled at boot time won't see it — it recovers instead the next
 	  time it transmits and gets a SESSION_UNKNOWN notice back.
 
@@ -178,9 +178,9 @@ config LORA_STAR_SESSION_UNKNOWN_COOLDOWN_MS
 	depends on LORA_STAR_COORDINATOR
 	help
 	  Rate-limits the coordinator's reactive "no active session, please
-	  rejoin" notice sent when a known node's DATA/ACK cannot be verified
-	  (see lora_star/rejoin.h). Bounds how often a spoofed SRC address can
-	  force a legitimate node into repeated rejoin traffic.
+	  join" notice sent when a known node's DATA/ACK cannot be verified
+	  (see lora_star/join.h). Bounds how often a spoofed SRC address can
+	  force a legitimate node into repeated join traffic.
 
 config LORA_STAR_ACK_GUARD_MS
 	int "Guard time added to the ACK timeout on top of computed airtime (ms)"

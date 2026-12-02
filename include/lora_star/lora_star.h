@@ -111,7 +111,7 @@ struct ls_ctx {
 	 * Monotonic TX frame counter, stamped as FCNT on every transmitted frame.
 	 *
 	 * Session-scoped RAM state, not persisted: reset to 0 every time the
-	 * rejoin handshake (see lora_star/rejoin.h) establishes a fresh session
+	 * join handshake (see lora_star/join.h) establishes a fresh session
 	 * key.  Replay protection comes from the session key being new each
 	 * time, not from FCNT surviving a reboot.
 	 */
@@ -121,8 +121,8 @@ struct ls_ctx {
 	 * Long-term network key, persisted to Settings.
 	 *
 	 * Delivered to a node via pairing (ls_set_network_key()) or a
-	 * fixed compile-time value.  Used only to bootstrap the rejoin
-	 * handshake (signing REJOIN_REQ, deriving the session key) — actual
+	 * fixed compile-time value.  Used only to bootstrap the join
+	 * handshake (signing JOIN_REQ, deriving the session key) — actual
 	 * DATA/ACK traffic is protected by the derived @c _session_key instead.
 	 */
 	uint8_t network_key[LS_NETWORK_KEY_SIZE];
@@ -157,9 +157,9 @@ struct ls_ctx {
  * Configures the radio, initialises the RX queue, and starts the protocol
  * thread.  Attempts to restore a previously persisted node identity (network
  * key + short address) from Settings; if found, @ref ls_is_paired() returns
- * true immediately and (on @c CONFIG_LORA_STAR_NODE builds) the rejoin
+ * true immediately and (on @c CONFIG_LORA_STAR_NODE builds) the join
  * handshake is started automatically to establish a fresh session — see
- * lora_star/rejoin.h.  Async RX is not started here; call @ref ls_mac_recv()
+ * lora_star/join.h.  Async RX is not started here; call @ref ls_mac_recv()
  * when you are ready to receive.
  *
  * @param lora_dev  LoRa radio device (e.g. @c DEVICE_DT_GET(DT_ALIAS(lora0))).
@@ -201,9 +201,8 @@ struct ls_coord_ctx;
  * @brief Per-node record persisted by the coordinator.
  *
  * Stored in Settings under `ls/coord/node/<addr>` and mirrored in the
- * in-RAM node table.  Only long-lived identity lives here — the anti-replay
- * checkpoint and session key are RAM-only (see @ref coord_node) and reset on
- * every rejoin, so they are deliberately not part of this persisted record.
+ * in-RAM node table.  The node's session, renewed by every join, is kept in
+ * RAM (see @ref coord_node).
  * Populated either by pairing (ls_pairing_coord_init()) or directly via
  * @c ls_coord_add_node() for nodes provisioned out of band.
  */
@@ -216,8 +215,8 @@ struct ls_node_record {
  * @brief Entry in the coordinator's in-RAM node table.
  *
  * @c session_key, @c session_fcnt_last, and @c session_active are installed
- * by @c ls_coord_set_session() when a node completes the rejoin handshake
- * (see lora_star/rejoin.h) and are never persisted — they exist only for as
+ * by @c ls_coord_set_session() when a node completes the join handshake
+ * (see lora_star/join.h) and are never persisted — they exist only for as
  * long as the coordinator stays up and the node's session remains fresh.
  */
 struct coord_node {
@@ -229,14 +228,14 @@ struct coord_node {
 	struct ls_node_record rec;
 	/** Current session key, valid only while @c session_active is true. */
 	uint8_t session_key[LS_NETWORK_KEY_SIZE];
-	/** Anti-replay checkpoint for the current session; reset to 0 on rejoin. */
+	/** Anti-replay checkpoint for the current session; reset to 0 on join. */
 	uint32_t session_fcnt_last;
-	/** True once this node has completed the rejoin handshake. */
+	/** True once this node has completed the join handshake. */
 	bool session_active;
 	/**
 	 * Uptime (ms) of the last SESSION_UNKNOWN notice sent to this node, or 0
-	 * if none has been sent yet. RAM-only; rate-limits ls_coord_notify_allowed()
-	 * so a spoofed SRC cannot force repeated rejoin traffic from a real node.
+	 * if none has been sent yet. ls_coord_notify_allowed() uses it to space
+	 * the notices, so that forged frames cannot use up the airtime.
 	 */
 	int64_t last_notify_uptime;
 };
@@ -247,8 +246,8 @@ struct coord_node {
  * Loads or generates the network key, sets @p ctx->own_addr to
  * @ref LS_COORD_ADDR, enables @p ctx->always_on_rx, starts async RX, and
  * initialises the node table (see @c ls_coord_table_init() in lora_star/coord.h)
- * — restoring it from Settings — and registers the always-on rejoin handler
- * (see lora_star/rejoin.h) so any node holding the network key can announce
+ * — restoring it from Settings — and registers the always-on join handler
+ * (see lora_star/join.h) so any node holding the network key can announce
  * itself and establish a session, independent of whether pairing is used.
  * Call once after @ref ls_init() to fully bring up the coordinator service;
  * the node table itself is owned internally and reachable via
@@ -268,7 +267,7 @@ int ls_init_coord(struct ls_ctx *ctx);
  * This covers both the post-pairing case and the boot-from-storage case.
  * Does @b not mean the device currently has a working session — a freshly
  * booted node is paired immediately but only gets DATA/ACK connectivity once
- * the automatic rejoin handshake completes; see @ref ls_is_session_active().
+ * the automatic join handshake completes; see @ref ls_is_session_active().
  *
  * @param ctx  LoRa Star context.
  * @return true if paired, false otherwise.
@@ -286,7 +285,7 @@ bool ls_is_network_key_set(const struct ls_ctx *ctx);
 /**
  * @brief Check whether a working session is currently active.
  *
- * True once the rejoin handshake has installed a session key that DATA/ACK
+ * True once the join handshake has installed a session key that DATA/ACK
  * traffic can actually use — @ref ls_send_data() and friends fail with
  * @c -ENOTCONN before this is true.  A node is paired (see @ref ls_is_paired())
  * before it necessarily has a session; the two are established separately.

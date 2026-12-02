@@ -18,7 +18,7 @@
  *     if no confirmation uplink arrives within CONFIRM_TIMEOUT_S seconds.
  *
  * Node behaviour:
- *   - SW0 (after boot) sends a JOIN_REQ.
+ *   - SW0 (after boot) sends a PAIR_REQ.
  *   - On downlink: applies bit 0 to LED0, then immediately wakes the uplink
  *     thread to send a confirmation echoing the applied state.
  *   - 30 s periodic keepalive uplink drains any queued coordinator downlink.

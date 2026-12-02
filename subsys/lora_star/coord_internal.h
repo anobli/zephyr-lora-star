@@ -94,7 +94,7 @@ const uint8_t *ls_coord_get_session_key(uint16_t short_addr);
 /**
  * @brief Install a freshly established session for a node.
  *
- * Called by the rejoin handshake once a node has proven it holds the
+ * Called by the join handshake once a node has proven it holds the
  * network key. Records @p session_key, resets the node's anti-replay
  * checkpoint to 0, and marks the session active. Never persisted — the
  * whole point of a session key is that it is fresh RAM-only state that

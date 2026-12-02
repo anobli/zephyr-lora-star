@@ -17,16 +17,16 @@
 #define LS_PUBKEY_SIZE 32U /**< Curve25519 public/private key length in bytes */
 #define LS_NONCE_SIZE  4U  /**< Pairing nonce length in bytes */
 
-/** JOIN_REQ payload: DevEUI(8) + NodePubKey(32) + Nonce(4) = 44 bytes */
-#define LS_JOIN_REQ_PAYLOAD_SIZE (LS_DEV_EUI_SIZE + LS_PUBKEY_SIZE + LS_NONCE_SIZE)
+/** PAIR_REQ payload: DevEUI(8) + NodePubKey(32) + Nonce(4) = 44 bytes */
+#define LS_PAIR_REQ_PAYLOAD_SIZE (LS_DEV_EUI_SIZE + LS_PUBKEY_SIZE + LS_NONCE_SIZE)
 
 /**
- * @brief Wire format of the JOIN_REQ payload.
+ * @brief Wire format of the PAIR_REQ payload.
  *
  * Broadcast by the node during pairing.  Contains everything the coordinator
  * needs to derive the session key and assign a short address.
  */
-struct ls_join_req_payload {
+struct ls_pair_req_payload {
 	/** Device EUI — uniquely identifies the node across pairing sessions. */
 	uint8_t dev_eui[LS_DEV_EUI_SIZE];
 	/** Ephemeral Curve25519 public key for ECDH key exchange. */
@@ -36,15 +36,15 @@ struct ls_join_req_payload {
 } __packed;
 
 /**
- * @brief Wire format of the JOIN_ACCEPT payload.
+ * @brief Wire format of the PAIR_ACCEPT payload.
  *
- * Sent by the coordinator after a valid JOIN_REQ.  Contains the coordinator's
+ * Sent by the coordinator after a valid PAIR_REQ.  Contains the coordinator's
  * ECDH public key (needed by the node to derive the shared secret) and an
  * encrypted blob holding the assigned short address and the network key.
- * Only the node that sent the JOIN_REQ can decrypt the blob, because the
+ * Only the node that sent the PAIR_REQ can decrypt the blob, because the
  * pairing key is derived from the ECDH shared secret and the node's nonce.
  */
-struct ls_join_accept_payload {
+struct ls_pair_accept_payload {
 	/** Ephemeral Curve25519 public key for ECDH key exchange. */
 	uint8_t coord_pub_key[LS_PUBKEY_SIZE];
 	/**
@@ -54,8 +54,8 @@ struct ls_join_accept_payload {
 	uint8_t enc_payload[sizeof(uint16_t) + LS_NETWORK_KEY_SIZE];
 } __packed;
 
-/** Total size of the JOIN_ACCEPT payload on the wire (32 + 2 + 16 = 50 bytes). */
-#define LS_JOIN_ACCEPT_PAYLOAD_SIZE (LS_PUBKEY_SIZE + sizeof(uint16_t) + LS_NETWORK_KEY_SIZE)
+/** Total size of the PAIR_ACCEPT payload on the wire (32 + 2 + 16 = 50 bytes). */
+#define LS_PAIR_ACCEPT_PAYLOAD_SIZE (LS_PUBKEY_SIZE + sizeof(uint16_t) + LS_NETWORK_KEY_SIZE)
 
 /*
  * Coordinator side
@@ -80,11 +80,12 @@ struct ls_coord_pairing_ctx {
 	bool _pairing_open;
 	/** Ephemeral private key of the window. */
 	uint8_t _priv_key[LS_PUBKEY_SIZE];
-	/** Its public key, sent in the JOIN_ACCEPT. */
+	/** Its public key, sent in the PAIR_ACCEPT. */
 	uint8_t _pub_key[LS_PUBKEY_SIZE];
 	/** Ends the window. */
 	struct k_work_delayable _close_work;
-	struct ls_frame_handler *_join_req_hdl;
+	/** Handler of the PAIR_REQs, while the window is open. */
+	struct ls_frame_handler *_pair_req_hdl;
 	/** Called when the window ends; may be NULL. */
 	ls_pairing_cb _cb;
 	/** Forwarded to @c _cb. */
@@ -110,7 +111,7 @@ int ls_pairing_coord_init(struct ls_ctx *ctx, struct ls_coord_pairing_ctx *pair_
 /**
  * @brief Open the pairing window.
  *
- * Generates an ephemeral ECDH keypair, registers a JOIN_REQ frame handler,
+ * Generates an ephemeral ECDH keypair, registers a PAIR_REQ frame handler,
  * and schedules the @c CONFIG_LORA_STAR_PAIRING_WINDOW_S auto-close timer.
  * The window closes after the first successful join or when the timer
  * fires; @p cb is then called, from the LoRa Star thread, with
@@ -154,12 +155,12 @@ struct ls_node_pairing_ctx {
 	struct ls_ctx *_ctx;
 	/** Ephemeral private key of the attempt. */
 	uint8_t _priv_key[LS_PUBKEY_SIZE];
-	/** Its public key, sent in the JOIN_REQ. */
+	/** Its public key, sent in the PAIR_REQ. */
 	uint8_t _pub_key[LS_PUBKEY_SIZE];
-	/** Nonce of the JOIN_REQ. */
+	/** Nonce of the PAIR_REQ. */
 	uint8_t _nonce[LS_NONCE_SIZE];
 	int _result;
-	struct ls_frame_handler *_join_accept_hdl;
+	struct ls_frame_handler *_pair_accept_hdl;
 	/** @endcond */
 };
 
@@ -168,7 +169,7 @@ struct ls_node_pairing_ctx {
  *
  * Submits the pairing sequence to the internal TX thread and returns
  * immediately.  The sequence generates an ephemeral ECDH keypair, broadcasts
- * a JOIN_REQ, and waits for a valid JOIN_ACCEPT.  On success it calls
+ * a PAIR_REQ, and waits for a valid PAIR_ACCEPT.  On success it calls
  * @ref ls_set_network_key() and @ref ls_set_own_addr() on @p ctx and persists
  * the session to Settings.  Retries up to @c CONFIG_LORA_STAR_TX_MAX_RETRIES
  * times with backoff.

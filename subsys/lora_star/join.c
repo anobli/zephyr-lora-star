@@ -14,21 +14,21 @@
 #include <lora_star/lora_star.h>
 #include <lora_star/mac.h>
 #include <lora_star/coord.h>
-#include <lora_star/rejoin.h>
+#include <lora_star/join.h>
 #ifdef CONFIG_LORA_STAR_NODE
 #endif
 
 #include "coord_internal.h"
 #include "crypto.h"
+#include "join_internal.h"
 #include "lora_star_internal.h"
 #include "mac.h"
-#include "rejoin_internal.h"
 #include "storage.h"
 
-LOG_MODULE_REGISTER(ls_rejoin, CONFIG_LORA_STAR_LOG_LEVEL);
+LOG_MODULE_REGISTER(ls_join, CONFIG_LORA_STAR_LOG_LEVEL);
 
 /*
- * Rejoin-specific crypto helpers
+ * Join-specific crypto helpers
  */
 
 /*
@@ -36,23 +36,23 @@ LOG_MODULE_REGISTER(ls_rejoin, CONFIG_LORA_STAR_LOG_LEVEL);
  *
  * Both sides already hold the network key, so unlike pairing this needs no
  * ECDH exchange: the network key itself is the HKDF secret. Both nonces
- * (one contributed by each side) go into the salt, so every rejoin derives
+ * (one contributed by each side) go into the salt, so every join derives
  * a different session key even though the underlying network key never
  * changes — that freshness is what makes replaying an old session's traffic
  * fail MIC verification under the new key.
  */
-static int ls_rejoin_hkdf_session_key(const uint8_t network_key[LS_NETWORK_KEY_SIZE],
-				      const uint8_t dev_eui[LS_DEV_EUI_SIZE],
-				      const uint8_t node_nonce[LS_REJOIN_NONCE_SIZE],
-				      const uint8_t coord_nonce[LS_REJOIN_NONCE_SIZE],
-				      uint8_t key[LS_NETWORK_KEY_SIZE])
+static int ls_join_hkdf_session_key(const uint8_t network_key[LS_NETWORK_KEY_SIZE],
+				    const uint8_t dev_eui[LS_DEV_EUI_SIZE],
+				    const uint8_t node_nonce[LS_JOIN_NONCE_SIZE],
+				    const uint8_t coord_nonce[LS_JOIN_NONCE_SIZE],
+				    uint8_t key[LS_NETWORK_KEY_SIZE])
 {
-	uint8_t salt[LS_DEV_EUI_SIZE + LS_REJOIN_NONCE_SIZE + LS_REJOIN_NONCE_SIZE];
+	uint8_t salt[LS_DEV_EUI_SIZE + LS_JOIN_NONCE_SIZE + LS_JOIN_NONCE_SIZE];
 	const uint8_t info[] = "lora_star_session_v1";
 
 	memcpy(salt, dev_eui, LS_DEV_EUI_SIZE);
-	memcpy(salt + LS_DEV_EUI_SIZE, node_nonce, LS_REJOIN_NONCE_SIZE);
-	memcpy(salt + LS_DEV_EUI_SIZE + LS_REJOIN_NONCE_SIZE, coord_nonce, LS_REJOIN_NONCE_SIZE);
+	memcpy(salt + LS_DEV_EUI_SIZE, node_nonce, LS_JOIN_NONCE_SIZE);
+	memcpy(salt + LS_DEV_EUI_SIZE + LS_JOIN_NONCE_SIZE, coord_nonce, LS_JOIN_NONCE_SIZE);
 
 	return ls_crypto_hkdf(network_key, LS_NETWORK_KEY_SIZE, salt, sizeof(salt), info,
 			      sizeof(info) - 1, key);
@@ -64,14 +64,14 @@ static int ls_rejoin_hkdf_session_key(const uint8_t network_key[LS_NETWORK_KEY_S
 
 #ifdef CONFIG_LORA_STAR_COORDINATOR
 
-static int ls_rejoin_req_cb(struct ls_ctx *ctx, struct ls_frame *frame, void *user_data)
+static int ls_join_req_cb(struct ls_ctx *ctx, struct ls_frame *frame, void *user_data)
 {
 	uint8_t *payload;
 	size_t payload_len;
-	const struct ls_rejoin_req_payload *rq;
-	uint8_t coord_nonce[LS_REJOIN_NONCE_SIZE];
+	const struct ls_join_req_payload *rq;
+	uint8_t coord_nonce[LS_JOIN_NONCE_SIZE];
 	uint8_t session_key[LS_NETWORK_KEY_SIZE];
-	struct ls_rejoin_accept_payload ra;
+	struct ls_join_accept_payload ra;
 	uint16_t short_addr;
 	bool is_repair;
 	int ret;
@@ -79,10 +79,10 @@ static int ls_rejoin_req_cb(struct ls_ctx *ctx, struct ls_frame *frame, void *us
 	ARG_UNUSED(user_data);
 
 	ls_frame_get_payload(frame, &payload, &payload_len);
-	if (payload_len != LS_REJOIN_REQ_PAYLOAD_SIZE) {
+	if (payload_len != LS_JOIN_REQ_PAYLOAD_SIZE) {
 		return 0;
 	}
-	rq = (const struct ls_rejoin_req_payload *)payload;
+	rq = (const struct ls_join_req_payload *)payload;
 
 	/*
 	 * Signed with the long-term network key: this confirms the sender
@@ -92,7 +92,7 @@ static int ls_rejoin_req_cb(struct ls_ctx *ctx, struct ls_frame *frame, void *us
 	 */
 	ret = ls_frame_check_signature(frame, ctx->network_key);
 	if (ret < 0) {
-		LOG_WRN("REJOIN_REQ MIC mismatch");
+		LOG_WRN("JOIN_REQ MIC mismatch");
 		return 0;
 	}
 
@@ -112,8 +112,8 @@ static int ls_rejoin_req_cb(struct ls_ctx *ctx, struct ls_frame *frame, void *us
 		return 0;
 	}
 
-	ret = ls_rejoin_hkdf_session_key(ctx->network_key, rq->dev_eui, rq->node_nonce, coord_nonce,
-					 session_key);
+	ret = ls_join_hkdf_session_key(ctx->network_key, rq->dev_eui, rq->node_nonce, coord_nonce,
+				       session_key);
 	if (ret < 0) {
 		LOG_ERR("Session key derivation failed");
 		return 0;
@@ -121,7 +121,7 @@ static int ls_rejoin_req_cb(struct ls_ctx *ctx, struct ls_frame *frame, void *us
 
 	ls_coord_set_session(short_addr, session_key);
 
-	memcpy(ra.coord_nonce, coord_nonce, LS_REJOIN_NONCE_SIZE);
+	memcpy(ra.coord_nonce, coord_nonce, LS_JOIN_NONCE_SIZE);
 	sys_put_le16(short_addr, ra.short_addr);
 
 	/*
@@ -129,16 +129,16 @@ static int ls_rejoin_req_cb(struct ls_ctx *ctx, struct ls_frame *frame, void *us
 	 * verifying this MIC with its own independently-derived copy of that
 	 * key is mutual confirmation, no third message needed.
 	 */
-	ret = ls_send_async(ctx, LS_TYPE_REJOIN_ACCEPT, LS_COORD_ADDR, LS_BCAST_ADDR, 0,
-			    (const uint8_t *)&ra, LS_REJOIN_ACCEPT_PAYLOAD_SIZE, session_key, false,
+	ret = ls_send_async(ctx, LS_TYPE_JOIN_ACCEPT, LS_COORD_ADDR, LS_BCAST_ADDR, 0,
+			    (const uint8_t *)&ra, LS_JOIN_ACCEPT_PAYLOAD_SIZE, session_key, false,
 			    0, 0, 0, NULL, NULL);
 	memset(session_key, 0, sizeof(session_key));
 	if (ret < 0) {
-		LOG_ERR("REJOIN_ACCEPT enqueue failed");
+		LOG_ERR("JOIN_ACCEPT enqueue failed");
 		return 0;
 	}
 
-	LOG_INF("Node 0x%04x %s", short_addr, is_repair ? "rejoined" : "registered");
+	LOG_INF("Node 0x%04x %s", short_addr, is_repair ? "joined again" : "registered");
 
 	return -1;
 }
@@ -157,7 +157,7 @@ struct hello_state {
 
 static struct hello_state hello_state;
 
-static void ls_hello_work_handler(struct k_work *work)
+static void ls_join_hello_work_handler(struct k_work *work)
 {
 	struct k_work_delayable *dwork = k_work_delayable_from_work(work);
 	struct hello_state *hello = CONTAINER_OF(dwork, struct hello_state, work);
@@ -175,21 +175,21 @@ static void ls_hello_work_handler(struct k_work *work)
 	}
 }
 
-int ls_rejoin_coord_init(struct ls_ctx *ctx)
+int ls_join_coord_init(struct ls_ctx *ctx)
 {
 	static const struct ls_frame_filter rq_filter = {
-		.type = LS_TYPE_REJOIN_REQ,
+		.type = LS_TYPE_JOIN_REQ,
 		.src = LS_BCAST_ADDR,
 		.dst = LS_BCAST_ADDR,
 	};
 
-	if (!ls_register_frame_cb(ctx, &rq_filter, ls_rejoin_req_cb, NULL)) {
+	if (!ls_register_frame_cb(ctx, &rq_filter, ls_join_req_cb, NULL)) {
 		return -ENOMEM;
 	}
 
 	hello_state.ctx = ctx;
 	hello_state.remaining = CONFIG_LORA_STAR_COORD_HELLO_COUNT;
-	k_work_init_delayable(&hello_state.work, ls_hello_work_handler);
+	k_work_init_delayable(&hello_state.work, ls_join_hello_work_handler);
 	k_work_schedule(&hello_state.work, K_NO_WAIT);
 
 	return 0;
@@ -204,48 +204,48 @@ int ls_rejoin_coord_init(struct ls_ctx *ctx)
 #ifdef CONFIG_LORA_STAR_NODE
 
 /*
- * Single static instance: only one rejoin handshake can ever be in flight
+ * Single static instance: only one join handshake can ever be in flight
  * for a device (mirrors ls_coord_get()'s singleton pattern rather than
  * pairing's app-owned context struct — there is nothing for an application
  * to configure here beyond the DevEUI, so no reason to make it own state).
  */
-struct rejoin_node_state {
+struct join_node_state {
 	uint8_t dev_eui[LS_DEV_EUI_SIZE];
-	uint8_t node_nonce[LS_REJOIN_NONCE_SIZE];
+	uint8_t node_nonce[LS_JOIN_NONCE_SIZE];
 	int result;
 	struct ls_frame_handler *accept_hdl;
-	ls_rejoin_done_cb done_cb;
+	ls_join_done_cb done_cb;
 	void *done_user_data;
 	struct ls_ctx *ctx;
 };
 
-static struct rejoin_node_state node_state;
+static struct join_node_state node_state;
 
 /*
- * Called by the LoRa Star thread when a REJOIN_ACCEPT arrives. Derives the
+ * Called by the LoRa Star thread when a JOIN_ACCEPT arrives. Derives the
  * session key first (needs coord_nonce out of the payload), then verifies
  * the frame MIC with it — a mismatch means this wasn't a reply to us (wrong
  * coordinator, stale nonce) and the thread should keep waiting.
  */
-static int ls_rejoin_accept_cb(struct ls_ctx *ctx, struct ls_frame *frame, void *user_data)
+static int ls_join_accept_cb(struct ls_ctx *ctx, struct ls_frame *frame, void *user_data)
 {
-	struct rejoin_node_state *st = user_data;
+	struct join_node_state *st = user_data;
 	uint8_t *payload;
 	size_t payload_len;
-	const struct ls_rejoin_accept_payload *ra;
+	const struct ls_join_accept_payload *ra;
 	uint8_t session_key[LS_NETWORK_KEY_SIZE];
 	uint16_t short_addr;
 	int ret;
 
 	ls_frame_get_payload(frame, &payload, &payload_len);
 	if (ls_frame_get_src(frame) != LS_COORD_ADDR ||
-	    payload_len != LS_REJOIN_ACCEPT_PAYLOAD_SIZE) {
+	    payload_len != LS_JOIN_ACCEPT_PAYLOAD_SIZE) {
 		return 0;
 	}
-	ra = (const struct ls_rejoin_accept_payload *)payload;
+	ra = (const struct ls_join_accept_payload *)payload;
 
-	ret = ls_rejoin_hkdf_session_key(ctx->network_key, st->dev_eui, st->node_nonce,
-					 ra->coord_nonce, session_key);
+	ret = ls_join_hkdf_session_key(ctx->network_key, st->dev_eui, st->node_nonce,
+				       ra->coord_nonce, session_key);
 	if (ret < 0) {
 		LOG_ERR("Session key derivation failed");
 		st->result = ret;
@@ -254,7 +254,7 @@ static int ls_rejoin_accept_cb(struct ls_ctx *ctx, struct ls_frame *frame, void 
 
 	ret = ls_frame_check_signature(frame, session_key);
 	if (ret < 0) {
-		LOG_WRN("REJOIN_ACCEPT MIC mismatch — ignoring frame");
+		LOG_WRN("JOIN_ACCEPT MIC mismatch — ignoring frame");
 		memset(session_key, 0, sizeof(session_key));
 		return 0;
 	}
@@ -277,9 +277,9 @@ static int ls_rejoin_accept_cb(struct ls_ctx *ctx, struct ls_frame *frame, void 
 	return -1;
 }
 
-static void ls_rejoin_on_done(int ret, void *user_data)
+static void ls_join_on_done(int ret, void *user_data)
 {
-	struct rejoin_node_state *st = user_data;
+	struct join_node_state *st = user_data;
 	int result = (ret == 0) ? st->result : ret;
 
 	ls_unregister_frame_cb(st->ctx, st->accept_hdl);
@@ -290,16 +290,16 @@ static void ls_rejoin_on_done(int ret, void *user_data)
 	}
 }
 
-int ls_rejoin_start(struct ls_ctx *ctx, const uint8_t dev_eui[LS_DEV_EUI_SIZE],
-		    ls_rejoin_done_cb done_cb, void *user_data)
+int ls_join_start(struct ls_ctx *ctx, const uint8_t dev_eui[LS_DEV_EUI_SIZE],
+		  ls_join_done_cb done_cb, void *user_data)
 {
 	static const struct ls_frame_filter ra_filter = {
-		.type = LS_TYPE_REJOIN_ACCEPT,
+		.type = LS_TYPE_JOIN_ACCEPT,
 		.src = LS_COORD_ADDR,
 		.dst = LS_BCAST_ADDR,
 	};
-	struct rejoin_node_state *st = &node_state;
-	struct ls_rejoin_req_payload rq;
+	struct join_node_state *st = &node_state;
+	struct ls_join_req_payload rq;
 	uint16_t src;
 	uint32_t window_ms;
 	int ret;
@@ -309,9 +309,9 @@ int ls_rejoin_start(struct ls_ctx *ctx, const uint8_t dev_eui[LS_DEV_EUI_SIZE],
 	}
 
 	/*
-	 * A rejoin is already in flight (accept_hdl is only non-NULL between
-	 * here and rejoin_done_cb). Without this guard a second trigger — e.g.
-	 * SESSION_UNKNOWN arriving while the boot auto-rejoin is still
+	 * A join is already in flight (accept_hdl is only non-NULL between
+	 * here and join_done_cb). Without this guard a second trigger — e.g.
+	 * SESSION_UNKNOWN arriving while the boot auto-join is still
 	 * outstanding — would overwrite node_state out from under the first
 	 * attempt and leak a frame_cb registry slot.
 	 */
@@ -330,25 +330,25 @@ int ls_rejoin_start(struct ls_ctx *ctx, const uint8_t dev_eui[LS_DEV_EUI_SIZE],
 		return ret;
 	}
 
-	st->accept_hdl = ls_register_frame_cb(ctx, &ra_filter, ls_rejoin_accept_cb, st);
+	st->accept_hdl = ls_register_frame_cb(ctx, &ra_filter, ls_join_accept_cb, st);
 	if (!st->accept_hdl) {
 		return -ENOMEM;
 	}
 
 	memcpy(rq.dev_eui, dev_eui, LS_DEV_EUI_SIZE);
-	memcpy(rq.node_nonce, st->node_nonce, LS_REJOIN_NONCE_SIZE);
+	memcpy(rq.node_nonce, st->node_nonce, LS_JOIN_NONCE_SIZE);
 
 	/* LS_BCAST_ADDR if we don't have an address yet; the coordinator
-	 * resolves us by DevEUI regardless (see ls_rejoin_req_cb()).
+	 * resolves us by DevEUI regardless (see ls_join_req_cb()).
 	 */
 	src = ctx->own_addr; /* LS_ADDR_UNASSIGNED, i.e. broadcast, until assigned */
 
-	window_ms = ls_mac_airtime_ms(ctx, LS_FRAME_SIZE(LS_REJOIN_ACCEPT_PAYLOAD_SIZE)) +
+	window_ms = ls_mac_airtime_ms(ctx, LS_FRAME_SIZE(LS_JOIN_ACCEPT_PAYLOAD_SIZE)) +
 		    CONFIG_LORA_STAR_ACK_GUARD_MS;
 
-	ret = ls_send_async(ctx, LS_TYPE_REJOIN_REQ, src, LS_BCAST_ADDR, 0, (const uint8_t *)&rq,
-			    LS_REJOIN_REQ_PAYLOAD_SIZE, ctx->network_key, true,
-			    LS_TYPE_REJOIN_ACCEPT, LS_COORD_ADDR, window_ms, ls_rejoin_on_done, st);
+	ret = ls_send_async(ctx, LS_TYPE_JOIN_REQ, src, LS_BCAST_ADDR, 0, (const uint8_t *)&rq,
+			    LS_JOIN_REQ_PAYLOAD_SIZE, ctx->network_key, true, LS_TYPE_JOIN_ACCEPT,
+			    LS_COORD_ADDR, window_ms, ls_join_on_done, st);
 	if (ret == 0) {
 		return 0;
 	}
@@ -360,7 +360,7 @@ int ls_rejoin_start(struct ls_ctx *ctx, const uint8_t dev_eui[LS_DEV_EUI_SIZE],
 
 /*
  * Shared reaction for both session-recovery notices: verify the network-key
- * MIC, then kick off a fresh rejoin. SESSION_UNKNOWN also checks DST since
+ * MIC, then kick off a fresh join. SESSION_UNKNOWN also checks DST since
  * it is addressed to a specific node (read live off ctx->own_addr rather
  * than baked into the registered filter, since that address can change
  * across a re-pair); COORD_HELLO is a genuine broadcast so any node holding
@@ -390,19 +390,19 @@ static int ls_recovery_notice_cb(struct ls_ctx *ctx, struct ls_frame *frame, voi
 		return 0;
 	}
 
-	LOG_INF("%s received — rejoining",
+	LOG_INF("%s received — joining",
 		type == LS_TYPE_COORD_HELLO ? "COORD_HELLO" : "SESSION_UNKNOWN");
 
 	ls_get_dev_eui(dev_eui);
-	ret = ls_rejoin_start(ctx, dev_eui, NULL, NULL);
+	ret = ls_join_start(ctx, dev_eui, NULL, NULL);
 	if (ret < 0 && ret != -EBUSY) {
-		LOG_WRN("Rejoin failed to start: %d", ret);
+		LOG_WRN("Join failed to start: %d", ret);
 	}
 
 	return -1;
 }
 
-int ls_rejoin_node_init(struct ls_ctx *ctx)
+int ls_join_node_init(struct ls_ctx *ctx)
 {
 	static const struct ls_frame_filter session_unknown_filter = {
 		.type = LS_TYPE_SESSION_UNKNOWN,

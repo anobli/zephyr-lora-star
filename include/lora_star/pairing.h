@@ -25,7 +25,7 @@
  * that attempt: it cannot be changed while pairing runs, and it is called
  * exactly once, after the attempt is over, so it may start a new one.
  *
- * On a coordinator, @p result is 0 when a node joined (JOIN_ACCEPT sent,
+ * On a coordinator, @p result is 0 when a node joined (PAIR_ACCEPT sent,
  * node record persisted), -ETIMEDOUT when the window closed with no join,
  * or another negative errno on failure.  @p short_addr and @p dev_eui are
  * those of the joined node.
@@ -47,7 +47,7 @@ typedef void (*ls_pairing_cb)(struct ls_ctx *ctx, int result, uint16_t short_add
 /**
  * @brief Start pairing in this device's role.
  *
- * Opens the pairing window on a coordinator, or broadcasts a JOIN_REQ on a
+ * Opens the pairing window on a coordinator, or broadcasts a PAIR_REQ on a
  * node.  In dual-role builds the role comes from @ref ls_pairing_set_role().
  * This is what the pairing button and the "lora_star pair" shell command
  * call; applications starting pairing themselves should use it too.
@@ -73,7 +73,7 @@ int ls_pairing_trigger(ls_pairing_cb cb, void *user_data);
  * the application has decided its own role.
  *
  * @param is_coordinator  True to open a pairing window, false to broadcast a
- *                        JOIN_REQ.
+ *                        PAIR_REQ.
  */
 void ls_pairing_set_role(bool is_coordinator);
 

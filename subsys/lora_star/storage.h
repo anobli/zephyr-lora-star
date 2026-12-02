@@ -49,7 +49,7 @@ int ls_storage_load_addr(struct ls_ctx *ctx);
  * Populates @p ctx->own_addr (sets @p ctx->addr_found if a stored address is
  * found) and @p ctx->network_key (sets @p ctx->network_key_found if a stored
  * key is found). FCNT and session state are never persisted — see
- * lora_star/rejoin.h.
+ * lora_star/join.h.
  *
  * @param ctx  LoRa Star context.
  * @return 0 on success, -ENOENT if no address is stored (node never paired),

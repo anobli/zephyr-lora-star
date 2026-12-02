@@ -66,10 +66,10 @@ out:
 }
 
 /*
- * Derive the JOIN_REQ MIC key from the DevEUI.
- * Mirrors ls_pairing_join_req_mic_key() in pairing.c.
+ * Derive the PAIR_REQ MIC key from the DevEUI.
+ * Mirrors ls_pairing_pair_req_mic_key() in pairing.c.
  */
-static void test_join_req_mic_key(const uint8_t dev_eui[LS_DEV_EUI_SIZE],
+static void test_pair_req_mic_key(const uint8_t dev_eui[LS_DEV_EUI_SIZE],
 				  uint8_t key[LS_NETWORK_KEY_SIZE])
 {
 	memset(key, 0, LS_NETWORK_KEY_SIZE);
@@ -77,18 +77,18 @@ static void test_join_req_mic_key(const uint8_t dev_eui[LS_DEV_EUI_SIZE],
 }
 
 /*
- * Encode a complete, MIC-signed JOIN_REQ frame into buf[].
+ * Encode a complete, MIC-signed PAIR_REQ frame into buf[].
  */
-static void build_join_req(uint8_t *buf, size_t buf_size, const uint8_t dev_eui[LS_DEV_EUI_SIZE],
+static void build_pair_req(uint8_t *buf, size_t buf_size, const uint8_t dev_eui[LS_DEV_EUI_SIZE],
 			   const uint8_t node_pub[LS_PUBKEY_SIZE],
 			   const uint8_t nonce[LS_NONCE_SIZE])
 {
-	struct ls_join_req_payload jr;
+	struct ls_pair_req_payload jr;
 	struct ls_frame frame;
 	uint8_t jr_key[LS_NETWORK_KEY_SIZE];
 	int ret;
 
-	zassert_true(buf_size >= LS_FRAME_SIZE(LS_JOIN_REQ_PAYLOAD_SIZE),
+	zassert_true(buf_size >= LS_FRAME_SIZE(LS_PAIR_REQ_PAYLOAD_SIZE),
 		     "output buffer too small");
 
 	memcpy(jr.dev_eui, dev_eui, LS_DEV_EUI_SIZE);
@@ -96,75 +96,75 @@ static void build_join_req(uint8_t *buf, size_t buf_size, const uint8_t dev_eui[
 	memcpy(jr.nonce, nonce, LS_NONCE_SIZE);
 
 	ls_frame_init(&frame);
-	ls_frame_set_type(&frame, LS_TYPE_JOIN_REQ);
+	ls_frame_set_type(&frame, LS_TYPE_PAIR_REQ);
 	ls_frame_set_src(&frame, LS_COORD_ADDR);
 	ls_frame_set_dst(&frame, LS_BCAST_ADDR);
 	ls_frame_set_fcnt(&frame, 0);
 	ls_frame_set_flags(&frame, 0);
-	ls_frame_set_payload(&frame, (const uint8_t *)&jr, LS_JOIN_REQ_PAYLOAD_SIZE);
+	ls_frame_set_payload(&frame, (const uint8_t *)&jr, LS_PAIR_REQ_PAYLOAD_SIZE);
 
-	test_join_req_mic_key(dev_eui, jr_key);
+	test_pair_req_mic_key(dev_eui, jr_key);
 	ret = ls_frame_sign(&frame, jr_key);
 	zassert_equal(ret, 0, "ls_frame_sign failed: %d", ret);
 	memset(jr_key, 0, sizeof(jr_key));
 
-	memcpy(buf, frame.buf, LS_FRAME_SIZE(LS_JOIN_REQ_PAYLOAD_SIZE));
+	memcpy(buf, frame.buf, LS_FRAME_SIZE(LS_PAIR_REQ_PAYLOAD_SIZE));
 }
 
 /*
  * Suite 1: Wire format / struct layout
  */
 
-ZTEST(lora_star_pairing_format, test_join_req_payload_size)
+ZTEST(lora_star_pairing_format, test_pair_req_payload_size)
 {
-	zassert_equal(sizeof(struct ls_join_req_payload), LS_JOIN_REQ_PAYLOAD_SIZE,
-		      "struct size %zu != macro %d", sizeof(struct ls_join_req_payload),
-		      LS_JOIN_REQ_PAYLOAD_SIZE);
+	zassert_equal(sizeof(struct ls_pair_req_payload), LS_PAIR_REQ_PAYLOAD_SIZE,
+		      "struct size %zu != macro %d", sizeof(struct ls_pair_req_payload),
+		      LS_PAIR_REQ_PAYLOAD_SIZE);
 }
 
-ZTEST(lora_star_pairing_format, test_join_accept_payload_size)
+ZTEST(lora_star_pairing_format, test_pair_accept_payload_size)
 {
-	zassert_equal(sizeof(struct ls_join_accept_payload), LS_JOIN_ACCEPT_PAYLOAD_SIZE,
-		      "struct size %zu != macro %d", sizeof(struct ls_join_accept_payload),
-		      LS_JOIN_ACCEPT_PAYLOAD_SIZE);
+	zassert_equal(sizeof(struct ls_pair_accept_payload), LS_PAIR_ACCEPT_PAYLOAD_SIZE,
+		      "struct size %zu != macro %d", sizeof(struct ls_pair_accept_payload),
+		      LS_PAIR_ACCEPT_PAYLOAD_SIZE);
 }
 
-ZTEST(lora_star_pairing_format, test_join_req_frame_total_size)
+ZTEST(lora_star_pairing_format, test_pair_req_frame_total_size)
 {
-	zassert_equal(LS_FRAME_SIZE(LS_JOIN_REQ_PAYLOAD_SIZE),
-		      LS_OVERHEAD_SIZE + LS_JOIN_REQ_PAYLOAD_SIZE);
+	zassert_equal(LS_FRAME_SIZE(LS_PAIR_REQ_PAYLOAD_SIZE),
+		      LS_OVERHEAD_SIZE + LS_PAIR_REQ_PAYLOAD_SIZE);
 }
 
-ZTEST(lora_star_pairing_format, test_join_accept_frame_total_size)
+ZTEST(lora_star_pairing_format, test_pair_accept_frame_total_size)
 {
-	zassert_equal(LS_FRAME_SIZE(LS_JOIN_ACCEPT_PAYLOAD_SIZE),
-		      LS_OVERHEAD_SIZE + LS_JOIN_ACCEPT_PAYLOAD_SIZE);
+	zassert_equal(LS_FRAME_SIZE(LS_PAIR_ACCEPT_PAYLOAD_SIZE),
+		      LS_OVERHEAD_SIZE + LS_PAIR_ACCEPT_PAYLOAD_SIZE);
 }
 
-ZTEST(lora_star_pairing_format, test_join_req_payload_field_offsets)
+ZTEST(lora_star_pairing_format, test_pair_req_payload_field_offsets)
 {
-	struct ls_join_req_payload jr;
+	struct ls_pair_req_payload jr;
 
 	/* dev_eui at offset 0 */
-	zassert_equal(offsetof(struct ls_join_req_payload, dev_eui), 0);
+	zassert_equal(offsetof(struct ls_pair_req_payload, dev_eui), 0);
 	/* node_pub_key immediately after dev_eui */
-	zassert_equal(offsetof(struct ls_join_req_payload, node_pub_key), LS_DEV_EUI_SIZE);
+	zassert_equal(offsetof(struct ls_pair_req_payload, node_pub_key), LS_DEV_EUI_SIZE);
 	/* nonce immediately after node_pub_key */
-	zassert_equal(offsetof(struct ls_join_req_payload, nonce),
+	zassert_equal(offsetof(struct ls_pair_req_payload, nonce),
 		      LS_DEV_EUI_SIZE + LS_PUBKEY_SIZE);
 	/* total struct size matches sum of fields */
 	zassert_equal(sizeof(jr), LS_DEV_EUI_SIZE + LS_PUBKEY_SIZE + LS_NONCE_SIZE);
 }
 
-ZTEST(lora_star_pairing_format, test_join_accept_payload_field_offsets)
+ZTEST(lora_star_pairing_format, test_pair_accept_payload_field_offsets)
 {
-	struct ls_join_accept_payload ja;
+	struct ls_pair_accept_payload ja;
 	size_t enc_size = sizeof(uint16_t) + LS_NETWORK_KEY_SIZE;
 
 	/* coord_pub_key at offset 0 */
-	zassert_equal(offsetof(struct ls_join_accept_payload, coord_pub_key), 0);
+	zassert_equal(offsetof(struct ls_pair_accept_payload, coord_pub_key), 0);
 	/* enc_payload immediately after coord_pub_key */
-	zassert_equal(offsetof(struct ls_join_accept_payload, enc_payload), LS_PUBKEY_SIZE);
+	zassert_equal(offsetof(struct ls_pair_accept_payload, enc_payload), LS_PUBKEY_SIZE);
 	/* total struct size matches sum of fields */
 	zassert_equal(sizeof(ja), LS_PUBKEY_SIZE + enc_size);
 }
@@ -231,8 +231,8 @@ static void coord_after(void *fixture)
 	ARG_UNUSED(fixture);
 
 	if (g_pair_ctx._pairing_open) {
-		ls_unregister_frame_cb(g_ctx, g_pair_ctx._join_req_hdl);
-		g_pair_ctx._join_req_hdl = NULL;
+		ls_unregister_frame_cb(g_ctx, g_pair_ctx._pair_req_hdl);
+		g_pair_ctx._pair_req_hdl = NULL;
 		g_pair_ctx._pairing_open = false;
 		g_pair_ctx._cb = NULL;
 		k_work_cancel_delayable(&g_pair_ctx._close_work);
@@ -258,20 +258,20 @@ ZTEST(lora_star_pairing_coord, test_coord_start_pairing_open)
 {
 	zassert_true(g_pair_ctx._pairing_open,
 		     "pairing window should be open after ls_pairing_coord_start");
-	zassert_not_null(g_pair_ctx._join_req_hdl, "JOIN_REQ frame handler should be registered");
+	zassert_not_null(g_pair_ctx._pair_req_hdl, "PAIR_REQ frame handler should be registered");
 }
 
 ZTEST(lora_star_pairing_coord, test_coord_join_rssi_rejected)
 {
 	uint8_t node_pub[LS_PUBKEY_SIZE], node_priv[LS_PUBKEY_SIZE];
 	uint8_t nonce[LS_NONCE_SIZE] = {0x11, 0x22, 0x33, 0x44};
-	uint8_t jr_buf[LS_FRAME_SIZE(LS_JOIN_REQ_PAYLOAD_SIZE)] = {0};
+	uint8_t jr_buf[LS_FRAME_SIZE(LS_PAIR_REQ_PAYLOAD_SIZE)] = {0};
 	int ret;
 
 	ret = test_ecdh_gen_keypair(node_pub, node_priv);
 	zassert_equal(ret, 0, "ECDH keygen failed: %d", ret);
 
-	build_join_req(jr_buf, sizeof(jr_buf), test_dev_eui, node_pub, nonce);
+	build_pair_req(jr_buf, sizeof(jr_buf), test_dev_eui, node_pub, nonce);
 
 	/* rssi = -80 dBm, below the -60 dBm default threshold */
 	ls_fake_radio_set_rx(jr_buf, sizeof(jr_buf), -80, 5);
@@ -279,20 +279,20 @@ ZTEST(lora_star_pairing_coord, test_coord_join_rssi_rejected)
 
 	ret = k_sem_take(&g_join_sem, K_MSEC(200));
 	zassert_equal(ret, -EAGAIN,
-		      "JOIN_REQ below RSSI threshold must be rejected (semaphore should not fire)");
+		      "PAIR_REQ below RSSI threshold must be rejected (semaphore should not fire)");
 }
 
 ZTEST(lora_star_pairing_coord, test_coord_join_bad_mic)
 {
 	uint8_t node_pub[LS_PUBKEY_SIZE], node_priv[LS_PUBKEY_SIZE];
 	uint8_t nonce[LS_NONCE_SIZE] = {0x55, 0x66, 0x77, 0x88};
-	uint8_t jr_buf[LS_FRAME_SIZE(LS_JOIN_REQ_PAYLOAD_SIZE)] = {0};
+	uint8_t jr_buf[LS_FRAME_SIZE(LS_PAIR_REQ_PAYLOAD_SIZE)] = {0};
 	int ret;
 
 	ret = test_ecdh_gen_keypair(node_pub, node_priv);
 	zassert_equal(ret, 0, "ECDH keygen failed: %d", ret);
 
-	build_join_req(jr_buf, sizeof(jr_buf), test_dev_eui, node_pub, nonce);
+	build_pair_req(jr_buf, sizeof(jr_buf), test_dev_eui, node_pub, nonce);
 
 	/* Flip the last byte of the MIC to invalidate the integrity check */
 	jr_buf[sizeof(jr_buf) - 1] ^= 0xFF;
@@ -301,20 +301,20 @@ ZTEST(lora_star_pairing_coord, test_coord_join_bad_mic)
 	ls_fake_radio_trigger_rx();
 
 	ret = k_sem_take(&g_join_sem, K_MSEC(200));
-	zassert_equal(ret, -EAGAIN, "JOIN_REQ with corrupted MIC must be rejected");
+	zassert_equal(ret, -EAGAIN, "PAIR_REQ with corrupted MIC must be rejected");
 }
 
 ZTEST(lora_star_pairing_coord, test_coord_join_valid_req)
 {
 	uint8_t node_pub[LS_PUBKEY_SIZE], node_priv[LS_PUBKEY_SIZE];
 	uint8_t nonce[LS_NONCE_SIZE] = {0xAA, 0xBB, 0xCC, 0xDD};
-	uint8_t jr_buf[LS_FRAME_SIZE(LS_JOIN_REQ_PAYLOAD_SIZE)] = {0};
+	uint8_t jr_buf[LS_FRAME_SIZE(LS_PAIR_REQ_PAYLOAD_SIZE)] = {0};
 	int ret;
 
 	ret = test_ecdh_gen_keypair(node_pub, node_priv);
 	zassert_equal(ret, 0, "ECDH keygen failed: %d", ret);
 
-	build_join_req(jr_buf, sizeof(jr_buf), test_dev_eui, node_pub, nonce);
+	build_pair_req(jr_buf, sizeof(jr_buf), test_dev_eui, node_pub, nonce);
 
 	/* rssi = -40 dBm, above the -60 dBm threshold */
 	ls_fake_radio_set_rx(jr_buf, sizeof(jr_buf), -40, 5);
@@ -334,27 +334,27 @@ ZTEST(lora_star_pairing_coord, test_coord_join_valid_req)
 ZTEST(lora_star_pairing_coord, test_coord_join_repair)
 {
 	/*
-	 * Re-pairing: the same node DevEUI sends another JOIN_REQ.
+	 * Re-pairing: the same node DevEUI sends another PAIR_REQ.
 	 * The coordinator must recognise it as a repair and return the
 	 * already-assigned short address, not allocate a new one.
 	 *
 	 * This test is self-contained: it first performs a fresh join to
 	 * populate the node table, then re-opens the pairing window and
-	 * sends a second JOIN_REQ with the same DevEUI to exercise the
+	 * sends a second PAIR_REQ with the same DevEUI to exercise the
 	 * re-pair path.  The alphabetical test order means we cannot rely
 	 * on test_coord_join_valid_req having run first.
 	 */
 	uint8_t node_pub[LS_PUBKEY_SIZE], node_priv[LS_PUBKEY_SIZE];
 	uint8_t nonce[LS_NONCE_SIZE] = {0xAA, 0xBB, 0xCC, 0xDD};
 	uint8_t nonce2[LS_NONCE_SIZE] = {0x12, 0x34, 0x56, 0x78};
-	uint8_t jr_buf[LS_FRAME_SIZE(LS_JOIN_REQ_PAYLOAD_SIZE)] = {0};
+	uint8_t jr_buf[LS_FRAME_SIZE(LS_PAIR_REQ_PAYLOAD_SIZE)] = {0};
 	uint16_t next_addr_before;
 	int ret;
 
 	/* Step 1: fresh join — register the node in the coordinator table */
 	ret = test_ecdh_gen_keypair(node_pub, node_priv);
 	zassert_equal(ret, 0);
-	build_join_req(jr_buf, sizeof(jr_buf), test_dev_eui, node_pub, nonce);
+	build_pair_req(jr_buf, sizeof(jr_buf), test_dev_eui, node_pub, nonce);
 	ls_fake_radio_set_rx(jr_buf, sizeof(jr_buf), -40, 5);
 	ls_fake_radio_trigger_rx();
 	ret = k_sem_take(&g_join_sem, K_MSEC(1000));
@@ -372,7 +372,7 @@ ZTEST(lora_star_pairing_coord, test_coord_join_repair)
 	ret = test_ecdh_gen_keypair(node_pub, node_priv);
 	zassert_equal(ret, 0);
 	memset(jr_buf, 0, sizeof(jr_buf));
-	build_join_req(jr_buf, sizeof(jr_buf), test_dev_eui, node_pub, nonce2);
+	build_pair_req(jr_buf, sizeof(jr_buf), test_dev_eui, node_pub, nonce2);
 	ls_fake_radio_set_rx(jr_buf, sizeof(jr_buf), -40, 5);
 	ls_fake_radio_trigger_rx();
 

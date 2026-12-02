@@ -17,8 +17,8 @@
  * @brief Set the network key.
  *
  * Called by the pairing application after the network key has been received
- * and decrypted from the JOIN_ACCEPT. The key is subsequently used to
- * bootstrap the rejoin handshake (see lora_star/rejoin.h) — not for DATA/ACK
+ * and decrypted from the PAIR_ACCEPT. The key is subsequently used to
+ * bootstrap the join handshake (see lora_star/join.h) — not for DATA/ACK
  * traffic directly, which uses a session key derived during that handshake.
  *
  * @param ctx  LoRa Star context.
@@ -29,12 +29,11 @@ void ls_set_network_key(struct ls_ctx *ctx, const uint8_t key[LS_NETWORK_KEY_SIZ
 /**
  * @brief Set the device's own short address.
  *
- * Called by the pairing application on the node side after a successful
- * JOIN_ACCEPT.  The address is stamped as SRC on all subsequent transmitted
- * frames.
+ * A node takes the address its JOIN_ACCEPT gives; the coordinator takes
+ * @ref LS_COORD_ADDR.  The frames sent after that have it as their source.
  *
  * @param ctx   LoRa Star context.
- * @param addr  Short address to assign (use @ref LS_COORD_ADDR for coordinator).
+ * @param addr  Short address.
  */
 void ls_set_own_addr(struct ls_ctx *ctx, uint16_t addr);
 
@@ -55,12 +54,12 @@ void ls_set_own_addr(struct ls_ctx *ctx, uint16_t addr);
  *   the coordinator is sending) — fails with -ENOTCONN if no session is
  *   active yet for that peer.
  *
- * - JOIN_ACCEPT / REJOIN_ACCEPT: stamps FCNT from @p ctx->fcnt
+ * - PAIR_ACCEPT / JOIN_ACCEPT: stamps FCNT from @p ctx->fcnt
  *   (pre-increment), then AES-CMAC signs the frame with @p key, which must
  *   be supplied explicitly (there is no destination session to resolve yet
  *   — that is what these frames are establishing).  No encryption.
  *
- * - JOIN_REQ / REJOIN_REQ: leaves FCNT at 0 (caller convention), then
+ * - PAIR_REQ / JOIN_REQ: leaves FCNT at 0 (caller convention), then
  *   AES-CMAC signs the frame with @p key (also required explicitly).  No
  *   encryption.
  *
@@ -76,7 +75,7 @@ void ls_set_own_addr(struct ls_ctx *ctx, uint16_t addr);
  * @param payload_len Payload length in bytes (0 to @ref LS_MAX_PAYLOAD_SIZE).
  * @param key         Signing/encryption key.  NULL resolves @p dst's session
  *                    key automatically (valid only for DATA and ACK); must
- *                    be non-NULL for JOIN/REJOIN frames.
+ *                    be non-NULL for PAIR/JOIN frames.
  * @param want_resp   When true, arm the retry timer and wait for a response.
  * @param resp_type   Expected response frame type; ignored when !want_resp.
  * @param resp_src    Expected response source address (@ref LS_BCAST_ADDR matches any).

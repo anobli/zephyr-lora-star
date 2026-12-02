@@ -11,4 +11,4 @@ common:
   integration_platforms:
     - native_sim
 tests:
-  lora_star.unit.rejoin: {}
+  lora_star.unit.join: {}

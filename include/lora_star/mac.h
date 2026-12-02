@@ -17,7 +17,7 @@
  * payload decrypted before being pushed into @p ctx->_msgq.  A DATA/ACK
  * frame with no matching session is dropped; if this is the coordinator and
  * the sender is a known node, a SESSION_UNKNOWN notice is sent back (see
- * lora_star/rejoin.h) instead of decrypting.  JOIN/REJOIN/SESSION_UNKNOWN/
+ * lora_star/join.h) instead of decrypting.  PAIR/JOIN/SESSION_UNKNOWN/
  * COORD_HELLO frames are pushed as-is, unauthenticated at this layer — each
  * handler verifies its own MIC.
  *

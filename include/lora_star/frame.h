@@ -42,20 +42,20 @@ enum ls_frame_type {
 	/** No type: see where it is used, e.g. @ref ls_frame_filter. */
 	LS_TYPE_NONE = 0x00,
 	/** Pairing request from node */
-	LS_TYPE_JOIN_REQ = 0x01,
+	LS_TYPE_PAIR_REQ = 0x01,
 	/** Pairing response from coordinator */
-	LS_TYPE_JOIN_ACCEPT = 0x02,
+	LS_TYPE_PAIR_ACCEPT = 0x02,
 	/** Application data frame */
 	LS_TYPE_DATA = 0x03,
 	/** Acknowledgement frame */
 	LS_TYPE_ACK = 0x04,
 	/** Session (re)establishment request from an already-keyed node */
-	LS_TYPE_REJOIN_REQ = 0x05,
+	LS_TYPE_JOIN_REQ = 0x05,
 	/** Session (re)establishment response from coordinator */
-	LS_TYPE_REJOIN_ACCEPT = 0x06,
-	/** Coordinator notice: DATA/ACK rejected, sender should rejoin */
+	LS_TYPE_JOIN_ACCEPT = 0x06,
+	/** Coordinator notice: DATA rejected, sender should join */
 	LS_TYPE_SESSION_UNKNOWN = 0x07,
-	/** Coordinator boot broadcast: all nodes should rejoin */
+	/** Coordinator boot broadcast: all nodes should join */
 	LS_TYPE_COORD_HELLO = 0x08,
 };
 

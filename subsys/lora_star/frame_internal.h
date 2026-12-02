@@ -53,8 +53,8 @@ void ls_frame_build(struct ls_frame *frame, enum ls_frame_type type, uint16_t sr
  * @brief Set the frame type.
  *
  * Valid values are:
- *  - @ref LS_TYPE_JOIN_REQ
- *  - @ref LS_TYPE_JOIN_ACCEPT
+ *  - @ref LS_TYPE_PAIR_REQ
+ *  - @ref LS_TYPE_PAIR_ACCEPT
  *  - @ref LS_TYPE_DATA
  *  - @ref LS_TYPE_ACK
  * @param frame Pointer to the frame.
@@ -85,7 +85,7 @@ void ls_frame_set_dst(struct ls_frame *frame, uint16_t dst);
  *
  * The frame counter must be strictly monotonic per sender within a session.
  * Replay protection across reboots comes from the session key changing on
- * every rejoin (see lora_star/rejoin.h), not from FCNT itself persisting.
+ * every join (see lora_star/join.h), not from FCNT itself persisting.
  * @param frame Pointer to the frame.
  * @param fcnt  Frame counter value to write.
  */

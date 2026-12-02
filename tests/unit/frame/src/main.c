@@ -73,17 +73,17 @@ ZTEST(lora_star_frame, test_set_payload_mid_size)
 	zassert_equal(frame.payload_len, 32);
 }
 
-ZTEST(lora_star_frame, test_set_payload_join_req_size)
+ZTEST(lora_star_frame, test_set_payload_pair_req_size)
 {
 	struct ls_frame frame;
-	uint8_t data[LS_JOIN_REQ_PAYLOAD_SIZE] = {0};
+	uint8_t data[LS_PAIR_REQ_PAYLOAD_SIZE] = {0};
 	int ret;
 
 	ls_frame_init(&frame);
-	ret = ls_frame_set_payload(&frame, data, LS_JOIN_REQ_PAYLOAD_SIZE);
+	ret = ls_frame_set_payload(&frame, data, LS_PAIR_REQ_PAYLOAD_SIZE);
 
 	zassert_equal(ret, 0);
-	zassert_equal(frame.payload_len, LS_JOIN_REQ_PAYLOAD_SIZE);
+	zassert_equal(frame.payload_len, LS_PAIR_REQ_PAYLOAD_SIZE);
 }
 
 ZTEST(lora_star_frame, test_set_payload_max_size)

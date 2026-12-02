@@ -17,7 +17,7 @@
 #include <lora_star/lora_star.h>
 #include <lora_star/mac.h>
 #include <lora_star/coord.h>
-#include <lora_star/rejoin.h>
+#include <lora_star/join.h>
 #include <lora_star/pairing.h>
 
 #include "coord_internal.h"
@@ -35,16 +35,16 @@ LOG_MODULE_REGISTER(ls_pairing, CONFIG_LORA_STAR_LOG_LEVEL);
  */
 
 /*
- * Derive the MIC key for a JOIN_REQ frame.
+ * Derive the MIC key for a PAIR_REQ frame.
  *
- * No shared secret exists yet at JOIN_REQ time, so we cannot use a proper
+ * No shared secret exists yet at PAIR_REQ time, so we cannot use a proper
  * network key.  The DevEUI is used as a public device identifier: it is
  * zero-padded to 16 bytes and fed into AES-CMAC as a key.  This gives
  * integrity (the coordinator can verify the frame was built by a device
  * claiming that DevEUI) without requiring any prior setup.  It does NOT
- * provide confidentiality — JOIN_REQ is intentionally sent in the clear.
+ * provide confidentiality — PAIR_REQ is intentionally sent in the clear.
  */
-static void ls_pairing_join_req_mic_key(const uint8_t dev_eui[LS_DEV_EUI_SIZE],
+static void ls_pairing_pair_req_mic_key(const uint8_t dev_eui[LS_DEV_EUI_SIZE],
 					uint8_t key[LS_NETWORK_KEY_SIZE])
 {
 	memset(key, 0, LS_NETWORK_KEY_SIZE);
@@ -145,11 +145,11 @@ static int ls_pairing_ecdh_shared(const uint8_t priv[LS_PUBKEY_SIZE],
 /*
  * Derive the 16-byte ephemeral pairing key using HKDF-SHA256 (RFC 5869).
  *
- * This key is used exclusively for the JOIN_ACCEPT exchange: it encrypts the
+ * This key is used exclusively for the PAIR_ACCEPT exchange: it encrypts the
  * short address and network key via AES-CTR, and authenticates the frame via
  * AES-CMAC.  It is discarded after pairing; the network key recovered from
- * the JOIN_ACCEPT only bootstraps the rejoin handshake (see
- * lora_star/rejoin.h), which is what actually derives the session key used
+ * the PAIR_ACCEPT only bootstraps the join handshake (see
+ * lora_star/join.h), which is what actually derives the session key used
  * for DATA/ACK frames.
  *
  * HKDF construction:
@@ -194,8 +194,8 @@ static void ls_pairing_close_window(struct ls_coord_pairing_ctx *pair_ctx, int r
 	ls_pairing_cb cb = pair_ctx->_cb;
 	void *cb_ud = pair_ctx->_cb_ud;
 
-	ls_unregister_frame_cb(pair_ctx->_ctx, pair_ctx->_join_req_hdl);
-	pair_ctx->_join_req_hdl = NULL;
+	ls_unregister_frame_cb(pair_ctx->_ctx, pair_ctx->_pair_req_hdl);
+	pair_ctx->_pair_req_hdl = NULL;
 	pair_ctx->_pairing_open = false;
 	k_work_cancel_delayable(&pair_ctx->_close_work);
 	pair_ctx->_cb = NULL;
@@ -217,19 +217,19 @@ static void ls_pairing_close_work_handler(struct k_work *work)
 	ls_pairing_close_window(pair_ctx, -ETIMEDOUT, LS_BCAST_ADDR, NULL);
 }
 
-static int ls_pairing_join_req_cb(struct ls_ctx *ctx, struct ls_frame *frame, void *user_data)
+static int ls_pairing_pair_req_cb(struct ls_ctx *ctx, struct ls_frame *frame, void *user_data)
 {
 	struct ls_coord_pairing_ctx *pair_ctx = user_data;
 	uint8_t *payload;
 	size_t payload_len;
-	const struct ls_join_req_payload *jr;
+	const struct ls_pair_req_payload *jr;
 	uint8_t jr_key[LS_NETWORK_KEY_SIZE];
 	uint8_t shared[LS_PUBKEY_SIZE];
 	uint8_t pairing_key[LS_NETWORK_KEY_SIZE];
 	uint8_t enc_buf[sizeof(uint16_t) + LS_NETWORK_KEY_SIZE];
 	uint8_t ctr_nonce[LS_CTR_NONCE_SIZE];
 	uint16_t short_addr;
-	struct ls_join_accept_payload ja;
+	struct ls_pair_accept_payload ja;
 	bool is_repair;
 	int ret;
 
@@ -238,30 +238,30 @@ static int ls_pairing_join_req_cb(struct ls_ctx *ctx, struct ls_frame *frame, vo
 	}
 
 	if (frame->rssi < CONFIG_LORA_STAR_PAIRING_RSSI_THRESHOLD_DBM) {
-		LOG_DBG("JOIN_REQ rejected: RSSI %d dBm < threshold %d dBm", frame->rssi,
+		LOG_DBG("PAIR_REQ rejected: RSSI %d dBm < threshold %d dBm", frame->rssi,
 			CONFIG_LORA_STAR_PAIRING_RSSI_THRESHOLD_DBM);
 		return 0;
 	}
 
 	ls_frame_get_payload(frame, &payload, &payload_len);
 
-	if (payload_len != LS_JOIN_REQ_PAYLOAD_SIZE) {
+	if (payload_len != LS_PAIR_REQ_PAYLOAD_SIZE) {
 		return 0;
 	}
 
-	jr = (const struct ls_join_req_payload *)payload;
+	jr = (const struct ls_pair_req_payload *)payload;
 
 	/*
-	 * Verify the JOIN_REQ MIC with the DevEUI-derived key.  Because the
+	 * Verify the PAIR_REQ MIC with the DevEUI-derived key.  Because the
 	 * key is derived from a public identifier (DevEUI), this check provides
 	 * integrity only — it confirms the frame was assembled by a device that
 	 * knows its own DevEUI, which defends against trivially spoofed frames.
 	 */
-	ls_pairing_join_req_mic_key(jr->dev_eui, jr_key);
+	ls_pairing_pair_req_mic_key(jr->dev_eui, jr_key);
 	ret = ls_frame_check_signature(frame, jr_key);
 	memset(jr_key, 0, sizeof(jr_key));
 	if (ret < 0) {
-		LOG_WRN("JOIN_REQ MIC mismatch");
+		LOG_WRN("PAIR_REQ MIC mismatch");
 		return 0;
 	}
 
@@ -283,7 +283,7 @@ static int ls_pairing_join_req_cb(struct ls_ctx *ctx, struct ls_frame *frame, vo
 
 	/*
 	 * Derive the ephemeral pairing key via HKDF.  This key is used only
-	 * for this JOIN_ACCEPT: to encrypt the payload and sign the frame.
+	 * for this PAIR_ACCEPT: to encrypt the payload and sign the frame.
 	 * It is discarded after; the network key inside the payload is what
 	 * the node will use for all subsequent DATA/ACK frames.
 	 */
@@ -316,14 +316,14 @@ static int ls_pairing_join_req_cb(struct ls_ctx *ctx, struct ls_frame *frame, vo
 	/*
 	 * Sign with the ephemeral pairing key.  The node verifies this MIC
 	 * using the same derived key, which authenticates the coordinator and
-	 * binds the JOIN_ACCEPT to the specific ECDH exchange.
+	 * binds the PAIR_ACCEPT to the specific ECDH exchange.
 	 */
-	ret = ls_send_async(ctx, LS_TYPE_JOIN_ACCEPT, LS_COORD_ADDR, LS_BCAST_ADDR, 0,
-			    (const uint8_t *)&ja, LS_JOIN_ACCEPT_PAYLOAD_SIZE, pairing_key, false,
+	ret = ls_send_async(ctx, LS_TYPE_PAIR_ACCEPT, LS_COORD_ADDR, LS_BCAST_ADDR, 0,
+			    (const uint8_t *)&ja, LS_PAIR_ACCEPT_PAYLOAD_SIZE, pairing_key, false,
 			    0, 0, 0, NULL, NULL);
 	memset(pairing_key, 0, sizeof(pairing_key));
 	if (ret < 0) {
-		LOG_ERR("JOIN_ACCEPT enqueue failed");
+		LOG_ERR("PAIR_ACCEPT enqueue failed");
 		return 0;
 	}
 
@@ -350,7 +350,7 @@ int ls_pairing_coord_init(struct ls_ctx *ctx, struct ls_coord_pairing_ctx *pair_
 int ls_pairing_coord_start(struct ls_coord_pairing_ctx *pair_ctx, ls_pairing_cb cb, void *user_data)
 {
 	static const struct ls_frame_filter jr_filter = {
-		.type = LS_TYPE_JOIN_REQ,
+		.type = LS_TYPE_PAIR_REQ,
 		.src = LS_BCAST_ADDR,
 		.dst = LS_BCAST_ADDR,
 	};
@@ -366,9 +366,9 @@ int ls_pairing_coord_start(struct ls_coord_pairing_ctx *pair_ctx, ls_pairing_cb 
 		return ret;
 	}
 
-	pair_ctx->_join_req_hdl =
-		ls_register_frame_cb(pair_ctx->_ctx, &jr_filter, ls_pairing_join_req_cb, pair_ctx);
-	if (!pair_ctx->_join_req_hdl) {
+	pair_ctx->_pair_req_hdl =
+		ls_register_frame_cb(pair_ctx->_ctx, &jr_filter, ls_pairing_pair_req_cb, pair_ctx);
+	if (!pair_ctx->_pair_req_hdl) {
 		memset(pair_ctx->_priv_key, 0, sizeof(pair_ctx->_priv_key));
 		memset(pair_ctx->_pub_key, 0, sizeof(pair_ctx->_pub_key));
 		return -ENOMEM;
@@ -392,19 +392,19 @@ int ls_pairing_coord_start(struct ls_coord_pairing_ctx *pair_ctx, ls_pairing_cb 
 #ifdef CONFIG_LORA_STAR_NODE
 
 /*
- * Called by the LoRa Star thread (from ls_dispatch_frame) when a JOIN_ACCEPT
+ * Called by the LoRa Star thread (from ls_dispatch_frame) when a PAIR_ACCEPT
  * arrives.  Verifies the pairing MIC, recovers the session key and short
  * address, and stores the result in pair_ctx->_result.  Returns -1 to consume
  * the frame on success or crypto error; returns 0 (not consumed) if the MIC
- * does not match (e.g. a JOIN_ACCEPT from a different coordinator or network),
+ * does not match (e.g. a PAIR_ACCEPT from a different coordinator or network),
  * which tells the thread to restart the retry timer and keep waiting.
  */
-static int ls_pairing_join_accept_cb(struct ls_ctx *ctx, struct ls_frame *frame, void *user_data)
+static int ls_pairing_pair_accept_cb(struct ls_ctx *ctx, struct ls_frame *frame, void *user_data)
 {
 	struct ls_node_pairing_ctx *pair_ctx = user_data;
 	uint8_t *payload;
 	size_t payload_len;
-	const struct ls_join_accept_payload *ja;
+	const struct ls_pair_accept_payload *ja;
 	uint8_t shared[LS_PUBKEY_SIZE];
 	uint8_t pairing_key[LS_NETWORK_KEY_SIZE];
 	uint8_t dec_buf[sizeof(uint16_t) + LS_NETWORK_KEY_SIZE];
@@ -416,11 +416,11 @@ static int ls_pairing_join_accept_cb(struct ls_ctx *ctx, struct ls_frame *frame,
 	ls_frame_get_payload(frame, &payload, &payload_len);
 
 	if (ls_frame_get_src(frame) != LS_COORD_ADDR ||
-	    payload_len != LS_JOIN_ACCEPT_PAYLOAD_SIZE) {
+	    payload_len != LS_PAIR_ACCEPT_PAYLOAD_SIZE) {
 		return 0;
 	}
 
-	ja = (const struct ls_join_accept_payload *)payload;
+	ja = (const struct ls_pair_accept_payload *)payload;
 
 	ret = ls_pairing_ecdh_shared(pair_ctx->_priv_key, ja->coord_pub_key, shared);
 	if (ret < 0) {
@@ -436,13 +436,13 @@ static int ls_pairing_join_accept_cb(struct ls_ctx *ctx, struct ls_frame *frame,
 	}
 
 	/*
-	 * Verify the JOIN_ACCEPT MIC using the freshly derived pairing key.
+	 * Verify the PAIR_ACCEPT MIC using the freshly derived pairing key.
 	 * Return 0 (not consumed) on mismatch so the thread restarts the retry
-	 * timer and keeps waiting — this JOIN_ACCEPT was not for us.
+	 * timer and keeps waiting — this PAIR_ACCEPT was not for us.
 	 */
 	ret = ls_frame_check_signature(frame, pairing_key);
 	if (ret < 0) {
-		LOG_WRN("JOIN_ACCEPT MIC mismatch — ignoring frame");
+		LOG_WRN("PAIR_ACCEPT MIC mismatch — ignoring frame");
 		memset(pairing_key, 0, sizeof(pairing_key));
 		return 0;
 	}
@@ -470,7 +470,7 @@ static int ls_pairing_join_accept_cb(struct ls_ctx *ctx, struct ls_frame *frame,
 
 	ls_storage_save_all(ctx);
 
-	LOG_INF("Joined — ShortAddr 0x%04x", short_addr);
+	LOG_INF("Paired — ShortAddr 0x%04x", short_addr);
 	pair_ctx->_result = 0;
 	return -1;
 
@@ -480,11 +480,11 @@ fail:
 }
 
 /*
- * Called by the LoRa Star thread after a JOIN_ACCEPT was received and
+ * Called by the LoRa Star thread after a PAIR_ACCEPT was received and
  * dispatched (ret=0), or after all retries are exhausted (ret=-ETIMEDOUT),
  * or after a hard send failure (ret<0).  On success, immediately starts the
- * rejoin handshake to turn the freshly received network key into a working
- * session (see lora_star/rejoin.h) — pairing alone only gets the node the
+ * join handshake to turn the freshly received network key into a working
+ * session (see lora_star/join.h) — pairing alone only gets the node the
  * long-term key, not a session DATA/ACK traffic can use.  Delivers the final
  * pairing result to the application via the callback given at start.
  */
@@ -498,14 +498,14 @@ static void ls_pairing_node_on_done(int ret, void *user_data)
 	pair_ctx->_cb = NULL;
 	pair_ctx->_cb_ud = NULL;
 
-	ls_unregister_frame_cb(pair_ctx->_ctx, pair_ctx->_join_accept_hdl);
-	pair_ctx->_join_accept_hdl = NULL;
+	ls_unregister_frame_cb(pair_ctx->_ctx, pair_ctx->_pair_accept_hdl);
+	pair_ctx->_pair_accept_hdl = NULL;
 
 	if (result == 0) {
-		int rejoin_ret = ls_rejoin_start(pair_ctx->_ctx, pair_ctx->dev_eui, NULL, NULL);
+		int join_ret = ls_join_start(pair_ctx->_ctx, pair_ctx->dev_eui, NULL, NULL);
 
-		if (rejoin_ret < 0) {
-			LOG_WRN("Automatic rejoin failed to start: %d", rejoin_ret);
+		if (join_ret < 0) {
+			LOG_WRN("Automatic join failed to start: %d", join_ret);
 		}
 	}
 
@@ -519,7 +519,7 @@ static void ls_pairing_node_on_done(int ret, void *user_data)
 /**
  * @brief Start node pairing asynchronously.
  *
- * Generates a fresh ECDH keypair and nonce, builds a JOIN_REQ payload
+ * Generates a fresh ECDH keypair and nonce, builds a PAIR_REQ payload
  * (all crypto in the caller's context), then enqueues an @ref ls_send_async()
  * request.  The LoRa Star thread handles signing, transmission, response
  * waiting, and retries transparently.  The result is delivered via cb from
@@ -529,11 +529,11 @@ int ls_pairing_node_start(struct ls_ctx *ctx, struct ls_node_pairing_ctx *pair_c
 			  ls_pairing_cb cb, void *user_data)
 {
 	static const struct ls_frame_filter ja_filter = {
-		.type = LS_TYPE_JOIN_ACCEPT,
+		.type = LS_TYPE_PAIR_ACCEPT,
 		.src = LS_COORD_ADDR,
 		.dst = LS_BCAST_ADDR,
 	};
-	struct ls_join_req_payload jr;
+	struct ls_pair_req_payload jr;
 	uint8_t jr_key[LS_NETWORK_KEY_SIZE];
 	uint32_t window_ms;
 	int ret;
@@ -542,8 +542,8 @@ int ls_pairing_node_start(struct ls_ctx *ctx, struct ls_node_pairing_ctx *pair_c
 		return -EINVAL;
 	}
 
-	/* A previous attempt is still waiting for its JOIN_ACCEPT. */
-	if (pair_ctx->_join_accept_hdl != NULL) {
+	/* A previous attempt is still waiting for its PAIR_ACCEPT. */
+	if (pair_ctx->_pair_accept_hdl != NULL) {
 		return -EALREADY;
 	}
 
@@ -560,9 +560,9 @@ int ls_pairing_node_start(struct ls_ctx *ctx, struct ls_node_pairing_ctx *pair_c
 		return ret;
 	}
 
-	pair_ctx->_join_accept_hdl =
-		ls_register_frame_cb(ctx, &ja_filter, ls_pairing_join_accept_cb, pair_ctx);
-	if (!pair_ctx->_join_accept_hdl) {
+	pair_ctx->_pair_accept_hdl =
+		ls_register_frame_cb(ctx, &ja_filter, ls_pairing_pair_accept_cb, pair_ctx);
+	if (!pair_ctx->_pair_accept_hdl) {
 		memset(pair_ctx->_priv_key, 0, sizeof(pair_ctx->_priv_key));
 		memset(pair_ctx->_pub_key, 0, sizeof(pair_ctx->_pub_key));
 		return -ENOMEM;
@@ -576,10 +576,10 @@ int ls_pairing_node_start(struct ls_ctx *ctx, struct ls_node_pairing_ctx *pair_c
 	memcpy(jr.node_pub_key, pair_ctx->_pub_key, LS_PUBKEY_SIZE);
 	memcpy(jr.nonce, pair_ctx->_nonce, LS_NONCE_SIZE);
 
-	ls_pairing_join_req_mic_key(pair_ctx->dev_eui, jr_key);
+	ls_pairing_pair_req_mic_key(pair_ctx->dev_eui, jr_key);
 
 	/*
-	 * RX window: coordinator ECDH processing + JOIN_ACCEPT airtime + guard.
+	 * RX window: coordinator ECDH processing + PAIR_ACCEPT airtime + guard.
 	 * The thread uses this as the per-attempt timeout (retried up to
 	 * CONFIG_LORA_STAR_TX_MAX_RETRIES times).
 	 *
@@ -587,20 +587,20 @@ int ls_pairing_node_start(struct ls_ctx *ctx, struct ls_node_pairing_ctx *pair_c
 	 * from the public DevEUI; this provides frame integrity without a
 	 * pre-shared secret.
 	 */
-	window_ms = ls_mac_airtime_ms(ctx, LS_FRAME_SIZE(LS_JOIN_ACCEPT_PAYLOAD_SIZE)) +
+	window_ms = ls_mac_airtime_ms(ctx, LS_FRAME_SIZE(LS_PAIR_ACCEPT_PAYLOAD_SIZE)) +
 		    CONFIG_LORA_STAR_ACK_GUARD_MS + CONFIG_LORA_STAR_PAIRING_CRYPTO_GUARD_MS;
 
-	ret = ls_send_async(ctx, LS_TYPE_JOIN_REQ, LS_BCAST_ADDR, LS_BCAST_ADDR, 0,
-			    (const uint8_t *)&jr, LS_JOIN_REQ_PAYLOAD_SIZE, jr_key, true,
-			    LS_TYPE_JOIN_ACCEPT, LS_COORD_ADDR, window_ms, ls_pairing_node_on_done,
+	ret = ls_send_async(ctx, LS_TYPE_PAIR_REQ, LS_BCAST_ADDR, LS_BCAST_ADDR, 0,
+			    (const uint8_t *)&jr, LS_PAIR_REQ_PAYLOAD_SIZE, jr_key, true,
+			    LS_TYPE_PAIR_ACCEPT, LS_COORD_ADDR, window_ms, ls_pairing_node_on_done,
 			    pair_ctx);
 	memset(jr_key, 0, sizeof(jr_key));
 	if (ret == 0) {
 		return 0;
 	}
 
-	ls_unregister_frame_cb(ctx, pair_ctx->_join_accept_hdl);
-	pair_ctx->_join_accept_hdl = NULL;
+	ls_unregister_frame_cb(ctx, pair_ctx->_pair_accept_hdl);
+	pair_ctx->_pair_accept_hdl = NULL;
 	pair_ctx->_cb = NULL;
 	pair_ctx->_cb_ud = NULL;
 	memset(pair_ctx->_priv_key, 0, sizeof(pair_ctx->_priv_key));
@@ -647,7 +647,7 @@ static struct ls_node_pairing_ctx trigger_node_ctx;
 static int ls_pairing_trigger_node(struct ls_ctx *ctx, ls_pairing_cb cb, void *user_data)
 {
 	/* Not while an attempt runs: it reads dev_eui from the LoRa Star thread. */
-	if (trigger_node_ctx._join_accept_hdl != NULL) {
+	if (trigger_node_ctx._pair_accept_hdl != NULL) {
 		return -EALREADY;
 	}
 

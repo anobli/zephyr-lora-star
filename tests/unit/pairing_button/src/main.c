@@ -70,10 +70,10 @@ out:
 }
 
 /*
- * Derive the JOIN_REQ MIC key from the DevEUI.
- * Mirrors ls_pairing_join_req_mic_key() in pairing.c.
+ * Derive the PAIR_REQ MIC key from the DevEUI.
+ * Mirrors ls_pairing_pair_req_mic_key() in pairing.c.
  */
-static void test_join_req_mic_key(const uint8_t dev_eui[LS_DEV_EUI_SIZE],
+static void test_pair_req_mic_key(const uint8_t dev_eui[LS_DEV_EUI_SIZE],
 				  uint8_t key[LS_NETWORK_KEY_SIZE])
 {
 	memset(key, 0, LS_NETWORK_KEY_SIZE);
@@ -81,18 +81,18 @@ static void test_join_req_mic_key(const uint8_t dev_eui[LS_DEV_EUI_SIZE],
 }
 
 /*
- * Encode a complete, MIC-signed JOIN_REQ frame into buf[].
+ * Encode a complete, MIC-signed PAIR_REQ frame into buf[].
  */
-static void build_join_req(uint8_t *buf, size_t buf_size, const uint8_t dev_eui[LS_DEV_EUI_SIZE],
+static void build_pair_req(uint8_t *buf, size_t buf_size, const uint8_t dev_eui[LS_DEV_EUI_SIZE],
 			   const uint8_t node_pub[LS_PUBKEY_SIZE],
 			   const uint8_t nonce[LS_NONCE_SIZE])
 {
-	struct ls_join_req_payload jr;
+	struct ls_pair_req_payload jr;
 	struct ls_frame frame;
 	uint8_t jr_key[LS_NETWORK_KEY_SIZE];
 	int ret;
 
-	zassert_true(buf_size >= LS_FRAME_SIZE(LS_JOIN_REQ_PAYLOAD_SIZE),
+	zassert_true(buf_size >= LS_FRAME_SIZE(LS_PAIR_REQ_PAYLOAD_SIZE),
 		     "output buffer too small");
 
 	memcpy(jr.dev_eui, dev_eui, LS_DEV_EUI_SIZE);
@@ -100,32 +100,32 @@ static void build_join_req(uint8_t *buf, size_t buf_size, const uint8_t dev_eui[
 	memcpy(jr.nonce, nonce, LS_NONCE_SIZE);
 
 	ls_frame_init(&frame);
-	ls_frame_set_type(&frame, LS_TYPE_JOIN_REQ);
+	ls_frame_set_type(&frame, LS_TYPE_PAIR_REQ);
 	ls_frame_set_src(&frame, LS_COORD_ADDR);
 	ls_frame_set_dst(&frame, LS_BCAST_ADDR);
 	ls_frame_set_fcnt(&frame, 0);
 	ls_frame_set_flags(&frame, 0);
-	ls_frame_set_payload(&frame, (const uint8_t *)&jr, LS_JOIN_REQ_PAYLOAD_SIZE);
+	ls_frame_set_payload(&frame, (const uint8_t *)&jr, LS_PAIR_REQ_PAYLOAD_SIZE);
 
-	test_join_req_mic_key(dev_eui, jr_key);
+	test_pair_req_mic_key(dev_eui, jr_key);
 	ret = ls_frame_sign(&frame, jr_key);
 	zassert_equal(ret, 0, "ls_frame_sign failed: %d", ret);
 	memset(jr_key, 0, sizeof(jr_key));
 
-	memcpy(buf, frame.buf, LS_FRAME_SIZE(LS_JOIN_REQ_PAYLOAD_SIZE));
+	memcpy(buf, frame.buf, LS_FRAME_SIZE(LS_PAIR_REQ_PAYLOAD_SIZE));
 }
 
-static void inject_valid_join_req(void)
+static void inject_valid_pair_req(void)
 {
 	uint8_t node_pub[LS_PUBKEY_SIZE], node_priv[LS_PUBKEY_SIZE];
 	static const uint8_t nonce[LS_NONCE_SIZE] = {0xAA, 0xBB, 0xCC, 0xDD};
-	uint8_t jr_buf[LS_FRAME_SIZE(LS_JOIN_REQ_PAYLOAD_SIZE)] = {0};
+	uint8_t jr_buf[LS_FRAME_SIZE(LS_PAIR_REQ_PAYLOAD_SIZE)] = {0};
 	int ret;
 
 	ret = test_ecdh_gen_keypair(node_pub, node_priv);
 	zassert_equal(ret, 0, "ECDH keygen failed: %d", ret);
 
-	build_join_req(jr_buf, sizeof(jr_buf), test_dev_eui, node_pub, nonce);
+	build_pair_req(jr_buf, sizeof(jr_buf), test_dev_eui, node_pub, nonce);
 
 	/* rssi = -40 dBm, above the -60 dBm default threshold */
 	ls_fake_radio_set_rx(jr_buf, sizeof(jr_buf), -40, 5);
@@ -169,15 +169,15 @@ ZTEST(lora_star_pairing_button, test_press_opens_pairing_window)
 	const uint8_t *sent;
 
 	press_pairing_button();
-	inject_valid_join_req();
+	inject_valid_pair_req();
 
-	/* JOIN_ACCEPT involves an ECDH agreement + HKDF; give it real time to run. */
+	/* PAIR_ACCEPT involves an ECDH agreement + HKDF; give it real time to run. */
 	k_msleep(500);
 
 	sent = ls_fake_radio_get_tx(&sent_len);
 	zassert_not_null(sent, "button press should have opened a pairing window "
-			       "that accepted the JOIN_REQ");
-	zassert_equal(sent[0], LS_TYPE_JOIN_ACCEPT, "expected a JOIN_ACCEPT frame, got type 0x%02x",
+			       "that accepted the PAIR_REQ");
+	zassert_equal(sent[0], LS_TYPE_PAIR_ACCEPT, "expected a PAIR_ACCEPT frame, got type 0x%02x",
 		      sent[0]);
 }
 
@@ -185,11 +185,11 @@ ZTEST(lora_star_pairing_button, test_no_press_no_pairing_window)
 {
 	uint32_t sent_len;
 
-	inject_valid_join_req();
+	inject_valid_pair_req();
 	k_msleep(200);
 
 	zassert_is_null(ls_fake_radio_get_tx(&sent_len),
-			"a JOIN_REQ must be ignored while the pairing button hasn't been pressed");
+			"a PAIR_REQ must be ignored while the pairing button hasn't been pressed");
 }
 
 ZTEST_SUITE(lora_star_pairing_button, NULL, pairing_button_suite_setup, pairing_button_before, NULL,

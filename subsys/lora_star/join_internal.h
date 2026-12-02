@@ -3,47 +3,52 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-#ifndef LS_REJOIN_INTERNAL_H
-#define LS_REJOIN_INTERNAL_H
+/**
+ * @file
+ * @brief Join handshake, internal API.
+ */
 
-#include <lora_star/rejoin.h>
+#ifndef LS_JOIN_INTERNAL_H
+#define LS_JOIN_INTERNAL_H
 
-/** Rejoin nonce length in bytes. */
-#define LS_REJOIN_NONCE_SIZE 4U
+#include <lora_star/join.h>
 
-/** REJOIN_REQ payload: DevEUI(8) + NodeNonce(4) = 12 bytes */
-#define LS_REJOIN_REQ_PAYLOAD_SIZE (LS_DEV_EUI_SIZE + LS_REJOIN_NONCE_SIZE)
+/** Join nonce length in bytes. */
+#define LS_JOIN_NONCE_SIZE 4U
+
+/** JOIN_REQ payload: DevEUI(8) + NodeNonce(4) = 12 bytes */
+#define LS_JOIN_REQ_PAYLOAD_SIZE (LS_DEV_EUI_SIZE + LS_JOIN_NONCE_SIZE)
 
 /**
- * @brief Wire format of the REJOIN_REQ payload.
+ * @brief Wire format of the JOIN_REQ payload.
  *
  * Sent by a node that already holds the network key to announce itself and
  * request a fresh session. Signed with the long-term network key — no
  * encryption, nothing here is secret.
  */
-struct ls_rejoin_req_payload {
+struct ls_join_req_payload {
 	/** Device EUI — identifies the node to the coordinator's node table. */
 	uint8_t dev_eui[LS_DEV_EUI_SIZE];
 	/** Fresh random nonce — contributes to this session's key derivation. */
-	uint8_t node_nonce[LS_REJOIN_NONCE_SIZE];
+	uint8_t node_nonce[LS_JOIN_NONCE_SIZE];
 } __packed;
 
-/** REJOIN_ACCEPT payload: CoordNonce(4) + ShortAddr(2) = 6 bytes */
-#define LS_REJOIN_ACCEPT_PAYLOAD_SIZE (LS_REJOIN_NONCE_SIZE + sizeof(uint16_t))
+/** JOIN_ACCEPT payload: CoordNonce(4) + ShortAddr(2) = 6 bytes */
+#define LS_JOIN_ACCEPT_PAYLOAD_SIZE (LS_JOIN_NONCE_SIZE + sizeof(uint16_t))
 
 /**
- * @brief Wire format of the REJOIN_ACCEPT payload.
+ * @brief Wire format of the JOIN_ACCEPT payload.
  *
- * Sent by the coordinator in response to a valid REJOIN_REQ. Signed with the
+ * Sent by the coordinator in response to a valid JOIN_REQ. Signed with the
  * freshly derived session key itself: the node derives the same key
  * independently from @c coord_nonce plus its own @c node_nonce, so a
  * successful MIC check on this frame *is* mutual confirmation that both
  * sides agree on the new session key — no further round trip needed, same
- * trick @ref ls_join_accept_payload uses for pairing.
+ * trick @ref ls_pair_accept_payload uses for pairing.
  */
-struct ls_rejoin_accept_payload {
+struct ls_join_accept_payload {
 	/** Coordinator's contribution to the session key derivation. */
-	uint8_t coord_nonce[LS_REJOIN_NONCE_SIZE];
+	uint8_t coord_nonce[LS_JOIN_NONCE_SIZE];
 	/** Assigned short address, little-endian on the wire. */
 	uint8_t short_addr[sizeof(uint16_t)];
 } __packed;
@@ -51,10 +56,10 @@ struct ls_rejoin_accept_payload {
 #ifdef CONFIG_LORA_STAR_COORDINATOR
 
 /**
- * @brief Register the always-on rejoin handshake handler.
+ * @brief Register the always-on join handshake handler.
  *
  * Unlike pairing, there is no window to open: any device presenting a valid
- * REJOIN_REQ signed with the network key can establish a session at any
+ * JOIN_REQ signed with the network key can establish a session at any
  * time. This is what lets a node provisioned with a fixed key — one that
  * never goes through ECDH pairing at all — become known to the coordinator
  * and get anti-replay protection, purely by holding the network key.
@@ -63,7 +68,7 @@ struct ls_rejoin_accept_payload {
  * @param ctx  LoRa Star context.
  * @return 0 on success, -ENOMEM if the frame callback registry is full.
  */
-int ls_rejoin_coord_init(struct ls_ctx *ctx);
+int ls_join_coord_init(struct ls_ctx *ctx);
 
 #endif /* CONFIG_LORA_STAR_COORDINATOR */
 
@@ -72,9 +77,8 @@ int ls_rejoin_coord_init(struct ls_ctx *ctx);
 /**
  * @brief Register the node's session-recovery handlers.
  *
- * A node has no way to notice on its own that the coordinator rebooted and
- * dropped its session — nothing changes locally. This registers two
- * always-on handlers that react by re-running @ref ls_rejoin_start():
+ * The coordinator loses the sessions when it reboots.  Two notices tell the
+ * node, and make it join again:
  *
  *  - LS_TYPE_SESSION_UNKNOWN: sent by the coordinator, addressed to this
  *    node specifically, when it rejects one of our DATA/ACK frames for lack
@@ -83,16 +87,14 @@ int ls_rejoin_coord_init(struct ls_ctx *ctx);
  *    after it boots. Only reaches us if we happen to be listening at that
  *    moment (e.g. @c ctx->always_on_rx or an open RX window).
  *
- * Both are signed with the long-term network key (never with a session key,
- * since establishing a session is exactly what they trigger) and verified
- * here before @ref ls_rejoin_start() is called. Call once, from @ref
- * ls_init(); no application code is required.
+ * Both are signed with the network key, and verified before the node joins.
+ * Called once, by @ref ls_init().
  *
  * @param ctx  LoRa Star context.
  * @return 0 on success, -ENOMEM if the frame callback registry is full.
  */
-int ls_rejoin_node_init(struct ls_ctx *ctx);
+int ls_join_node_init(struct ls_ctx *ctx);
 
 #endif /* CONFIG_LORA_STAR_NODE */
 
-#endif /* LS_REJOIN_INTERNAL_H */
+#endif /* LS_JOIN_INTERNAL_H */
