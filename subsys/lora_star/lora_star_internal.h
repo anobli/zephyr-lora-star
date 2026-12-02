@@ -93,4 +93,14 @@ int ls_send_async(struct ls_ctx *ctx, enum ls_frame_type type, uint16_t src, uin
 		  bool want_resp, enum ls_frame_type resp_type, uint16_t resp_src,
 		  uint32_t timeout_ms, ls_send_cb done_cb, void *user_data);
 
+/**
+ * @brief Deliver a stack notification to every registered listener.
+ *
+ * Call from the LoRa Star thread.
+ *
+ * @param ctx     LoRa Star context.
+ * @param notify  Notification to deliver.
+ */
+void ls_notify(struct ls_ctx *ctx, const struct ls_notify *notify);
+
 #endif /* LS_LORA_STAR_INTERNAL_H */

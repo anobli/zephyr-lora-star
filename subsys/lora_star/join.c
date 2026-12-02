@@ -15,15 +15,13 @@
 #include <lora_star/mac.h>
 #include <lora_star/coord.h>
 #include <lora_star/join.h>
-#ifdef CONFIG_LORA_STAR_NODE
-#endif
 
 #include "coord_internal.h"
 #include "crypto.h"
+#include "event.h"
 #include "join_internal.h"
 #include "lora_star_internal.h"
 #include "mac.h"
-#include "storage.h"
 
 LOG_MODULE_REGISTER(ls_join, CONFIG_LORA_STAR_LOG_LEVEL);
 
@@ -73,7 +71,7 @@ static int ls_join_req_cb(struct ls_ctx *ctx, struct ls_frame *frame, void *user
 	uint8_t session_key[LS_NETWORK_KEY_SIZE];
 	struct ls_join_accept_payload ra;
 	uint16_t short_addr;
-	bool is_repair;
+	bool is_known;
 	int ret;
 
 	ARG_UNUSED(user_data);
@@ -100,7 +98,7 @@ static int ls_join_req_cb(struct ls_ctx *ctx, struct ls_frame *frame, void *user
 	 * Always resolve by DevEUI: a returning node's address comes from
 	 * the node table, not from whatever it happened to put in SRC.
 	 */
-	ret = ls_coord_add_node_auto(ctx, rq->dev_eui, &is_repair);
+	ret = ls_coord_add_node_auto(ctx, rq->dev_eui, &is_known);
 	if (ret < 0) {
 		return 0;
 	}
@@ -138,7 +136,13 @@ static int ls_join_req_cb(struct ls_ctx *ctx, struct ls_frame *frame, void *user
 		return 0;
 	}
 
-	LOG_INF("Node 0x%04x %s", short_addr, is_repair ? "joined again" : "registered");
+	LOG_INF("Node 0x%04x %s", short_addr, is_known ? "joined again" : "registered");
+
+	ls_notify(ctx, &(struct ls_notify){
+			       .type = LS_NOTIFY_NODE_JOIN,
+			       .addr = short_addr,
+			       .dev_eui = rq->dev_eui,
+		       });
 
 	return -1;
 }
@@ -267,10 +271,8 @@ static int ls_join_accept_cb(struct ls_ctx *ctx, struct ls_frame *frame, void *u
 	ctx->fcnt = 0;
 	ctx->_session_rx_fcnt = 0;
 
-	if (short_addr != ctx->own_addr) {
-		ls_set_own_addr(ctx, short_addr);
-	}
-	ls_storage_save_all(ctx);
+	/* RAM only: the coordinator assigns it again on every join. */
+	ls_set_own_addr(ctx, short_addr);
 
 	LOG_INF("Session established — ShortAddr 0x%04x", short_addr);
 	st->result = 0;
@@ -288,6 +290,12 @@ static void ls_join_on_done(int ret, void *user_data)
 	if (st->done_cb) {
 		st->done_cb(st->ctx, result, st->done_user_data);
 	}
+
+	ls_notify(st->ctx, &(struct ls_notify){
+				   .type = LS_NOTIFY_JOIN,
+				   .result = result,
+				   .addr = result == 0 ? st->ctx->own_addr : LS_ADDR_UNASSIGNED,
+			   });
 }
 
 int ls_join_start(struct ls_ctx *ctx, const uint8_t dev_eui[LS_DEV_EUI_SIZE],
@@ -362,8 +370,8 @@ int ls_join_start(struct ls_ctx *ctx, const uint8_t dev_eui[LS_DEV_EUI_SIZE],
  * Shared reaction for both session-recovery notices: verify the network-key
  * MIC, then kick off a fresh join. SESSION_UNKNOWN also checks DST since
  * it is addressed to a specific node (read live off ctx->own_addr rather
- * than baked into the registered filter, since that address can change
- * across a re-pair); COORD_HELLO is a genuine broadcast so any node holding
+ * than baked into the registered filter, since that address comes from the
+ * latest join); COORD_HELLO is a genuine broadcast so any node holding
  * the network key reacts to it.
  */
 static int ls_recovery_notice_cb(struct ls_ctx *ctx, struct ls_frame *frame, void *user_data)

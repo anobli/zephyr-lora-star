@@ -12,15 +12,12 @@
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
 #include <zephyr/random/random.h>
-#include <zephyr/sys/byteorder.h>
 
 #include <lora_star/lora_star.h>
 #include <lora_star/mac.h>
-#include <lora_star/coord.h>
 #include <lora_star/join.h>
 #include <lora_star/pairing.h>
 
-#include "coord_internal.h"
 #include "crypto.h"
 #include "event.h"
 #include "lora_star_internal.h"
@@ -146,7 +143,7 @@ static int ls_pairing_ecdh_shared(const uint8_t priv[LS_PUBKEY_SIZE],
  * Derive the 16-byte ephemeral pairing key using HKDF-SHA256 (RFC 5869).
  *
  * This key is used exclusively for the PAIR_ACCEPT exchange: it encrypts the
- * short address and network key via AES-CTR, and authenticates the frame via
+ * network key via AES-CTR, and authenticates the frame via
  * AES-CMAC.  It is discarded after pairing; the network key recovered from
  * the PAIR_ACCEPT only bootstraps the join handshake (see
  * lora_star/join.h), which is what actually derives the session key used
@@ -184,12 +181,12 @@ static int ls_pairing_hkdf_pairing_key(const uint8_t shared[LS_PUBKEY_SIZE],
 #ifdef CONFIG_LORA_STAR_COORDINATOR
 
 /*
- * Close the window and report its outcome.  short_addr/dev_eui identify the
- * joined node when result is 0.  The callback is detached before it runs, so
- * it may open a new window.
+ * Close the window and report its outcome.  dev_eui identifies the node the
+ * network key was sent to when result is 0.  The callback is detached before
+ * it runs, so it may open a new window.
  */
 static void ls_pairing_close_window(struct ls_coord_pairing_ctx *pair_ctx, int result,
-				    uint16_t short_addr, const uint8_t *dev_eui)
+				    const uint8_t *dev_eui)
 {
 	ls_pairing_cb cb = pair_ctx->_cb;
 	void *cb_ud = pair_ctx->_cb_ud;
@@ -204,8 +201,7 @@ static void ls_pairing_close_window(struct ls_coord_pairing_ctx *pair_ctx, int r
 	LOG_INF("Pairing window closed");
 
 	if (cb) {
-		cb(pair_ctx->_ctx, result, result == 0 ? short_addr : LS_BCAST_ADDR,
-		   result == 0 ? dev_eui : NULL, cb_ud);
+		cb(pair_ctx->_ctx, result, result == 0 ? dev_eui : NULL, cb_ud);
 	}
 }
 
@@ -214,7 +210,7 @@ static void ls_pairing_close_work_handler(struct k_work *work)
 	struct ls_coord_pairing_ctx *pair_ctx =
 		CONTAINER_OF(work, struct ls_coord_pairing_ctx, _close_work.work);
 
-	ls_pairing_close_window(pair_ctx, -ETIMEDOUT, LS_BCAST_ADDR, NULL);
+	ls_pairing_close_window(pair_ctx, -ETIMEDOUT, NULL);
 }
 
 static int ls_pairing_pair_req_cb(struct ls_ctx *ctx, struct ls_frame *frame, void *user_data)
@@ -226,11 +222,9 @@ static int ls_pairing_pair_req_cb(struct ls_ctx *ctx, struct ls_frame *frame, vo
 	uint8_t jr_key[LS_NETWORK_KEY_SIZE];
 	uint8_t shared[LS_PUBKEY_SIZE];
 	uint8_t pairing_key[LS_NETWORK_KEY_SIZE];
-	uint8_t enc_buf[sizeof(uint16_t) + LS_NETWORK_KEY_SIZE];
+	uint8_t enc_buf[LS_NETWORK_KEY_SIZE];
 	uint8_t ctr_nonce[LS_CTR_NONCE_SIZE];
-	uint16_t short_addr;
 	struct ls_pair_accept_payload ja;
-	bool is_repair;
 	int ret;
 
 	if (!pair_ctx->_pairing_open) {
@@ -265,12 +259,6 @@ static int ls_pairing_pair_req_cb(struct ls_ctx *ctx, struct ls_frame *frame, vo
 		return 0;
 	}
 
-	ret = ls_coord_add_node_auto(ctx, jr->dev_eui, &is_repair);
-	if (ret < 0) {
-		return 0;
-	}
-	short_addr = ret;
-
 	/*
 	 * Compute the X25519 shared secret from our ephemeral private key and
 	 * the node's ephemeral public key.  Both sides compute the same value.
@@ -295,17 +283,16 @@ static int ls_pairing_pair_req_cb(struct ls_ctx *ctx, struct ls_frame *frame, vo
 	}
 
 	/*
-	 * Build enc_buf = short_addr_LE(2) || network_key(16), then encrypt
-	 * in-place with AES-CTR.  The node decrypts this to recover its
-	 * assigned address and the shared network key.
+	 * Encrypt the network key in-place with AES-CTR.  The node decrypts it
+	 * and then joins to get its address (see lora_star/join.h).
 	 */
-	sys_put_le16(short_addr, enc_buf);
-	memcpy(enc_buf + sizeof(uint16_t), ctx->network_key, LS_NETWORK_KEY_SIZE);
+	memcpy(enc_buf, ctx->network_key, LS_NETWORK_KEY_SIZE);
 	memset(ctr_nonce, 0, sizeof(ctr_nonce));
 	memcpy(ctr_nonce, jr->nonce, LS_NONCE_SIZE);
 	ret = ls_crypto_ctr(enc_buf, sizeof(enc_buf), pairing_key, ctr_nonce, true);
 	if (ret < 0) {
 		LOG_ERR("Payload encryption failed");
+		memset(enc_buf, 0, sizeof(enc_buf));
 		memset(pairing_key, 0, sizeof(pairing_key));
 		return 0;
 	}
@@ -330,9 +317,11 @@ static int ls_pairing_pair_req_cb(struct ls_ctx *ctx, struct ls_frame *frame, vo
 	memset(pair_ctx->_priv_key, 0, sizeof(pair_ctx->_priv_key));
 	memset(pair_ctx->_pub_key, 0, sizeof(pair_ctx->_pub_key));
 
-	LOG_INF("Node 0x%04x %s", short_addr, is_repair ? "re-paired" : "joined");
+	LOG_INF("Network key sent to %02x%02x%02x%02x%02x%02x%02x%02x", jr->dev_eui[0],
+		jr->dev_eui[1], jr->dev_eui[2], jr->dev_eui[3], jr->dev_eui[4], jr->dev_eui[5],
+		jr->dev_eui[6], jr->dev_eui[7]);
 
-	ls_pairing_close_window(pair_ctx, 0, short_addr, jr->dev_eui);
+	ls_pairing_close_window(pair_ctx, 0, jr->dev_eui);
 
 	return -1;
 }
@@ -393,8 +382,8 @@ int ls_pairing_coord_start(struct ls_coord_pairing_ctx *pair_ctx, ls_pairing_cb 
 
 /*
  * Called by the LoRa Star thread (from ls_dispatch_frame) when a PAIR_ACCEPT
- * arrives.  Verifies the pairing MIC, recovers the session key and short
- * address, and stores the result in pair_ctx->_result.  Returns -1 to consume
+ * arrives.  Verifies the pairing MIC, recovers and saves the network key,
+ * and stores the result in pair_ctx->_result.  Returns -1 to consume
  * the frame on success or crypto error; returns 0 (not consumed) if the MIC
  * does not match (e.g. a PAIR_ACCEPT from a different coordinator or network),
  * which tells the thread to restart the retry timer and keep waiting.
@@ -407,10 +396,8 @@ static int ls_pairing_pair_accept_cb(struct ls_ctx *ctx, struct ls_frame *frame,
 	const struct ls_pair_accept_payload *ja;
 	uint8_t shared[LS_PUBKEY_SIZE];
 	uint8_t pairing_key[LS_NETWORK_KEY_SIZE];
-	uint8_t dec_buf[sizeof(uint16_t) + LS_NETWORK_KEY_SIZE];
-	uint8_t ctr_nonce[LS_CTR_NONCE_SIZE];
 	uint8_t network_key[LS_NETWORK_KEY_SIZE];
-	uint16_t short_addr;
+	uint8_t ctr_nonce[LS_CTR_NONCE_SIZE];
 	int ret;
 
 	ls_frame_get_payload(frame, &payload, &payload_len);
@@ -447,30 +434,30 @@ static int ls_pairing_pair_accept_cb(struct ls_ctx *ctx, struct ls_frame *frame,
 		return 0;
 	}
 
-	memcpy(dec_buf, ja->enc_payload, sizeof(dec_buf));
+	memcpy(network_key, ja->enc_payload, sizeof(network_key));
 	memset(ctr_nonce, 0, sizeof(ctr_nonce));
 	memcpy(ctr_nonce, pair_ctx->_nonce, LS_NONCE_SIZE);
-	ret = ls_crypto_ctr(dec_buf, sizeof(dec_buf), pairing_key, ctr_nonce, true);
+	ret = ls_crypto_ctr(network_key, sizeof(network_key), pairing_key, ctr_nonce, true);
 	memset(pairing_key, 0, sizeof(pairing_key));
 	if (ret < 0) {
 		LOG_ERR("Payload decryption failed");
+		memset(network_key, 0, sizeof(network_key));
 		goto fail;
 	}
-
-	short_addr = sys_get_le16(dec_buf);
-	memcpy(network_key, dec_buf + sizeof(uint16_t), LS_NETWORK_KEY_SIZE);
-	memset(dec_buf, 0, sizeof(dec_buf));
 
 	memset(pair_ctx->_priv_key, 0, sizeof(pair_ctx->_priv_key));
 	memset(pair_ctx->_pub_key, 0, sizeof(pair_ctx->_pub_key));
 
 	ls_set_network_key(ctx, network_key);
-	ls_set_own_addr(ctx, short_addr);
 	memset(network_key, 0, sizeof(network_key));
 
-	ls_storage_save_all(ctx);
+	ret = ls_storage_save_network_key(ctx);
+	if (ret < 0) {
+		/* Usable until reboot: report it, but let the join go ahead. */
+		LOG_WRN("Failed to save the network key: %d", ret);
+	}
 
-	LOG_INF("Paired — ShortAddr 0x%04x", short_addr);
+	LOG_INF("Paired — network key received");
 	pair_ctx->_result = 0;
 	return -1;
 
@@ -511,8 +498,7 @@ static void ls_pairing_node_on_done(int ret, void *user_data)
 
 	/* The handler is gone: a new attempt may be started from cb. */
 	if (cb) {
-		cb(pair_ctx->_ctx, result, result == 0 ? pair_ctx->_ctx->own_addr : LS_BCAST_ADDR,
-		   result == 0 ? pair_ctx->dev_eui : NULL, cb_ud);
+		cb(pair_ctx->_ctx, result, result == 0 ? pair_ctx->dev_eui : NULL, cb_ud);
 	}
 }
 

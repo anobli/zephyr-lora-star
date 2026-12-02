@@ -27,13 +27,13 @@
  * @param dev_eui     Node DevEUI.
  * @param short_addr  Address to assign, @ref LS_ADDR_MIN to @ref
  *                    LS_ADDR_MAX.
- * @param is_repair   Optional output: true if the node was in the table
+ * @param is_known    Optional output: true if the node was in the table
  *                    already. May be NULL.
  * @return The node's short address, -EINVAL on a bad argument, -ENOSPC if
  *         the table is full.
  */
 int ls_coord_add_node(struct ls_ctx *ctx, const uint8_t dev_eui[LS_DEV_EUI_SIZE],
-		      uint16_t short_addr, bool *is_repair);
+		      uint16_t short_addr, bool *is_known);
 
 /**
  * @brief Add a node to the coordinator's table, with the next free address.
@@ -44,13 +44,13 @@ int ls_coord_add_node(struct ls_ctx *ctx, const uint8_t dev_eui[LS_DEV_EUI_SIZE]
  *
  * @param ctx         LoRa Star context.
  * @param dev_eui     Node DevEUI.
- * @param is_repair   Optional output: true if the node was in the table
+ * @param is_known    Optional output: true if the node was in the table
  *                    already. May be NULL.
  * @return The node's short address, -EINVAL on a bad argument, -ENOSPC if
  *         the table is full or no address is left.
  */
 int ls_coord_add_node_auto(struct ls_ctx *ctx, const uint8_t dev_eui[LS_DEV_EUI_SIZE],
-			   bool *is_repair);
+			   bool *is_known);
 
 /**
  * @brief Initialise the coordinator's node table.

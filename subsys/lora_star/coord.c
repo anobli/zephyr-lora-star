@@ -85,7 +85,7 @@ static int ls_coord_alloc_slot(struct ls_coord_ctx *coord)
 
 /* The address of a node of the table, 0 if it is not in it, -EINVAL on a NULL argument. */
 static int ls_coord_known_addr(struct ls_ctx *ctx, const uint8_t dev_eui[LS_DEV_EUI_SIZE],
-			       bool *is_repair)
+			       bool *is_known)
 {
 	struct coord_node *node;
 
@@ -94,8 +94,8 @@ static int ls_coord_known_addr(struct ls_ctx *ctx, const uint8_t dev_eui[LS_DEV_
 	}
 
 	node = ls_coord_find_node_by_eui(dev_eui);
-	if (is_repair) {
-		*is_repair = node != NULL;
+	if (is_known) {
+		*is_known = node != NULL;
 	}
 	return node != NULL ? node->short_addr : 0;
 }
@@ -123,11 +123,11 @@ static int ls_coord_store_node(struct ls_ctx *ctx, const uint8_t dev_eui[LS_DEV_
 }
 
 int ls_coord_add_node(struct ls_ctx *ctx, const uint8_t dev_eui[LS_DEV_EUI_SIZE],
-		      uint16_t short_addr, bool *is_repair)
+		      uint16_t short_addr, bool *is_known)
 {
 	int ret;
 
-	ret = ls_coord_known_addr(ctx, dev_eui, is_repair);
+	ret = ls_coord_known_addr(ctx, dev_eui, is_known);
 	if (ret != 0) {
 		return ret;
 	}
@@ -141,13 +141,13 @@ int ls_coord_add_node(struct ls_ctx *ctx, const uint8_t dev_eui[LS_DEV_EUI_SIZE]
 }
 
 int ls_coord_add_node_auto(struct ls_ctx *ctx, const uint8_t dev_eui[LS_DEV_EUI_SIZE],
-			   bool *is_repair)
+			   bool *is_known)
 {
 	struct ls_coord_ctx *coord = ls_coord_get();
 	uint16_t short_addr;
 	int ret;
 
-	ret = ls_coord_known_addr(ctx, dev_eui, is_repair);
+	ret = ls_coord_known_addr(ctx, dev_eui, is_known);
 	if (ret != 0) {
 		return ret;
 	}

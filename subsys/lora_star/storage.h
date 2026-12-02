@@ -34,44 +34,12 @@ int ls_storage_init(void);
 int ls_storage_load_network_key(struct ls_ctx *ctx);
 
 /**
- * @brief Load the short address from Settings into @p ctx->own_addr.
- *
- * Sets @p ctx->addr_found if the address was stored.
- *
- * @param ctx  LoRa Star context.
- * @return 0 on success, negative errno on failure.
- */
-int ls_storage_load_addr(struct ls_ctx *ctx);
-
-/**
- * @brief Load all common persistent state into @p ctx.
- *
- * Populates @p ctx->own_addr (sets @p ctx->addr_found if a stored address is
- * found) and @p ctx->network_key (sets @p ctx->network_key_found if a stored
- * key is found). FCNT and session state are never persisted — see
- * lora_star/join.h.
- *
- * @param ctx  LoRa Star context.
- * @return 0 on success, -ENOENT if no address is stored (node never paired),
- *         negative errno on other failures.
- */
-int ls_storage_load_all(struct ls_ctx *ctx);
-
-/**
  * @brief Save @p ctx->network_key to Settings.
  *
  * @param ctx  LoRa Star context.
  * @return 0 on success, negative errno on failure.
  */
 int ls_storage_save_network_key(struct ls_ctx *ctx);
-
-/**
- * @brief Save @p ctx->own_addr and @p ctx->network_key to Settings.
- *
- * @param ctx  LoRa Star context.
- * @return 0 on success, negative errno on first failure.
- */
-int ls_storage_save_all(struct ls_ctx *ctx);
 
 #ifdef CONFIG_LORA_STAR_COORDINATOR
 /**
@@ -88,8 +56,8 @@ typedef void (*ls_storage_node_load_cb)(uint16_t short_addr, const struct ls_nod
  * @brief Load coordinator persistent state.
  *
  * Populates @p next_addr from coordinator storage and invokes @p cb for
- * every persisted node record. Does not touch common storage (own_addr,
- * network key) — see @ref ls_storage_load_all() for that.
+ * every persisted node record. Does not touch common storage (the
+ * network key) — see @ref ls_storage_load_network_key() for that.
  *
  * @param ctx        LoRa Star context (reserved, not used).
  * @param next_addr  Receives the next ShortAddr to assign; defaults to LS_ADDR_MIN.

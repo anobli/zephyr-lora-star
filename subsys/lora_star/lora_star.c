@@ -112,6 +112,8 @@ struct ls_ctx *ls_init(const struct device *lora_dev)
 	ctx->_session_active = false;
 	memset(ctx->_session_key, 0, sizeof(ctx->_session_key));
 	k_mutex_init(&ctx->_handlers_lock);
+	sys_slist_init(&ctx->_listeners);
+	k_mutex_init(&ctx->_listeners_lock);
 
 	ret = ls_mac_init(ctx);
 	if (ret) {
@@ -132,18 +134,14 @@ struct ls_ctx *ls_init(const struct device *lora_dev)
 	}
 #endif
 
-	ret = ls_storage_load_addr(ctx);
-	if (ret == 0 && ctx->addr_found) {
-		LOG_INF("Session restored — ShortAddr 0x%04x", ctx->own_addr);
-	}
-
 #ifdef CONFIG_LORA_STAR_NODE
 	ret = ls_join_node_init(ctx);
 	if (ret < 0) {
 		LOG_WRN("Session-recovery handlers failed to register: %d", ret);
 	}
 
-	if (ls_is_paired(ctx)) {
+	/* Keyed (paired before, or provisioned): get an address and a session. */
+	if (ls_is_network_key_set(ctx)) {
 		uint8_t dev_eui[LS_DEV_EUI_SIZE];
 
 		ls_get_dev_eui(dev_eui);
@@ -275,12 +273,6 @@ bool ls_is_network_key_set(const struct ls_ctx *ctx)
 	return mbedtls_ct_memcmp(ctx->network_key, zero, LS_NETWORK_KEY_SIZE) != 0;
 }
 
-bool ls_is_paired(const struct ls_ctx *ctx)
-{
-	return ls_is_network_key_set(ctx) && ctx->own_addr != LS_COORD_ADDR &&
-	       ctx->own_addr != LS_ADDR_UNASSIGNED;
-}
-
 bool ls_is_session_active(const struct ls_ctx *ctx)
 {
 	if (ctx == NULL) {
@@ -298,6 +290,40 @@ void ls_set_network_key(struct ls_ctx *ctx, const uint8_t key[LS_NETWORK_KEY_SIZ
 void ls_set_own_addr(struct ls_ctx *ctx, uint16_t addr)
 {
 	ctx->own_addr = addr;
+}
+
+void ls_notify_register(struct ls_ctx *ctx, struct ls_notify_listener *listener)
+{
+	if (ctx == NULL || listener == NULL) {
+		return;
+	}
+
+	k_mutex_lock(&ctx->_listeners_lock, K_FOREVER);
+	sys_slist_append(&ctx->_listeners, &listener->_node);
+	k_mutex_unlock(&ctx->_listeners_lock);
+}
+
+void ls_notify_unregister(struct ls_ctx *ctx, struct ls_notify_listener *listener)
+{
+	if (ctx == NULL || listener == NULL) {
+		return;
+	}
+
+	k_mutex_lock(&ctx->_listeners_lock, K_FOREVER);
+	sys_slist_find_and_remove(&ctx->_listeners, &listener->_node);
+	k_mutex_unlock(&ctx->_listeners_lock);
+}
+
+void ls_notify(struct ls_ctx *ctx, const struct ls_notify *notify)
+{
+	struct ls_notify_listener *listener, *next;
+
+	/* The mutex is recursive: a callback may (un)register listeners. */
+	k_mutex_lock(&ctx->_listeners_lock, K_FOREVER);
+	SYS_SLIST_FOR_EACH_CONTAINER_SAFE(&ctx->_listeners, listener, next, _node) {
+		listener->cb(ctx, notify, listener->user_data);
+	}
+	k_mutex_unlock(&ctx->_listeners_lock);
 }
 
 struct ls_frame_handler *ls_register_frame_cb(struct ls_ctx *ctx,

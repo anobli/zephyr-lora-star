@@ -118,7 +118,7 @@ static void *suite_setup(void)
 
 /*
  * Suite 1: lora_star_init
- * Covers ls_init, ls_is_paired, ls_set_network_key, ls_set_own_addr.
+ * Covers ls_init, ls_is_network_key_set, ls_set_network_key, ls_set_own_addr.
  */
 
 static void init_before(void *fixture)
@@ -140,32 +140,17 @@ ZTEST(lora_star_init, test_init_null_device)
 	zassert_is_null(ctx, "ls_init(NULL) must return NULL");
 }
 
-ZTEST(lora_star_init, test_is_paired_freshly_init)
+ZTEST(lora_star_init, test_network_key_unset)
 {
-	zassert_false(ls_is_paired(g_ctx), "freshly-initialised context must not be paired");
+	zassert_false(ls_is_network_key_set(g_ctx),
+		      "an all-zero network key must not count as set");
 }
 
-ZTEST(lora_star_init, test_is_paired_addr_only)
-{
-	ls_set_own_addr(g_ctx, 0x0001);
-
-	zassert_false(ls_is_paired(g_ctx), "non-zero addr with all-zero key must not be paired");
-}
-
-ZTEST(lora_star_init, test_is_paired_key_only)
+ZTEST(lora_star_init, test_network_key_set)
 {
 	ls_set_network_key(g_ctx, test_network_key);
 
-	/* addr is still LS_COORD_ADDR from init_before */
-	zassert_false(ls_is_paired(g_ctx), "non-zero key with coordinator addr must not be paired");
-}
-
-ZTEST(lora_star_init, test_is_paired_both)
-{
-	ls_set_own_addr(g_ctx, 0x0001);
-	ls_set_network_key(g_ctx, test_network_key);
-
-	zassert_true(ls_is_paired(g_ctx), "non-zero key and non-coordinator addr must be paired");
+	zassert_true(ls_is_network_key_set(g_ctx), "a non-zero network key must count as set");
 }
 
 ZTEST(lora_star_init, test_set_own_addr)
@@ -466,6 +451,9 @@ ZTEST(lora_star_callbacks, test_null_arguments)
 #ifdef CONFIG_LORA_STAR_COORDINATOR
 	zassert_equal(ls_init_coord(NULL), -EINVAL);
 #endif
+	ls_notify_register(NULL, NULL);
+	ls_notify_register(g_ctx, NULL);
+	ls_notify_unregister(g_ctx, NULL);
 	zassert_equal(ls_send_data_async(NULL, LS_COORD_ADDR, NULL, 0, NULL, NULL), -EINVAL);
 	zassert_equal(ls_send_data_ack_async(NULL, LS_COORD_ADDR, NULL, 0, NULL, NULL), -EINVAL);
 }
@@ -854,7 +842,6 @@ ZTEST(lora_star_downlink, test_unaddressed_node_is_not_coordinator)
 	ls_set_own_addr(g_ctx, LS_ADDR_UNASSIGNED);
 	g_ctx->_session_active = false;
 	zassert_false(ls_is_coordinator(g_ctx));
-	zassert_false(ls_is_paired(g_ctx), "a node without address is not paired");
 
 	k_mutex_lock(&g_ctx->_handlers_lock, K_FOREVER);
 	memset(g_ctx->_handlers, 0, sizeof(g_ctx->_handlers));

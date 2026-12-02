@@ -22,8 +22,7 @@
 #include <lora_star/pairing.h>
 
 /* Runs in the LoRa Star thread, once the pairing started by cmd_pair ends. */
-static void cmd_pair_done(struct ls_ctx *ctx, int result, uint16_t short_addr,
-			  const uint8_t *dev_eui, void *user_data)
+static void cmd_pair_done(struct ls_ctx *ctx, int result, const uint8_t *dev_eui, void *user_data)
 {
 	const struct shell *sh = user_data;
 
@@ -34,11 +33,9 @@ static void cmd_pair_done(struct ls_ctx *ctx, int result, uint16_t short_addr,
 		return;
 	}
 
-	shell_print(sh,
-		    "Pairing succeeded: addr=0x%04x "
-		    "EUI=%02x%02x%02x%02x%02x%02x%02x%02x",
-		    short_addr, dev_eui[0], dev_eui[1], dev_eui[2], dev_eui[3], dev_eui[4],
-		    dev_eui[5], dev_eui[6], dev_eui[7]);
+	shell_print(sh, "Pairing succeeded: EUI=%02x%02x%02x%02x%02x%02x%02x%02x", dev_eui[0],
+		    dev_eui[1], dev_eui[2], dev_eui[3], dev_eui[4], dev_eui[5], dev_eui[6],
+		    dev_eui[7]);
 }
 
 static int cmd_pair(const struct shell *sh, size_t argc, char **argv)

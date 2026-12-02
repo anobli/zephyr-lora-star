@@ -21,8 +21,8 @@ static struct ls_ctx *ctx;
  * Application callbacks
  */
 
-static __maybe_unused void on_pairing_done(struct ls_ctx *ls, int result, uint16_t short_addr,
-					   const uint8_t *dev_eui, void *user_data)
+static __maybe_unused void on_pairing_done(struct ls_ctx *ls, int result, const uint8_t *dev_eui,
+					   void *user_data)
 {
 	ARG_UNUSED(ls);
 	ARG_UNUSED(user_data);
@@ -32,10 +32,30 @@ static __maybe_unused void on_pairing_done(struct ls_ctx *ls, int result, uint16
 		return;
 	}
 
-	LOG_INF("New node: addr=0x%04x EUI=%02x%02x%02x%02x%02x%02x%02x%02x", short_addr,
+	LOG_INF("Paired: EUI=%02x%02x%02x%02x%02x%02x%02x%02x", dev_eui[0], dev_eui[1], dev_eui[2],
+		dev_eui[3], dev_eui[4], dev_eui[5], dev_eui[6], dev_eui[7]);
+}
+
+/* A node, paired now or before, joined: it has an address and a session. */
+static void on_notify(struct ls_ctx *ls, const struct ls_notify *notify, void *user_data)
+{
+	const uint8_t *dev_eui = notify->dev_eui;
+
+	ARG_UNUSED(ls);
+	ARG_UNUSED(user_data);
+
+	if (notify->type != LS_NOTIFY_NODE_JOIN) {
+		return;
+	}
+
+	LOG_INF("Node joined: addr=0x%04x EUI=%02x%02x%02x%02x%02x%02x%02x%02x", notify->addr,
 		dev_eui[0], dev_eui[1], dev_eui[2], dev_eui[3], dev_eui[4], dev_eui[5], dev_eui[6],
 		dev_eui[7]);
 }
+
+static struct ls_notify_listener notify_listener = {
+	.cb = on_notify,
+};
 
 static int on_data(struct ls_ctx *ls, struct ls_frame *frame, void *user_data)
 {
@@ -72,6 +92,8 @@ int main(void)
 		LOG_ERR("ls_init failed");
 		return -EIO;
 	}
+
+	ls_notify_register(ctx, &notify_listener);
 
 	ret = ls_init_coord(ctx);
 	if (ret < 0) {

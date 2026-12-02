@@ -185,22 +185,38 @@ static void coord_send_state(uint8_t state)
 	}
 }
 
-static __maybe_unused void coord_on_join(struct ls_ctx *ls, int result, uint16_t short_addr,
-					 const uint8_t *dev_eui, void *user_data)
+static __maybe_unused void coord_on_pair(struct ls_ctx *ls, int result, const uint8_t *dev_eui,
+					 void *user_data)
 {
 	ARG_UNUSED(ls);
+	ARG_UNUSED(dev_eui);
 	ARG_UNUSED(user_data);
 
 	if (result < 0) {
 		LOG_INF("Pairing window closed: %d", result);
+	}
+}
+
+static void coord_on_notify(struct ls_ctx *ls, const struct ls_notify *notify, void *user_data)
+{
+	const uint8_t *dev_eui = notify->dev_eui;
+
+	ARG_UNUSED(ls);
+	ARG_UNUSED(user_data);
+
+	if (notify->type != LS_NOTIFY_NODE_JOIN) {
 		return;
 	}
 
-	LOG_INF("Node joined: addr=0x%04x EUI=%02x%02x%02x%02x%02x%02x%02x%02x", short_addr,
+	LOG_INF("Node joined: addr=0x%04x EUI=%02x%02x%02x%02x%02x%02x%02x%02x", notify->addr,
 		dev_eui[0], dev_eui[1], dev_eui[2], dev_eui[3], dev_eui[4], dev_eui[5], dev_eui[6],
 		dev_eui[7]);
-	coord_track_node(short_addr);
+	coord_track_node(notify->addr);
 }
+
+static struct ls_notify_listener coord_notify_listener = {
+	.cb = coord_on_notify,
+};
 
 static int coord_on_recv(struct ls_ctx *ls, struct ls_frame *frame, void *user_data)
 {
@@ -337,6 +353,8 @@ static int coord_init(const struct device *lora_dev)
 		return -EIO;
 	}
 
+	ls_notify_register(g_ctx, &coord_notify_listener);
+
 	ret = ls_init_coord(g_ctx);
 	if (ret < 0) {
 		LOG_ERR("ls_init_coord failed: %d", ret);
@@ -344,7 +362,7 @@ static int coord_init(const struct device *lora_dev)
 	}
 
 #ifdef CONFIG_LORA_STAR_PAIRING_BUTTON
-	ls_pairing_button_set_cb(coord_on_join, NULL);
+	ls_pairing_button_set_cb(coord_on_pair, NULL);
 #endif
 
 	ls_register_data_cb(g_ctx, LS_BCAST_ADDR, coord_on_recv, NULL);
@@ -378,7 +396,7 @@ static void node_keepalive_work_fn(struct k_work *work)
 
 	ARG_UNUSED(work);
 
-	if (!ls_is_paired(g_ctx)) {
+	if (!ls_is_session_active(g_ctx)) {
 		k_work_schedule(&node_keepalive_work, K_SECONDS(30));
 		return;
 	}
@@ -421,18 +439,17 @@ static int node_on_recv(struct ls_ctx *ls, struct ls_frame *frame, void *user_da
 	return 0;
 }
 
-static __maybe_unused void node_pairing_done(struct ls_ctx *ctx, int result, uint16_t short_addr,
-					     const uint8_t *dev_eui, void *user_data)
+static __maybe_unused void node_pairing_done(struct ls_ctx *ctx, int result, const uint8_t *dev_eui,
+					     void *user_data)
 {
 	ARG_UNUSED(ctx);
-	ARG_UNUSED(short_addr);
 	ARG_UNUSED(dev_eui);
 	ARG_UNUSED(user_data);
 
 	if (result < 0) {
 		LOG_WRN("Pairing failed: %d", result);
 	} else {
-		LOG_INF("Pairing succeeded — node is now connected");
+		LOG_INF("Pairing succeeded — joining");
 	}
 }
 

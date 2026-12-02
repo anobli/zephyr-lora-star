@@ -11,11 +11,15 @@
  * earlier (see lora_star/pairing.h) or provisioned with a fixed key —
  * announces itself to the coordinator on every boot with JOIN_REQ. The
  * coordinator challenges it to prove it holds the network key and, on
- * success, both sides derive a fresh session key and reset their frame
- * counters to 0. Because the session key is different every time, a frame
- * captured from a previous session fails MIC verification under the new
- * key — replay protection comes from session freshness, not from a saved
- * counter, so nothing about FCNT needs to be persisted on either side.
+ * success, assigns it a short address (the same one every time, kept per
+ * DevEUI in the node table), and both sides derive a fresh session key and
+ * reset their frame counters to 0. Join is the only way a node gets an
+ * address; the node does not persist it.
+ *
+ * Because the session key is different every time, a frame captured from a
+ * previous session fails MIC verification under the new key — replay
+ * protection comes from session freshness, not from a saved counter, so
+ * nothing about FCNT needs to be persisted on either side.
  *
  * This is a distinct handshake from pairing: pairing's ECDH exchange is how
  * a device gets the network key in the first place (once, requiring
@@ -59,14 +63,15 @@ typedef void (*ls_join_done_cb)(struct ls_ctx *ctx, int result, void *user_data)
  * Generates a fresh nonce, broadcasts a JOIN_REQ signed with the network
  * key, and waits for a valid JOIN_ACCEPT. On success, installs a fresh
  * session key, resets @p ctx->fcnt and the RX anti-replay checkpoint to 0,
- * updates @p ctx->own_addr if the coordinator assigned a different one, and
- * persists the session (address + network key) to Settings. Retries up to
+ * and sets @p ctx->own_addr to the address the coordinator assigned (RAM
+ * only: the coordinator keeps it per DevEUI and returns it on every join).
+ * The outcome is also reported to listeners as @ref LS_NOTIFY_JOIN. Retries up to
  * @c CONFIG_LORA_STAR_TX_MAX_RETRIES times with backoff, reusing the same
  * retry machinery as pairing and ordinary sends.
  *
- * Called automatically by @ref ls_init() when a previously paired session is
- * restored from Settings, and by the pairing handshake right after a fresh
- * pairing completes — most applications never need to call this directly.
+ * Called automatically by @ref ls_init() when the node holds a network key,
+ * and by the pairing handshake right after a fresh pairing completes — most
+ * applications never need to call this directly.
  * It is exposed for an application that wants to manually re-establish a
  * session after detecting it has gone stale (e.g. repeated ACK timeouts
  * following a coordinator reboot).

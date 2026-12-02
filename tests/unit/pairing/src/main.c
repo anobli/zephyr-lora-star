@@ -77,6 +77,64 @@ static void test_pair_req_mic_key(const uint8_t dev_eui[LS_DEV_EUI_SIZE],
 }
 
 /*
+ * Recover the network key from the PAIR_ACCEPT the coordinator sent in reply
+ * to a PAIR_REQ built with node_priv and nonce, as the node would.
+ */
+static void decrypt_pair_accept(const uint8_t node_priv[LS_PUBKEY_SIZE],
+				const uint8_t dev_eui[LS_DEV_EUI_SIZE],
+				const uint8_t nonce[LS_NONCE_SIZE],
+				uint8_t network_key[LS_NETWORK_KEY_SIZE])
+{
+	psa_key_attributes_t attr = PSA_KEY_ATTRIBUTES_INIT;
+	psa_key_id_t key_id = PSA_KEY_ID_NULL;
+	const struct ls_pair_accept_payload *ja;
+	uint8_t salt[LS_DEV_EUI_SIZE + LS_NONCE_SIZE];
+	uint8_t ctr_nonce[LS_CTR_NONCE_SIZE] = {0};
+	uint8_t shared[LS_PUBKEY_SIZE];
+	uint8_t pairing_key[LS_NETWORK_KEY_SIZE];
+	const uint8_t *sent = NULL;
+	uint32_t sent_len = 0;
+	size_t olen;
+	psa_status_t st;
+	int i, ret;
+
+	/* PAIR_ACCEPT goes out from the LoRa Star thread, after the callback. */
+	for (i = 0; i < 100 && !sent; i++) {
+		sent = ls_fake_radio_get_tx(&sent_len);
+		if (!sent) {
+			k_msleep(10);
+		}
+	}
+	zassert_not_null(sent, "no PAIR_ACCEPT sent");
+	zassert_equal(sent_len, LS_FRAME_SIZE(LS_PAIR_ACCEPT_PAYLOAD_SIZE),
+		      "PAIR_ACCEPT size: got %u", sent_len);
+	zassert_equal(sent[0], LS_TYPE_PAIR_ACCEPT);
+	ja = (const struct ls_pair_accept_payload *)(sent + LS_HDR_SIZE);
+
+	psa_set_key_type(&attr, PSA_KEY_TYPE_ECC_KEY_PAIR(PSA_ECC_FAMILY_MONTGOMERY));
+	psa_set_key_bits(&attr, 255);
+	psa_set_key_usage_flags(&attr, PSA_KEY_USAGE_DERIVE);
+	psa_set_key_algorithm(&attr, PSA_ALG_ECDH);
+	st = psa_import_key(&attr, node_priv, LS_PUBKEY_SIZE, &key_id);
+	zassert_equal(st, PSA_SUCCESS);
+	st = psa_raw_key_agreement(PSA_ALG_ECDH, key_id, ja->coord_pub_key, LS_PUBKEY_SIZE, shared,
+				   sizeof(shared), &olen);
+	psa_destroy_key(key_id);
+	zassert_equal(st, PSA_SUCCESS);
+
+	memcpy(salt, dev_eui, LS_DEV_EUI_SIZE);
+	memcpy(salt + LS_DEV_EUI_SIZE, nonce, LS_NONCE_SIZE);
+	ret = ls_crypto_hkdf(shared, sizeof(shared), salt, sizeof(salt),
+			     (const uint8_t *)"lora_star_v1", 12, pairing_key);
+	zassert_equal(ret, 0);
+
+	memcpy(network_key, ja->enc_payload, LS_NETWORK_KEY_SIZE);
+	memcpy(ctr_nonce, nonce, LS_NONCE_SIZE);
+	ret = ls_crypto_ctr(network_key, LS_NETWORK_KEY_SIZE, pairing_key, ctr_nonce, true);
+	zassert_equal(ret, 0);
+}
+
+/*
  * Encode a complete, MIC-signed PAIR_REQ frame into buf[].
  */
 static void build_pair_req(uint8_t *buf, size_t buf_size, const uint8_t dev_eui[LS_DEV_EUI_SIZE],
@@ -159,7 +217,7 @@ ZTEST(lora_star_pairing_format, test_pair_req_payload_field_offsets)
 ZTEST(lora_star_pairing_format, test_pair_accept_payload_field_offsets)
 {
 	struct ls_pair_accept_payload ja;
-	size_t enc_size = sizeof(uint16_t) + LS_NETWORK_KEY_SIZE;
+	size_t enc_size = LS_NETWORK_KEY_SIZE;
 
 	/* coord_pub_key at offset 0 */
 	zassert_equal(offsetof(struct ls_pair_accept_payload, coord_pub_key), 0);
@@ -178,20 +236,18 @@ ZTEST_SUITE(lora_star_pairing_format, NULL, NULL, NULL, NULL, NULL);
 static struct ls_ctx *g_ctx;
 static struct ls_coord_pairing_ctx g_pair_ctx;
 static struct k_sem g_join_sem;
-static uint16_t g_joined_addr;
+static uint8_t g_paired_eui[LS_DEV_EUI_SIZE];
 
-static void test_pairing_cb(struct ls_ctx *ctx, int result, uint16_t short_addr,
-			    const uint8_t *dev_eui, void *user_data)
+static void test_pairing_cb(struct ls_ctx *ctx, int result, const uint8_t *dev_eui, void *user_data)
 {
 	ARG_UNUSED(ctx);
-	ARG_UNUSED(dev_eui);
 	ARG_UNUSED(user_data);
 
 	if (result < 0) {
 		return;
 	}
 
-	g_joined_addr = short_addr;
+	memcpy(g_paired_eui, dev_eui, LS_DEV_EUI_SIZE);
 	k_sem_give(&g_join_sem);
 }
 
@@ -217,7 +273,7 @@ static void coord_before(void *fixture)
 	ARG_UNUSED(fixture);
 
 	k_sem_init(&g_join_sem, 0, 1);
-	g_joined_addr = 0;
+	memset(g_paired_eui, 0, sizeof(g_paired_eui));
 
 	ls_fake_radio_reset();
 	ls_mac_recv(g_ctx);
@@ -229,6 +285,12 @@ static void coord_before(void *fixture)
 static void coord_after(void *fixture)
 {
 	ARG_UNUSED(fixture);
+
+	/*
+	 * A PAIR_ACCEPT goes out from the LoRa Star thread after the callback:
+	 * let it leave now, or the next test captures it as its own.
+	 */
+	k_msleep(100);
 
 	if (g_pair_ctx._pairing_open) {
 		ls_unregister_frame_cb(g_ctx, g_pair_ctx._pair_req_hdl);
@@ -304,11 +366,12 @@ ZTEST(lora_star_pairing_coord, test_coord_join_bad_mic)
 	zassert_equal(ret, -EAGAIN, "PAIR_REQ with corrupted MIC must be rejected");
 }
 
-ZTEST(lora_star_pairing_coord, test_coord_join_valid_req)
+ZTEST(lora_star_pairing_coord, test_coord_pair_valid_req)
 {
 	uint8_t node_pub[LS_PUBKEY_SIZE], node_priv[LS_PUBKEY_SIZE];
 	uint8_t nonce[LS_NONCE_SIZE] = {0xAA, 0xBB, 0xCC, 0xDD};
 	uint8_t jr_buf[LS_FRAME_SIZE(LS_PAIR_REQ_PAYLOAD_SIZE)] = {0};
+	uint8_t network_key[LS_NETWORK_KEY_SIZE];
 	int ret;
 
 	ret = test_ecdh_gen_keypair(node_pub, node_priv);
@@ -321,67 +384,60 @@ ZTEST(lora_star_pairing_coord, test_coord_join_valid_req)
 	ls_fake_radio_trigger_rx();
 
 	ret = k_sem_take(&g_join_sem, K_MSEC(1000));
-	zassert_equal(ret, 0, "join callback did not fire within timeout");
-	zassert_equal(g_joined_addr, LS_ADDR_MIN,
-		      "first node should receive LS_ADDR_MIN (0x%04x), got 0x%04x", LS_ADDR_MIN,
-		      g_joined_addr);
+	zassert_equal(ret, 0, "pairing callback did not fire within timeout");
+	zassert_mem_equal(g_paired_eui, test_dev_eui, LS_DEV_EUI_SIZE,
+			  "callback must report the DevEUI of the PAIR_REQ");
 
-	/* ls_pairing_close_window() is called before _join_cb, so window is already shut */
+	/* ls_pairing_close_window() runs before the callback: the window is shut */
 	zassert_false(g_pair_ctx._pairing_open,
-		      "pairing window must close immediately after a successful join");
+		      "pairing window must close right after a PAIR_ACCEPT is sent");
+
+	decrypt_pair_accept(node_priv, test_dev_eui, nonce, network_key);
+	zassert_mem_equal(network_key, g_ctx->network_key, LS_NETWORK_KEY_SIZE,
+			  "PAIR_ACCEPT must carry the network key");
 }
 
-ZTEST(lora_star_pairing_coord, test_coord_join_repair)
+ZTEST(lora_star_pairing_coord, test_coord_pair_adds_no_node)
 {
 	/*
-	 * Re-pairing: the same node DevEUI sends another PAIR_REQ.
-	 * The coordinator must recognise it as a repair and return the
-	 * already-assigned short address, not allocate a new one.
-	 *
-	 * This test is self-contained: it first performs a fresh join to
-	 * populate the node table, then re-opens the pairing window and
-	 * sends a second PAIR_REQ with the same DevEUI to exercise the
-	 * re-pair path.  The alphabetical test order means we cannot rely
-	 * on test_coord_join_valid_req having run first.
+	 * Pairing only hands out the network key: the node gets an address
+	 * when it joins, so pairing (even twice) must leave the table alone.
 	 */
 	uint8_t node_pub[LS_PUBKEY_SIZE], node_priv[LS_PUBKEY_SIZE];
 	uint8_t nonce[LS_NONCE_SIZE] = {0xAA, 0xBB, 0xCC, 0xDD};
 	uint8_t nonce2[LS_NONCE_SIZE] = {0x12, 0x34, 0x56, 0x78};
 	uint8_t jr_buf[LS_FRAME_SIZE(LS_PAIR_REQ_PAYLOAD_SIZE)] = {0};
-	uint16_t next_addr_before;
-	int ret;
+	struct ls_coord_ctx *coord = ls_coord_get();
+	uint16_t next_addr_before = coord->next_addr;
+	int i, ret;
 
-	/* Step 1: fresh join — register the node in the coordinator table */
 	ret = test_ecdh_gen_keypair(node_pub, node_priv);
 	zassert_equal(ret, 0);
 	build_pair_req(jr_buf, sizeof(jr_buf), test_dev_eui, node_pub, nonce);
 	ls_fake_radio_set_rx(jr_buf, sizeof(jr_buf), -40, 5);
 	ls_fake_radio_trigger_rx();
 	ret = k_sem_take(&g_join_sem, K_MSEC(1000));
-	zassert_equal(ret, 0, "initial join did not complete");
+	zassert_equal(ret, 0, "first pairing did not complete");
 
-	/* Step 2: re-open the pairing window for the re-pair attempt */
 	k_sem_init(&g_join_sem, 0, 1);
-	g_joined_addr = 0;
 	ret = ls_pairing_coord_start(&g_pair_ctx, test_pairing_cb, NULL);
 	zassert_equal(ret, 0, "re-open pairing failed: %d", ret);
 
-	next_addr_before = ls_coord_get()->next_addr;
-
-	/* Step 3: same DevEUI, fresh ephemeral keys and nonce */
 	ret = test_ecdh_gen_keypair(node_pub, node_priv);
 	zassert_equal(ret, 0);
 	memset(jr_buf, 0, sizeof(jr_buf));
 	build_pair_req(jr_buf, sizeof(jr_buf), test_dev_eui, node_pub, nonce2);
 	ls_fake_radio_set_rx(jr_buf, sizeof(jr_buf), -40, 5);
 	ls_fake_radio_trigger_rx();
-
 	ret = k_sem_take(&g_join_sem, K_MSEC(1000));
-	zassert_equal(ret, 0, "re-pair join callback did not fire");
-	zassert_equal(g_joined_addr, LS_ADDR_MIN,
-		      "re-paired node must keep its original short address");
-	zassert_equal(ls_coord_get()->next_addr, next_addr_before,
-		      "next_addr must not change on re-pair");
+	zassert_equal(ret, 0, "second pairing did not complete");
+
+	zassert_equal(coord->next_addr, next_addr_before, "pairing must not allocate an address");
+	for (i = 0; i < CONFIG_LORA_STAR_MAX_NODES; i++) {
+		zassert_false(coord->nodes[i].active && memcmp(coord->nodes[i].rec.dev_eui,
+							       test_dev_eui, LS_DEV_EUI_SIZE) == 0,
+			      "pairing must not add the node to the table");
+	}
 }
 
 ZTEST_SUITE(lora_star_pairing_coord, NULL, pairing_suite_setup, coord_before, coord_after, NULL);

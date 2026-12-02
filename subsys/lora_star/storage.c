@@ -15,6 +15,7 @@
 LOG_MODULE_REGISTER(ls_storage, CONFIG_LORA_STAR_LOG_LEVEL);
 
 #define KEY_COMMON_ROOT   "ls/common"
+/* Node address, persisted by older versions; now RAM-only, deleted on reset. */
 #define KEY_COMMON_ADDR   "ls/common/addr"
 #define KEY_COMMON_NETKEY "ls/common/netkey"
 
@@ -73,14 +74,7 @@ static int ls_storage_common_h_set(const char *key, size_t len, settings_read_cb
 		return 0;
 	}
 
-	if (strcmp(key, "addr") == 0) {
-		n = read_cb(cb_arg, &g_ctx->own_addr, sizeof(uint16_t));
-		if (n != sizeof(uint16_t)) {
-			LOG_ERR("short read for addr: %zd", n);
-			return -EINVAL;
-		}
-		g_ctx->addr_found = true;
-	} else if (strcmp(key, "netkey") == 0) {
+	if (strcmp(key, "netkey") == 0) {
 		n = read_cb(cb_arg, g_ctx->network_key, LS_NETWORK_KEY_SIZE);
 		if (n != LS_NETWORK_KEY_SIZE) {
 			LOG_ERR("short read for netkey: %zd", n);
@@ -141,47 +135,8 @@ int ls_storage_load_network_key(struct ls_ctx *ctx)
 	return ret;
 }
 
-int ls_storage_load_addr(struct ls_ctx *ctx)
-{
-	int ret;
-
-	g_ctx = ctx;
-	ret = settings_load_subtree(KEY_COMMON_ADDR);
-	g_ctx = NULL;
-	return ret;
-}
-
-int ls_storage_load_all(struct ls_ctx *ctx)
-{
-	int ret;
-
-	ret = ls_storage_load_network_key(ctx);
-	if (ret < 0) {
-		return ret;
-	}
-
-	ret = ls_storage_load_addr(ctx);
-	if (ret < 0) {
-		return ret;
-	}
-
-	return ctx->addr_found ? 0 : -ENOENT;
-}
-
 int ls_storage_save_network_key(struct ls_ctx *ctx)
 {
-	return settings_save_one(KEY_COMMON_NETKEY, ctx->network_key, LS_NETWORK_KEY_SIZE);
-}
-
-int ls_storage_save_all(struct ls_ctx *ctx)
-{
-	int ret;
-
-	ret = settings_save_one(KEY_COMMON_ADDR, &ctx->own_addr, sizeof(ctx->own_addr));
-	if (ret < 0) {
-		return ret;
-	}
-
 	return settings_save_one(KEY_COMMON_NETKEY, ctx->network_key, LS_NETWORK_KEY_SIZE);
 }
 

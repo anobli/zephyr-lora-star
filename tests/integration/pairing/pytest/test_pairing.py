@@ -120,13 +120,17 @@ def network(images, tmp_path):
 
 
 def pair(coord: Sim, node: Sim) -> str:
-    """Pair through the shell; return the node's short address."""
+    """Pair through the shell; return the address the node got on joining."""
     coord.send('lora_star pair')
     coord.expect(r'Pairing window open')
 
     node.send('lora_star pair')
-    addr = node.expect(r'Pairing succeeded: addr=(0x[0-9a-f]{4})').group(1)
-    coord.expect(rf'Pairing succeeded: addr={addr} ')
+    eui = node.expect(r'Pairing succeeded: EUI=([0-9a-f]{16})').group(1)
+    coord.expect(rf'Pairing succeeded: EUI={eui}')
+
+    # Pairing only hands out the network key: the address comes from the join.
+    addr = node.expect(r'Session established — ShortAddr (0x[0-9a-f]{4})').group(1)
+    coord.expect(rf'Node {addr} registered')
     return addr
 
 
@@ -137,24 +141,22 @@ def test_pair_coordinator_and_node(network):
     assert node.seen('Not paired')
     assert pair(coord, node) == '0x0001'
 
-    node.expect(r'Session established — ShortAddr 0x0001')
-
 
 def test_pairing_survives_reboot(network):
-    """After both reboot, the node keeps its address and its session resumes."""
+    """After both reboot, the node joins again and gets the same address."""
     start, stop = network
     coord, node = start()
     addr = pair(coord, node)
-    node.expect(rf'Session established — ShortAddr {addr}')
     stop()
 
     coord, node = start()
-    assert node.seen(rf'Session restored — ShortAddr {addr}')
+    assert node.seen('Network key restored')
     m = node.expect(r'Session established — ShortAddr (0x[0-9a-f]{4})')
 
     assert m.group(1) == addr, (
         f'node was given a new address {m.group(1)} instead of {addr} after reboot'
     )
+    coord.expect(rf'Node {addr} joined again')
     assert not coord.seen(r'Node 0x[0-9a-f]{4} registered'), (
         'coordinator registered the known node as a new one'
     )

@@ -278,4 +278,57 @@ ZTEST(lora_star_join_coord, test_join_known_device_reuses_addr)
 		     "each join must derive a fresh session key, even for the same node");
 }
 
+static struct ls_notify g_notify;
+static uint8_t g_notify_eui[LS_DEV_EUI_SIZE];
+static int g_notify_count;
+
+static void test_notify_cb(struct ls_ctx *ctx, const struct ls_notify *notify, void *user_data)
+{
+	ARG_UNUSED(ctx);
+	ARG_UNUSED(user_data);
+
+	g_notify = *notify;
+	if (notify->dev_eui) {
+		memcpy(g_notify_eui, notify->dev_eui, LS_DEV_EUI_SIZE);
+	}
+	g_notify_count++;
+}
+
+ZTEST(lora_star_join_coord, test_join_notifies_node_join)
+{
+	static struct ls_notify_listener listener = {.cb = test_notify_cb};
+	uint8_t nonce[LS_JOIN_NONCE_SIZE] = {0x5A, 0x5A, 0x5A, 0x5A};
+	uint8_t dev_eui[LS_DEV_EUI_SIZE] = {0xB0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04};
+	uint8_t rq_buf[LS_FRAME_SIZE(LS_JOIN_REQ_PAYLOAD_SIZE)] = {0};
+	struct coord_node *node;
+
+	g_notify_count = 0;
+	ls_notify_register(g_ctx, &listener);
+
+	build_join_req(rq_buf, sizeof(rq_buf), dev_eui, nonce, test_network_key);
+	ls_fake_radio_set_rx(rq_buf, sizeof(rq_buf), -40, 5);
+	ls_fake_radio_trigger_rx();
+	k_msleep(100);
+
+	ls_notify_unregister(g_ctx, &listener);
+
+	node = ls_coord_find_node_by_eui(dev_eui);
+	zassert_not_null(node);
+	zassert_equal(g_notify_count, 1, "expected one notification, got %d", g_notify_count);
+	zassert_equal(g_notify.type, LS_NOTIFY_NODE_JOIN);
+	zassert_equal(g_notify.result, 0);
+	zassert_equal(g_notify.addr, node->short_addr);
+	zassert_mem_equal(g_notify_eui, dev_eui, LS_DEV_EUI_SIZE);
+
+	/* Unregistered: the next join is not reported. */
+	ls_fake_radio_reset();
+	ls_mac_recv(g_ctx);
+	nonce[0]++;
+	build_join_req(rq_buf, sizeof(rq_buf), dev_eui, nonce, test_network_key);
+	ls_fake_radio_set_rx(rq_buf, sizeof(rq_buf), -40, 5);
+	ls_fake_radio_trigger_rx();
+	k_msleep(100);
+	zassert_equal(g_notify_count, 1, "unregistered listener must not be called");
+}
+
 ZTEST_SUITE(lora_star_join_coord, NULL, join_suite_setup, join_before, NULL, NULL);

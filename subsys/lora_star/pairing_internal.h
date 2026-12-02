@@ -24,7 +24,7 @@
  * @brief Wire format of the PAIR_REQ payload.
  *
  * Broadcast by the node during pairing.  Contains everything the coordinator
- * needs to derive the session key and assign a short address.
+ * needs to derive the pairing key that protects the network key in transit.
  */
 struct ls_pair_req_payload {
 	/** Device EUI — uniquely identifies the node across pairing sessions. */
@@ -39,23 +39,21 @@ struct ls_pair_req_payload {
  * @brief Wire format of the PAIR_ACCEPT payload.
  *
  * Sent by the coordinator after a valid PAIR_REQ.  Contains the coordinator's
- * ECDH public key (needed by the node to derive the shared secret) and an
- * encrypted blob holding the assigned short address and the network key.
- * Only the node that sent the PAIR_REQ can decrypt the blob, because the
- * pairing key is derived from the ECDH shared secret and the node's nonce.
+ * ECDH public key (needed by the node to derive the shared secret) and the
+ * encrypted network key.  Only the node that sent the PAIR_REQ can decrypt
+ * it, because the pairing key is derived from the ECDH shared secret and the
+ * node's nonce.  Pairing hands out the key only: the node gets its address
+ * from the join handshake that follows (see lora_star/join.h).
  */
 struct ls_pair_accept_payload {
 	/** Ephemeral Curve25519 public key for ECDH key exchange. */
 	uint8_t coord_pub_key[LS_PUBKEY_SIZE];
-	/**
-	 * AES-128-CTR(pairing_key, Nonce||0x00…, short_addr_LE(2) || network_key(16)).
-	 * Decrypted by the node to recover its assigned address and the shared network key.
-	 */
-	uint8_t enc_payload[sizeof(uint16_t) + LS_NETWORK_KEY_SIZE];
+	/** AES-128-CTR(pairing_key, Nonce||0x00…, network_key(16)). */
+	uint8_t enc_payload[LS_NETWORK_KEY_SIZE];
 } __packed;
 
-/** Total size of the PAIR_ACCEPT payload on the wire (32 + 2 + 16 = 50 bytes). */
-#define LS_PAIR_ACCEPT_PAYLOAD_SIZE (LS_PUBKEY_SIZE + sizeof(uint16_t) + LS_NETWORK_KEY_SIZE)
+/** Total size of the PAIR_ACCEPT payload on the wire (32 + 16 = 48 bytes). */
+#define LS_PAIR_ACCEPT_PAYLOAD_SIZE (LS_PUBKEY_SIZE + LS_NETWORK_KEY_SIZE)
 
 /*
  * Coordinator side
@@ -68,11 +66,10 @@ struct ls_pair_accept_payload {
  *
  * Owns the ephemeral ECDH state and window bookkeeping for the current
  * pairing window.  Node identity and addressing live in @ref ls_coord_ctx
- * (see lora_star/coord.h) instead — pairing is just one way to populate that
- * table; a fixed-key deployment can populate it directly with
- * @c ls_coord_add_node() without ever using pairing.  Allocated and held by
- * the coordinator application; pass it to @ref ls_pairing_coord_init() then
- * @ref ls_pairing_coord_start().
+ * (see lora_star/coord.h) instead, populated by the join handshake: pairing
+ * only gives a node the network key it needs to join.  Initialise it with
+ * @ref ls_pairing_coord_init(), then pass it to @ref ls_pairing_coord_start();
+ * @ref ls_pairing_trigger() has its own.
  */
 struct ls_coord_pairing_ctx {
 	/** @cond INTERNAL */
@@ -98,13 +95,11 @@ struct ls_coord_pairing_ctx {
 /**
  * @brief Initialize coordinator pairing context.
  *
- * The coordinator's node table must already be initialised (via
- * @ref ls_init_coord()) — pairing only registers new nodes into that
- * existing table, it does not own or load it.
+ * The network key must already be set (via @ref ls_init_coord()).
  *
  * @param ctx        LoRa Star context.
- * @param pair_ctx   Pairing context to initialize; zeroed and populated.
- * @return 0 on success, negative errno on failure.
+ * @param pair_ctx   Pairing context to initialize; must not have a window open.
+ * @return 0.
  */
 int ls_pairing_coord_init(struct ls_ctx *ctx, struct ls_coord_pairing_ctx *pair_ctx);
 
@@ -113,7 +108,7 @@ int ls_pairing_coord_init(struct ls_ctx *ctx, struct ls_coord_pairing_ctx *pair_
  *
  * Generates an ephemeral ECDH keypair, registers a PAIR_REQ frame handler,
  * and schedules the @c CONFIG_LORA_STAR_PAIRING_WINDOW_S auto-close timer.
- * The window closes after the first successful join or when the timer
+ * The window closes after the first PAIR_ACCEPT is sent or when the timer
  * fires; @p cb is then called, from the LoRa Star thread, with
  * the outcome.  Call @ref ls_pairing_coord_start() again to re-open.
  *
@@ -170,9 +165,9 @@ struct ls_node_pairing_ctx {
  * Submits the pairing sequence to the internal TX thread and returns
  * immediately.  The sequence generates an ephemeral ECDH keypair, broadcasts
  * a PAIR_REQ, and waits for a valid PAIR_ACCEPT.  On success it calls
- * @ref ls_set_network_key() and @ref ls_set_own_addr() on @p ctx and persists
- * the session to Settings.  Retries up to @c CONFIG_LORA_STAR_TX_MAX_RETRIES
- * times with backoff.
+ * @ref ls_set_network_key() on @p ctx, persists the key to Settings, and
+ * starts the join handshake (see lora_star/join.h).  Retries up to
+ * @c CONFIG_LORA_STAR_TX_MAX_RETRIES times with backoff.
  *
  * The result is delivered via @p cb (if non-NULL) from the LoRa Star thread.
  *

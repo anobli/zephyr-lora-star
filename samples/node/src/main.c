@@ -17,8 +17,8 @@ LOG_MODULE_REGISTER(node_sample, LOG_LEVEL_INF);
 
 static struct ls_ctx *ctx;
 
-static __maybe_unused void on_pairing_done(struct ls_ctx *ls, int result, uint16_t short_addr,
-					   const uint8_t *dev_eui, void *user_data)
+static __maybe_unused void on_pairing_done(struct ls_ctx *ls, int result, const uint8_t *dev_eui,
+					   void *user_data)
 {
 	ARG_UNUSED(ls);
 	ARG_UNUSED(dev_eui);
@@ -27,9 +27,30 @@ static __maybe_unused void on_pairing_done(struct ls_ctx *ls, int result, uint16
 	if (result < 0) {
 		LOG_WRN("Pairing failed: %d", result);
 	} else {
-		LOG_INF("Paired — ShortAddr 0x%04x", short_addr);
+		LOG_INF("Paired — joining");
 	}
 }
+
+/* Every join, at boot, after pairing, or after the coordinator rebooted. */
+static void on_notify(struct ls_ctx *ls, const struct ls_notify *notify, void *user_data)
+{
+	ARG_UNUSED(ls);
+	ARG_UNUSED(user_data);
+
+	if (notify->type != LS_NOTIFY_JOIN) {
+		return;
+	}
+
+	if (notify->result < 0) {
+		LOG_WRN("Join failed: %d", notify->result);
+	} else {
+		LOG_INF("Joined — ShortAddr 0x%04x", notify->addr);
+	}
+}
+
+static struct ls_notify_listener notify_listener = {
+	.cb = on_notify,
+};
 
 int main(void)
 {
@@ -44,12 +65,14 @@ int main(void)
 		return -EIO;
 	}
 
+	ls_notify_register(ctx, &notify_listener);
+
 #ifdef CONFIG_LORA_STAR_PAIRING_BUTTON
 	ls_pairing_button_set_cb(on_pairing_done, NULL);
 #endif
 
-	if (ls_is_paired(ctx)) {
-		LOG_INF("Session restored — ShortAddr 0x%04x", ctx->own_addr);
+	if (ls_is_network_key_set(ctx)) {
+		LOG_INF("Network key restored — joining");
 	} else {
 		LOG_INF("Not paired — press button to start pairing");
 	}
@@ -59,8 +82,8 @@ int main(void)
 	while (true) {
 		k_sleep(K_SECONDS(30));
 
-		if (!ls_is_paired(ctx)) {
-			LOG_WRN("Not paired, skipping uplink");
+		if (!ls_is_session_active(ctx)) {
+			LOG_WRN("Not joined, skipping uplink");
 			continue;
 		}
 

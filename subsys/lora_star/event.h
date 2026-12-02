@@ -13,6 +13,7 @@
 
 #include <lora_star/lora_star.h>
 #include <lora_star/frame.h>
+#include "lora_star_internal.h"
 
 /**
  * @brief Discriminant for unified protocol events.

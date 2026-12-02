@@ -16,6 +16,7 @@
 #include <stddef.h>
 #include <zephyr/device.h>
 #include <zephyr/kernel.h>
+#include <zephyr/sys/slist.h>
 #include <lora_star/frame.h>
 
 /** Device EUI length in bytes (EUI-64). */
@@ -105,8 +106,6 @@ struct ls_ctx {
 	 */
 	uint16_t own_addr;
 
-	bool addr_found;
-
 	/**
 	 * Monotonic TX frame counter, stamped as FCNT on every transmitted frame.
 	 *
@@ -145,6 +144,10 @@ struct ls_ctx {
 	struct ls_frame_handler _handlers[CONFIG_LORA_STAR_MAX_FRAME_CBS];
 	/** Protects @c _handlers; held while the callbacks run. */
 	struct k_mutex _handlers_lock;
+	/** Registered @ref ls_notify_listener. */
+	sys_slist_t _listeners;
+	/** Protects @c _listeners; held while the listeners run. */
+	struct k_mutex _listeners_lock;
 	uint8_t _session_key[LS_NETWORK_KEY_SIZE];
 	uint32_t _session_rx_fcnt;
 	bool _session_active;
@@ -155,12 +158,13 @@ struct ls_ctx {
  * @brief Initialise the LoRa Star stack.
  *
  * Configures the radio, initialises the RX queue, and starts the protocol
- * thread.  Attempts to restore a previously persisted node identity (network
- * key + short address) from Settings; if found, @ref ls_is_paired() returns
- * true immediately and (on @c CONFIG_LORA_STAR_NODE builds) the join
- * handshake is started automatically to establish a fresh session — see
- * lora_star/join.h.  Async RX is not started here; call @ref ls_mac_recv()
- * when you are ready to receive.
+ * thread.  Restores the network key from Settings (or applies the
+ * compile-time default).  On @c CONFIG_LORA_STAR_NODE builds, a node that
+ * holds a network key then starts the join handshake automatically, which
+ * gets it an address and a fresh session — see lora_star/join.h; its outcome
+ * is reported as @ref LS_NOTIFY_JOIN.  A node's address is never persisted:
+ * it comes from the coordinator on every join.  Async RX is not started here; call @ref
+ * ls_mac_recv() when you are ready to receive.
  *
  * @param lora_dev  LoRa radio device (e.g. @c DEVICE_DT_GET(DT_ALIAS(lora0))).
  * @return Pointer to the static @ref ls_ctx instance, or NULL if @p lora_dev
@@ -203,7 +207,7 @@ struct ls_coord_ctx;
  * Stored in Settings under `ls/coord/node/<addr>` and mirrored in the
  * in-RAM node table.  The node's session, renewed by every join, is kept in
  * RAM (see @ref coord_node).
- * Populated either by pairing (ls_pairing_coord_init()) or directly via
+ * Populated by the join handshake (see lora_star/join.h), or directly via
  * @c ls_coord_add_node() for nodes provisioned out of band.
  */
 struct ls_node_record {
@@ -260,21 +264,6 @@ int ls_init_coord(struct ls_ctx *ctx);
 #endif
 
 /**
- * @brief Check whether the device holds long-term network credentials.
- *
- * Returns true if both the network key is non-zero and the device has been
- * assigned a node short address (i.e. it is not the coordinator address).
- * This covers both the post-pairing case and the boot-from-storage case.
- * Does @b not mean the device currently has a working session — a freshly
- * booted node is paired immediately but only gets DATA/ACK connectivity once
- * the automatic join handshake completes; see @ref ls_is_session_active().
- *
- * @param ctx  LoRa Star context.
- * @return true if paired, false otherwise.
- */
-bool ls_is_paired(const struct ls_ctx *ctx);
-
-/**
  * @brief Check whether the network key has been set.
  *
  * @param ctx  LoRa Star context.
@@ -287,8 +276,9 @@ bool ls_is_network_key_set(const struct ls_ctx *ctx);
  *
  * True once the join handshake has installed a session key that DATA/ACK
  * traffic can actually use — @ref ls_send_data() and friends fail with
- * @c -ENOTCONN before this is true.  A node is paired (see @ref ls_is_paired())
- * before it necessarily has a session; the two are established separately.
+ * @c -ENOTCONN before this is true.  A node holds the network key (see
+ * @ref ls_is_network_key_set()) before it has a session: pairing delivers
+ * the key, the join handshake then establishes the session.
  *
  * @param ctx  LoRa Star context.
  * @return true if a session key is currently installed, false otherwise.
@@ -474,6 +464,86 @@ int ls_send_data_async(struct ls_ctx *ctx, uint16_t dst, const uint8_t *data, si
  */
 int ls_send_data_ack_async(struct ls_ctx *ctx, uint16_t dst, const uint8_t *data, size_t len,
 			   ls_send_cb done_cb, void *user_data);
+
+/*
+ * Stack notifications
+ */
+
+/** @brief Kind of stack notification (see @ref ls_notify_register()). */
+enum ls_notify_type {
+	/**
+	 * Node: a join handshake ended, whoever started it (boot, pairing,
+	 * session recovery or the application).  @c result is 0 on success,
+	 * and @c addr is then the address the coordinator assigned.
+	 */
+	LS_NOTIFY_JOIN,
+	/**
+	 * Coordinator: a join of a node was accepted, and the answer is about
+	 * to be sent.  @c addr and @c dev_eui identify the node; @c result is
+	 * always 0.
+	 */
+	LS_NOTIFY_NODE_JOIN,
+};
+
+/** @brief A stack notification. */
+struct ls_notify {
+	/** What happened. */
+	enum ls_notify_type type;
+	/** 0 on success, negative errno on failure. */
+	int result;
+	/** Short address concerned, @ref LS_ADDR_UNASSIGNED if none. */
+	uint16_t addr;
+	/** DevEUI concerned (8 bytes), or NULL; valid only during the call. */
+	const uint8_t *dev_eui;
+};
+
+/**
+ * @brief Notification callback.
+ *
+ * Called from the LoRa Star thread: it must not block.  It may register
+ * listeners or unregister its own, but not unregister another one.
+ *
+ * @param ctx        LoRa Star context.
+ * @param notify     The notification; valid only during the call.
+ * @param user_data  Opaque pointer from the listener.
+ */
+typedef void (*ls_notify_cb)(struct ls_ctx *ctx, const struct ls_notify *notify, void *user_data);
+
+/**
+ * @brief Listener for stack notifications.
+ *
+ * Owned by the caller and must stay valid while registered.
+ */
+struct ls_notify_listener {
+	/** Called for every notification. */
+	ls_notify_cb cb;
+	/** Forwarded to @c cb. */
+	void *user_data;
+	/** @cond INTERNAL */
+	/** Link in @c ls_ctx::_listeners. */
+	sys_snode_t _node;
+	/** @endcond */
+};
+
+/**
+ * @brief Start receiving stack notifications.
+ *
+ * Unlike a completion callback, which reports the outcome of one operation
+ * to whoever started it, a listener sees every notification, including those
+ * of operations the stack starts on its own (e.g. the join at boot).
+ *
+ * @param ctx       LoRa Star context.
+ * @param listener  Listener with @c cb set; must not already be registered.
+ */
+void ls_notify_register(struct ls_ctx *ctx, struct ls_notify_listener *listener);
+
+/**
+ * @brief Stop receiving stack notifications.
+ *
+ * @param ctx       LoRa Star context.
+ * @param listener  A registered listener; ignored if not registered.
+ */
+void ls_notify_unregister(struct ls_ctx *ctx, struct ls_notify_listener *listener);
 
 /**
  * @brief Perform a factory reset.
