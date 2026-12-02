@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+#include <errno.h>
 #include <string.h>
 
 #include <zephyr/kernel.h>
@@ -195,6 +196,84 @@ void ls_coord_set_session(uint16_t short_addr, const uint8_t session_key[LS_NETW
 	node->session_active = true;
 }
 
+/*
+ * Downlinks queued with ls_coord_send(), one per node table slot.  Kept out
+ * of struct coord_node: they are RAM-only, and guarded by their own lock
+ * since the application queues them from its thread while ls_send_ack()
+ * takes them from whichever thread acknowledges the uplink.
+ */
+struct coord_downlink {
+	bool queued;
+	uint8_t len;
+	uint8_t data[LS_MAX_PAYLOAD_SIZE];
+	ls_send_cb done_cb;
+	void *user_data;
+};
+
+static struct coord_downlink coord_downlinks[CONFIG_LORA_STAR_MAX_NODES];
+static K_MUTEX_DEFINE(coord_downlinks_lock);
+
+static struct coord_downlink *ls_coord_downlink_of(uint16_t short_addr)
+{
+	struct coord_node *node = ls_coord_find_node(short_addr);
+
+	return node ? &coord_downlinks[node - ls_coord_get()->nodes] : NULL;
+}
+
+int ls_coord_send(struct ls_ctx *ctx, uint16_t short_addr, const uint8_t *data, size_t len,
+		  ls_send_cb done_cb, void *user_data)
+{
+	struct coord_downlink *dl;
+	int ret = 0;
+
+	if (k_is_in_isr()) {
+		return -EWOULDBLOCK;
+	}
+	if (ctx == NULL || data == NULL || len == 0 || len > LS_MAX_PAYLOAD_SIZE) {
+		return -EINVAL;
+	}
+
+	k_mutex_lock(&coord_downlinks_lock, K_FOREVER);
+
+	dl = ls_coord_downlink_of(short_addr);
+	if (dl == NULL) {
+		ret = -ENOENT;
+	} else if (dl->queued) {
+		ret = -EBUSY;
+	} else {
+		memcpy(dl->data, data, len);
+		dl->len = len;
+		dl->done_cb = done_cb;
+		dl->user_data = user_data;
+		dl->queued = true;
+	}
+
+	k_mutex_unlock(&coord_downlinks_lock);
+	return ret;
+}
+
+bool ls_coord_take_downlink(uint16_t short_addr, uint8_t *buf, size_t *len, ls_send_cb *done_cb,
+			    void **user_data)
+{
+	struct coord_downlink *dl;
+	bool taken = false;
+
+	k_mutex_lock(&coord_downlinks_lock, K_FOREVER);
+
+	dl = ls_coord_downlink_of(short_addr);
+	if (dl != NULL && dl->queued) {
+		memcpy(buf, dl->data, dl->len);
+		*len = dl->len;
+		*done_cb = dl->done_cb;
+		*user_data = dl->user_data;
+		dl->queued = false;
+		taken = true;
+	}
+
+	k_mutex_unlock(&coord_downlinks_lock);
+	return taken;
+}
+
 bool ls_coord_notify_allowed(uint16_t short_addr)
 {
 	struct coord_node *node = ls_coord_find_node(short_addr);
@@ -220,6 +299,7 @@ int ls_coord_table_init(struct ls_ctx *ctx)
 	int ret;
 
 	memset(coord, 0, sizeof(*coord));
+	memset(coord_downlinks, 0, sizeof(coord_downlinks));
 	coord->next_addr = LS_ADDR_MIN;
 
 	ret = ls_storage_coord_load(ctx, &coord->next_addr, ls_coord_on_node_loaded, coord);

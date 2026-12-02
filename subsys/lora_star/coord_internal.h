@@ -122,6 +122,19 @@ void ls_coord_set_session(uint16_t short_addr, const uint8_t session_key[LS_NETW
  */
 bool ls_coord_notify_allowed(uint16_t short_addr);
 
+/**
+ * @brief Take the downlink queued for a node (used by @ref ls_send_ack()).
+ *
+ * @param short_addr Node the ACK goes to.
+ * @param buf        Receives the payload; @ref LS_MAX_PAYLOAD_SIZE bytes.
+ * @param len        Receives the payload length.
+ * @param done_cb    Receives the completion callback.
+ * @param user_data  Receives its argument.
+ * @return true if a downlink was queued; it is no longer queued after.
+ */
+bool ls_coord_take_downlink(uint16_t short_addr, uint8_t *buf, size_t *len, ls_send_cb *done_cb,
+			    void **user_data);
+
 #else /* !CONFIG_LORA_STAR_COORDINATOR */
 
 /* Coordinator role not built — never called by ls_replay_check(), but keeps
@@ -150,6 +163,20 @@ static inline const uint8_t *ls_coord_get_session_key(uint16_t short_addr)
 static inline bool ls_coord_notify_allowed(uint16_t short_addr)
 {
 	ARG_UNUSED(short_addr);
+	return false;
+}
+
+/* Coordinator role not built — never called by ls_send_ack(), but keeps it
+ * free of #ifdef.
+ */
+static inline bool ls_coord_take_downlink(uint16_t short_addr, uint8_t *buf, size_t *len,
+					  ls_send_cb *done_cb, void **user_data)
+{
+	ARG_UNUSED(short_addr);
+	ARG_UNUSED(buf);
+	ARG_UNUSED(len);
+	ARG_UNUSED(done_cb);
+	ARG_UNUSED(user_data);
 	return false;
 }
 

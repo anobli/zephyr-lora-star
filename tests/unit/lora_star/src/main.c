@@ -14,7 +14,9 @@
 #include <lora_star/lora_star.h>
 #include <lora_star/mac.h>
 #include <lora_star/frame.h>
+#include <lora_star/coord.h>
 
+#include "coord_internal.h"
 #include "crypto.h"
 #include "event.h"
 #include "frame_internal.h"
@@ -628,3 +630,209 @@ ZTEST(lora_star_send, test_send_data_ack_success)
 }
 
 ZTEST_SUITE(lora_star_send, NULL, suite_setup, send_before, NULL, NULL);
+
+/*
+ * Suite 4: lora_star_downlink
+ * Covers ls_coord_send() and its delivery in an ACK (LS_FLAG_ACK_PENDING),
+ * on both sides.
+ */
+
+#define DL_NODE_ADDR 0x0005
+
+static const uint8_t dl_node_eui[LS_DEV_EUI_SIZE] = {0xD0, 0x01, 0x02, 0x03,
+						     0x04, 0x05, 0x06, 0x07};
+
+static int g_dl_done_ret;
+static int g_dl_done_calls;
+
+static void dl_done_cb(int ret, void *user_data)
+{
+	ARG_UNUSED(user_data);
+	g_dl_done_ret = ret;
+	g_dl_done_calls++;
+}
+
+static uint8_t g_rx_payload[LS_MAX_PAYLOAD_SIZE];
+static size_t g_rx_payload_len;
+
+static int record_payload_cb(struct ls_ctx *ctx, struct ls_frame *frame, void *user_data)
+{
+	uint8_t *payload;
+
+	ARG_UNUSED(ctx);
+	ARG_UNUSED(user_data);
+	ls_frame_get_payload(frame, &payload, &g_rx_payload_len);
+	memcpy(g_rx_payload, payload, g_rx_payload_len);
+	g_last_type = ls_frame_get_type(frame);
+	k_sem_give(&g_cb_sem);
+	return 0;
+}
+
+/* Decode the last transmitted frame, checking and decrypting it with key. */
+static void get_sent_frame(struct ls_frame *frame, const uint8_t *key)
+{
+	const uint8_t *sent;
+	uint32_t sent_len;
+
+	sent = ls_fake_radio_get_tx(&sent_len);
+	zassert_not_null(sent, "nothing transmitted");
+	ls_frame_init(frame);
+	memcpy(frame->buf, sent, sent_len);
+	frame->payload_len = sent_len - LS_OVERHEAD_SIZE;
+	zassert_ok(ls_frame_check_signature(frame, key));
+	zassert_ok(ls_frame_decrypt(frame, key));
+}
+
+static void *downlink_setup(void)
+{
+	suite_setup();
+	/*
+	 * Only the node table is needed; ls_init_coord() would also persist a
+	 * network key, which this image has no Settings storage for.
+	 */
+	zassert_ok(ls_coord_table_init(g_ctx));
+	return NULL;
+}
+
+static void downlink_before(void *fixture)
+{
+	uint8_t *payload;
+	size_t len;
+	ls_send_cb cb;
+	void *ud;
+
+	ARG_UNUSED(fixture);
+	ls_fake_radio_reset();
+	ls_set_own_addr(g_ctx, LS_COORD_ADDR);
+	g_ctx->always_on_rx = false;
+	g_dl_done_calls = 0;
+	g_dl_done_ret = 1;
+	k_sem_init(&g_cb_sem, 0, 1);
+
+	zassert_equal(ls_coord_add_node(g_ctx, dl_node_eui, DL_NODE_ADDR, NULL), DL_NODE_ADDR);
+	ls_coord_set_session(DL_NODE_ADDR, test_network_key);
+
+	/* Drop whatever a previous test left queued. */
+	payload = g_rx_payload;
+	(void)ls_coord_take_downlink(DL_NODE_ADDR, payload, &len, &cb, &ud);
+}
+
+ZTEST(lora_star_downlink, test_coord_send_bad_args)
+{
+	static const uint8_t big[LS_MAX_PAYLOAD_SIZE + 1];
+
+	zassert_equal(ls_coord_send(g_ctx, DL_NODE_ADDR, NULL, 1, NULL, NULL), -EINVAL);
+	zassert_equal(ls_coord_send(g_ctx, DL_NODE_ADDR, big, 0, NULL, NULL), -EINVAL);
+	zassert_equal(ls_coord_send(g_ctx, DL_NODE_ADDR, big, sizeof(big), NULL, NULL), -EINVAL);
+	zassert_equal(ls_coord_send(g_ctx, 0x0777, big, 1, NULL, NULL), -ENOENT,
+		      "unknown node must be refused");
+}
+
+ZTEST(lora_star_downlink, test_coord_send_one_at_a_time)
+{
+	static const uint8_t data[] = {0x01};
+
+	zassert_ok(ls_coord_send(g_ctx, DL_NODE_ADDR, data, sizeof(data), NULL, NULL));
+	zassert_equal(ls_coord_send(g_ctx, DL_NODE_ADDR, data, sizeof(data), NULL, NULL), -EBUSY,
+		      "a second downlink must not replace the queued one");
+}
+
+ZTEST(lora_star_downlink, test_ack_carries_queued_downlink)
+{
+	static const uint8_t data[] = {0xCA, 0xFE, 0x42};
+	struct ls_frame frame;
+	uint8_t *payload;
+	size_t len;
+
+	zassert_ok(ls_coord_send(g_ctx, DL_NODE_ADDR, data, sizeof(data), dl_done_cb, NULL));
+	zassert_equal(g_dl_done_calls, 0, "done_cb must wait for the ACK");
+
+	zassert_ok(ls_send_ack(g_ctx, DL_NODE_ADDR));
+
+	get_sent_frame(&frame, test_network_key);
+	zassert_equal(ls_frame_get_type(&frame), LS_TYPE_ACK);
+	zassert_true(ls_frame_get_flags(&frame) & LS_FLAG_ACK_PENDING);
+	ls_frame_get_payload(&frame, &payload, &len);
+	zassert_equal(len, sizeof(data));
+	zassert_mem_equal(payload, data, sizeof(data));
+	zassert_equal(g_dl_done_calls, 1);
+	zassert_equal(g_dl_done_ret, 0);
+
+	/* Delivered once: the next ACK is a plain one. */
+	ls_fake_radio_reset();
+	zassert_ok(ls_send_ack(g_ctx, DL_NODE_ADDR));
+	get_sent_frame(&frame, test_network_key);
+	zassert_false(ls_frame_get_flags(&frame) & LS_FLAG_ACK_PENDING);
+	zassert_equal(frame.payload_len, 0);
+	zassert_equal(g_dl_done_calls, 1);
+
+	/* And another downlink can be queued. */
+	zassert_ok(ls_coord_send(g_ctx, DL_NODE_ADDR, data, 1, NULL, NULL));
+}
+
+ZTEST(lora_star_downlink, test_ack_without_session_keeps_downlink)
+{
+	static const uint8_t data[] = {0x77};
+
+	zassert_ok(ls_coord_send(g_ctx, DL_NODE_ADDR, data, sizeof(data), dl_done_cb, NULL));
+	zassert_equal(ls_send_ack(g_ctx, 0x0777), -ENOTCONN);
+	zassert_equal(g_dl_done_calls, 0);
+	zassert_equal(ls_coord_send(g_ctx, DL_NODE_ADDR, data, sizeof(data), NULL, NULL), -EBUSY,
+		      "the downlink must still be queued");
+}
+
+/* Node side: the downlink in the ACK reaches the DATA callback. */
+
+static int downlink_send_ret;
+
+static void downlink_send_fn(void *p1, void *p2, void *p3)
+{
+	static const uint8_t up[] = {0x10};
+
+	ARG_UNUSED(p1);
+	ARG_UNUSED(p2);
+	ARG_UNUSED(p3);
+	downlink_send_ret = ls_send_data_ack(g_ctx, LS_COORD_ADDR, up, sizeof(up));
+}
+
+ZTEST(lora_star_downlink, test_node_delivers_ack_downlink_to_data_cb)
+{
+	static const uint8_t data[] = {0x0D, 0x0E, 0x0A, 0x0D};
+	struct ls_frame ack;
+
+	/* Act as node 0x0001 with a session to the coordinator. */
+	ls_set_own_addr(g_ctx, 0x0001);
+	g_ctx->_session_active = true;
+	g_ctx->_session_rx_fcnt = 0;
+	memcpy(g_ctx->_session_key, test_network_key, LS_NETWORK_KEY_SIZE);
+	k_mutex_lock(&g_ctx->_handlers_lock, K_FOREVER);
+	memset(g_ctx->_handlers, 0, sizeof(g_ctx->_handlers));
+	k_mutex_unlock(&g_ctx->_handlers_lock);
+	zassert_not_null(ls_register_data_cb(g_ctx, LS_BCAST_ADDR, record_payload_cb, NULL));
+
+	ls_frame_init(&ack);
+	ls_frame_set_type(&ack, LS_TYPE_ACK);
+	ls_frame_set_src(&ack, LS_COORD_ADDR);
+	ls_frame_set_dst(&ack, 0x0001);
+	ls_frame_set_fcnt(&ack, 1);
+	ls_frame_set_flags(&ack, LS_FLAG_ACK_PENDING);
+	zassert_ok(ls_frame_set_payload(&ack, data, sizeof(data)));
+	zassert_ok(ls_frame_encrypt(&ack, test_network_key));
+	zassert_ok(ls_frame_sign(&ack, test_network_key));
+	ls_fake_radio_set_rx(ack.buf, LS_FRAME_SIZE(sizeof(data)), -50, 5);
+
+	k_thread_create(&ack_thread, ack_thread_stack, K_THREAD_STACK_SIZEOF(ack_thread_stack),
+			downlink_send_fn, NULL, NULL, NULL,
+			K_PRIO_PREEMPT(CONFIG_LORA_STAR_THREAD_PRIORITY), 0, K_NO_WAIT);
+	k_msleep(50);
+	ls_fake_radio_trigger_rx();
+
+	zassert_ok(k_thread_join(&ack_thread, K_SECONDS(5)));
+	zassert_ok(downlink_send_ret, "the ACK must complete the uplink");
+	zassert_ok(k_sem_take(&g_cb_sem, K_NO_WAIT), "DATA callback not called");
+	zassert_equal(g_last_type, LS_TYPE_ACK);
+	zassert_equal(g_rx_payload_len, sizeof(data));
+	zassert_mem_equal(g_rx_payload, data, sizeof(data));
+}
+
+ZTEST_SUITE(lora_star_downlink, NULL, downlink_setup, downlink_before, NULL, NULL);

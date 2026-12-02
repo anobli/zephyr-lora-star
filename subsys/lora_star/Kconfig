@@ -93,7 +93,7 @@ config LORA_STAR_NODE_ALWAYS_RX
 	  immediately via direct DATA frames without waiting for the node's
 	  next keepalive uplink.
 	  The radio draws RX current (~10 mA for SX1262) continuously instead
-	  of sleeping between keepalives. Use ls_coord_send_direct() on the
+	  of sleeping between keepalives. Use ls_send_data_async() on the
 	  coordinator side to take advantage of this mode.
 
 if LORA_STAR_PAIRING

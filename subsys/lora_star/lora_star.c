@@ -339,9 +339,18 @@ void ls_unregister_frame_cb(struct ls_ctx *ctx, struct ls_frame_handler *handler
 	}
 }
 
+/* An ACK carrying a downlink queued with ls_coord_send(). */
+static bool ls_frame_is_ack_downlink(struct ls_frame *frame)
+{
+	return ls_frame_get_type(frame) == LS_TYPE_ACK &&
+	       (ls_frame_get_flags(frame) & LS_FLAG_ACK_PENDING) && frame->payload_len > 0;
+}
+
 static bool ls_frame_matches_filter(struct ls_frame *frame, const struct ls_frame_filter *filter)
 {
-	if (filter->type != LS_TYPE_NONE && ls_frame_get_type(frame) != filter->type) {
+	/* DATA handlers also get the downlinks that ride on ACKs. */
+	if (filter->type != LS_TYPE_NONE && ls_frame_get_type(frame) != filter->type &&
+	    !(filter->type == LS_TYPE_DATA && ls_frame_is_ack_downlink(frame))) {
 		return false;
 	}
 	if (filter->src != LS_BCAST_ADDR && ls_frame_get_src(frame) != filter->src) {
@@ -435,11 +444,17 @@ static void ls_handle_tx(struct ls_ctx *ctx, struct ls_pending *ps, const struct
 	ps->resp_type = ev->tx.resp_type;
 	ps->resp_src = ev->tx.resp_src;
 	ps->retries = CONFIG_LORA_STAR_TX_MAX_RETRIES;
+	/*
+	 * An ACK from the coordinator may carry a downlink (ls_coord_send()),
+	 * so a node waits long enough to receive the largest one.
+	 */
 	ps->timeout_ms =
 		ev->tx.timeout_ms
 			? ev->tx.timeout_ms
 			: (ls_mac_airtime_ms(ctx, LS_FRAME_SIZE(ev->tx.frame.payload_len)) +
-			   ls_mac_airtime_ms(ctx, LS_FRAME_SIZE(0)) +
+			   ls_mac_airtime_ms(ctx, LS_FRAME_SIZE(ctx->own_addr == LS_COORD_ADDR
+									? 0
+									: LS_MAX_PAYLOAD_SIZE)) +
 			   CONFIG_LORA_STAR_ACK_GUARD_MS + LS_DATA_ACK_PROC_GUARD_MS);
 	ps->saved_tx = *ev;
 
@@ -594,17 +609,39 @@ static const uint8_t *ls_resolve_tx_key(struct ls_ctx *ctx, uint16_t dst)
 
 int ls_send_ack(struct ls_ctx *ctx, uint16_t dst)
 {
+	uint8_t downlink[LS_MAX_PAYLOAD_SIZE];
+	size_t downlink_len = 0;
+	ls_send_cb downlink_cb = NULL;
+	void *downlink_cb_ud = NULL;
+	bool has_downlink = false;
 	struct ls_frame frame;
 	const uint8_t *key;
+	int ret;
 
 	key = ls_resolve_tx_key(ctx, dst);
 	if (!key) {
 		return -ENOTCONN;
 	}
 
-	ls_frame_build(&frame, LS_TYPE_ACK, ctx->own_addr, dst, 0);
+	/* Piggyback the downlink queued with ls_coord_send(), if any. */
+	if (ctx->own_addr == LS_COORD_ADDR) {
+		has_downlink = ls_coord_take_downlink(dst, downlink, &downlink_len, &downlink_cb,
+						      &downlink_cb_ud);
+	}
 
-	return ls_mac_send(ctx, &frame, key);
+	ls_frame_build(&frame, LS_TYPE_ACK, ctx->own_addr, dst,
+		       has_downlink ? LS_FLAG_ACK_PENDING : 0);
+	if (has_downlink) {
+		(void)ls_frame_set_payload(&frame, downlink, downlink_len);
+	}
+
+	ret = ls_mac_send(ctx, &frame, key);
+
+	if (has_downlink && downlink_cb) {
+		downlink_cb(ret, downlink_cb_ud);
+	}
+
+	return ret;
 }
 
 /*
