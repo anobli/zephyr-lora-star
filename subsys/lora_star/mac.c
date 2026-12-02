@@ -92,6 +92,11 @@ int ls_mac_send(struct ls_ctx *ctx, struct ls_frame *frame, const uint8_t *key)
 	}
 
 	ret = ls_radio_tx(ctx->radio_dev, frame->buf, LS_FRAME_SIZE(frame->payload_len));
+	if (ret < 0) {
+		LS_STAT_INC(ctx, tx_errors);
+	} else {
+		LS_STAT_INC(ctx, tx_frames);
+	}
 
 	if (ctx->always_on_rx) {
 		LOG_DBG("Resuming radio RX operations");
@@ -115,8 +120,10 @@ static void ls_mac_recv_cb(const struct device *dev, uint8_t *data, uint16_t siz
 	ARG_UNUSED(snr);
 
 	if (!data || size < LS_OVERHEAD_SIZE || size > LS_MAX_FRAME_SIZE) {
+		LS_STAT_INC(ctx, rx_malformed);
 		return;
 	}
+	LS_STAT_INC(ctx, rx_frames);
 
 	ls_frame_init(&ev.rx);
 	ev.type = LS_EVENT_RX;
@@ -131,6 +138,7 @@ static void ls_mac_recv_cb(const struct device *dev, uint8_t *data, uint16_t siz
 		key = ls_resolve_rx_key(ctx, frame_src);
 		if (!key) {
 			LOG_WRN("No active session for 0x%04x, dropping frame", frame_src);
+			LS_STAT_INC(ctx, rx_no_session);
 			/*
 			 * Only the coordinator replies, and only for a node it
 			 * already knows about (ls_coord_notify_allowed() also
@@ -149,17 +157,20 @@ static void ls_mac_recv_cb(const struct device *dev, uint8_t *data, uint16_t siz
 		ret = ls_frame_check_signature(&ev.rx, key);
 		if (ret) {
 			LOG_WRN("MIC check failed, dropping frame");
+			LS_STAT_INC(ctx, rx_mic_errors);
 			return;
 		}
 		ret = ls_frame_decrypt(&ev.rx, key);
 		if (ret) {
 			LOG_WRN("Decryption failed, dropping frame");
+			LS_STAT_INC(ctx, rx_mic_errors);
 			return;
 		}
 	}
 
 	if (k_msgq_put(&ctx->_msgq, &ev, K_NO_WAIT) < 0) {
 		LOG_WRN("RX queue full, frame dropped");
+		LS_STAT_INC(ctx, rx_queue_full);
 	}
 }
 

@@ -11,17 +11,24 @@
 #ifndef LORA_STAR_EVENT_H
 #define LORA_STAR_EVENT_H
 
+#include <stddef.h>
 #include <lora_star/lora_star.h>
 #include <lora_star/frame.h>
 #include "lora_star_internal.h"
 
 /**
- * @brief Discriminant for unified protocol events.
+ * @brief Function run in the LoRa Star thread by an @ref LS_EVENT_CALL event.
  *
- * All protocol events flow through the same queue.  LS_EVENT_TIMEOUT is
- * posted by the ACK timer on response-window expiry; LS_EVENT_RETRY is posted
- * by the backoff timer when it is time to re-send.  The other two originate
- * from the application or the MAC receive path.
+ * @param ctx  LoRa Star context.
+ * @param arg  As given to @ref ls_post_call().
+ */
+typedef void (*ls_call_fn)(struct ls_ctx *ctx, void *arg);
+
+/**
+ * @brief Kinds of events the LoRa Star thread handles.
+ *
+ * They all go through one queue (@c ls_ctx::_msgq), and the thread handles
+ * them one at a time.
  */
 enum ls_event_type {
 	/** Frame received from the radio and verified by the MAC layer. */
@@ -32,6 +39,8 @@ enum ls_event_type {
 	LS_EVENT_TIMEOUT,
 	/** The backoff before a retry ended: send the request again. */
 	LS_EVENT_RETRY,
+	/** Function to run in the thread, from @ref ls_post_call(). */
+	LS_EVENT_CALL,
 };
 
 /**
@@ -67,7 +76,30 @@ struct ls_event {
 			ls_send_cb done_cb;
 			void *user_data;
 		} tx;
+
+		/** LS_EVENT_CALL: function to run, and its argument. */
+		struct {
+			/** The function. */
+			ls_call_fn fn;
+			/** Its argument. */
+			void *arg;
+		} call;
 	};
 };
+
+/**
+ * @brief Run @p fn(ctx, @p arg) in the LoRa Star thread.
+ *
+ * For state that frame handlers also touch (e.g. the coordinator node
+ * table, which has no lock of its own): running there serialises it with
+ * frame handling.  Returns at once: @p fn runs later.  Safe from any thread
+ * or ISR.
+ *
+ * @param ctx  LoRa Star context.
+ * @param fn   Function to run.
+ * @param arg  Forwarded to @p fn; must be valid when it runs.
+ * @return 0 when queued, -ENOMSG when the event queue is full.
+ */
+int ls_post_call(struct ls_ctx *ctx, ls_call_fn fn, void *arg);
 
 #endif /* LORA_STAR_EVENT_H */

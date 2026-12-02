@@ -84,6 +84,9 @@ struct ls_pending {
 	struct ls_event saved_tx;
 };
 
+/* The in-flight request, owned by the LoRa Star thread. */
+static struct ls_pending ls_pending_state;
+
 static void ls_thread_fn(void *p1, void *p2, void *p3);
 
 K_THREAD_DEFINE(ls_tid, CONFIG_LORA_STAR_THREAD_STACK_SIZE, ls_thread_fn, &ls_ctx_instance, NULL,
@@ -114,6 +117,7 @@ struct ls_ctx *ls_init(const struct device *lora_dev)
 	k_mutex_init(&ctx->_handlers_lock);
 	sys_slist_init(&ctx->_listeners);
 	k_mutex_init(&ctx->_listeners_lock);
+	ls_reset_stats(ctx);
 
 	ret = ls_mac_init(ctx);
 	if (ret) {
@@ -522,6 +526,7 @@ static void ls_handle_rx(struct ls_ctx *ctx, struct ls_pending *ps, struct ls_ev
 	    !ls_replay_check(ctx, frame_src, ls_frame_get_fcnt(frame))) {
 		LOG_WRN("Replayed frame from 0x%04x (fcnt=%u), dropping", frame_src,
 			ls_frame_get_fcnt(frame));
+		LS_STAT_INC(ctx, rx_replays);
 		return;
 	}
 
@@ -562,6 +567,7 @@ static void ls_handle_timeout(struct ls_ctx *ctx, struct ls_pending *ps)
 	if (ps->retries > 0) {
 		ps->retries--;
 		ps->active = false;
+		LS_STAT_INC(ctx, tx_retries);
 
 		if (!ctx->always_on_rx) {
 			ls_mac_rx_stop(ctx);
@@ -575,6 +581,7 @@ static void ls_handle_timeout(struct ls_ctx *ctx, struct ls_pending *ps)
 		return;
 	}
 
+	LS_STAT_INC(ctx, tx_timeouts);
 	ls_pending_clear(ctx, ps, -ETIMEDOUT);
 }
 
@@ -591,7 +598,7 @@ static void ls_handle_retry(struct ls_ctx *ctx, struct ls_pending *ps)
 static void ls_thread_fn(void *p1, void *p2, void *p3)
 {
 	struct ls_ctx *ctx = p1;
-	struct ls_pending pending = {0};
+	struct ls_pending *pending = &ls_pending_state;
 	struct ls_event ev;
 
 	ARG_UNUSED(p2);
@@ -607,20 +614,135 @@ static void ls_thread_fn(void *p1, void *p2, void *p3)
 
 		switch (ev.type) {
 		case LS_EVENT_TX:
-			ls_handle_tx(ctx, &pending, &ev);
+			ls_handle_tx(ctx, pending, &ev);
 			break;
 		case LS_EVENT_RX:
-			ls_handle_rx(ctx, &pending, &ev);
+			ls_handle_rx(ctx, pending, &ev);
 			break;
 		case LS_EVENT_TIMEOUT:
-			ls_handle_timeout(ctx, &pending);
+			ls_handle_timeout(ctx, pending);
 			break;
 		case LS_EVENT_RETRY:
-			ls_handle_retry(ctx, &pending);
+			ls_handle_retry(ctx, pending);
+			break;
+		case LS_EVENT_CALL:
+			ev.call.fn(ctx, ev.call.arg);
 			break;
 		}
 	}
 }
+
+int ls_post_call(struct ls_ctx *ctx, ls_call_fn fn, void *arg)
+{
+	struct ls_event ev = {
+		.type = LS_EVENT_CALL,
+		.call = {.fn = fn, .arg = arg},
+	};
+
+	return k_msgq_put(&ctx->_msgq, &ev, K_NO_WAIT);
+}
+
+/*
+ * Status and statistics
+ */
+
+/* Runs in the LoRa Star thread. */
+static void ls_status_fill(struct ls_ctx *ctx, struct ls_status *status)
+{
+	memset(status, 0, sizeof(*status));
+	status->role = ctx->role;
+	status->addr = ctx->own_addr;
+	status->network_key_set = ls_is_network_key_set(ctx);
+	status->session_active = ls_is_session_active(ctx);
+	status->fcnt = ctx->fcnt;
+	/* Between two attempts, only the backoff timer runs. */
+	status->busy = ls_pending_state.active || k_timer_remaining_ticks(&backoff_timer) != 0;
+
+#ifdef CONFIG_LORA_STAR_COORDINATOR
+	if (ls_is_coordinator(ctx)) {
+		struct ls_coord_ctx *coord = ls_coord_get();
+
+		for (int i = 0; i < CONFIG_LORA_STAR_MAX_NODES; i++) {
+			if (!coord->nodes[i].active) {
+				continue;
+			}
+			status->nodes++;
+			if (coord->nodes[i].session_active) {
+				status->sessions++;
+			}
+		}
+	}
+#endif
+}
+
+struct status_call {
+	struct ls_status *status;
+	struct k_sem done;
+};
+
+static void ls_status_call_fn(struct ls_ctx *ctx, void *arg)
+{
+	struct status_call *call = arg;
+
+	ls_status_fill(ctx, call->status);
+	k_sem_give(&call->done);
+}
+
+int ls_get_status(struct ls_ctx *ctx, struct ls_status *status)
+{
+	struct status_call call = {.status = status};
+	struct ls_event ev = {
+		.type = LS_EVENT_CALL,
+		.call = {.fn = ls_status_call_fn, .arg = &call},
+	};
+
+	if (status == NULL) {
+		return -EINVAL;
+	}
+	if (ctx == NULL || ctx->radio_dev == NULL) {
+		return -ENODEV;
+	}
+	if (k_is_in_isr()) {
+		return -EWOULDBLOCK;
+	}
+	if (k_current_get() == ls_tid) {
+		ls_status_fill(ctx, status);
+		return 0;
+	}
+
+	k_sem_init(&call.done, 0, 1);
+	/* Wait for room: the call must run before call leaves this stack. */
+	(void)k_msgq_put(&ctx->_msgq, &ev, K_FOREVER);
+	k_sem_take(&call.done, K_FOREVER);
+	return 0;
+}
+
+void ls_get_stats(struct ls_ctx *ctx, struct ls_stats *stats)
+{
+	uint32_t *out = (uint32_t *)stats;
+
+	if (ctx == NULL || stats == NULL) {
+		return;
+	}
+
+	for (size_t i = 0; i < LS_STATS_COUNT; i++) {
+		out[i] = (uint32_t)atomic_get(&ctx->_stats[i]);
+	}
+}
+
+void ls_reset_stats(struct ls_ctx *ctx)
+{
+	if (ctx == NULL) {
+		return;
+	}
+
+	for (size_t i = 0; i < LS_STATS_COUNT; i++) {
+		atomic_clear(&ctx->_stats[i]);
+	}
+}
+
+BUILD_ASSERT(sizeof(struct ls_stats) == LS_STATS_COUNT * sizeof(uint32_t),
+	     "struct ls_stats must hold uint32_t counters only");
 
 /*
  * Public send API

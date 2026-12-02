@@ -437,6 +437,7 @@ ZTEST(lora_star_callbacks, test_null_arguments)
 		.src = LS_BCAST_ADDR,
 		.dst = LS_BCAST_ADDR,
 	};
+	struct ls_stats stats;
 
 	zassert_is_null(ls_register_frame_cb(NULL, &filter, dummy_cb, NULL));
 	zassert_is_null(ls_register_frame_cb(g_ctx, NULL, dummy_cb, NULL));
@@ -445,6 +446,9 @@ ZTEST(lora_star_callbacks, test_null_arguments)
 	zassert_false(ls_is_network_key_set(NULL));
 	zassert_false(ls_is_session_active(NULL));
 	zassert_false(ls_is_coordinator(NULL));
+	ls_get_stats(NULL, &stats);
+	ls_get_stats(g_ctx, NULL);
+	ls_reset_stats(NULL);
 #ifdef CONFIG_LORA_STAR_NODE
 	zassert_equal(ls_get_dev_eui(NULL), -EINVAL);
 #endif
@@ -867,3 +871,228 @@ ZTEST(lora_star_downlink, test_unaddressed_node_is_not_coordinator)
 }
 
 ZTEST_SUITE(lora_star_downlink, NULL, downlink_setup, downlink_before, NULL, NULL);
+
+/*
+ * Suite 5: lora_star_status
+ * Covers ls_post_call(), ls_get_status() and the ls_stats counters.
+ */
+
+#define ST_NODE_ADDR 0x0009
+
+static const uint8_t st_node_eui[LS_DEV_EUI_SIZE] = {0x5A, 0x01, 0x02, 0x03,
+						     0x04, 0x05, 0x06, 0x07};
+
+static k_tid_t g_call_thread;
+static struct ls_status g_call_status;
+static int g_call_ret;
+
+static void record_thread_fn(struct ls_ctx *ctx, void *arg)
+{
+	ARG_UNUSED(ctx);
+	g_call_thread = k_current_get();
+	k_sem_give(arg);
+}
+
+static void status_in_thread_fn(struct ls_ctx *ctx, void *arg)
+{
+	g_call_ret = ls_get_status(ctx, &g_call_status);
+	k_sem_give(arg);
+}
+
+static void *status_setup(void)
+{
+	suite_setup();
+	zassert_ok(ls_coord_table_init(g_ctx));
+	return NULL;
+}
+
+/* Act as node 0x0001 with a session to the coordinator. */
+static void st_become_node(void)
+{
+	g_ctx->role = LS_ROLE_NODE;
+	ls_set_own_addr(g_ctx, 0x0001);
+	ls_set_network_key(g_ctx, test_network_key);
+	g_ctx->_session_active = true;
+	g_ctx->_session_rx_fcnt = 0;
+	memcpy(g_ctx->_session_key, test_network_key, LS_NETWORK_KEY_SIZE);
+}
+
+/* Inject a DATA frame from src to the coordinator, signed and encrypted with key. */
+static void st_inject_data(uint16_t src, uint32_t fcnt, const uint8_t *key)
+{
+	static const uint8_t data[] = {0x42};
+	struct ls_frame frame;
+
+	ls_frame_init(&frame);
+	ls_frame_set_type(&frame, LS_TYPE_DATA);
+	ls_frame_set_src(&frame, src);
+	ls_frame_set_dst(&frame, LS_COORD_ADDR);
+	ls_frame_set_fcnt(&frame, fcnt);
+	ls_frame_set_flags(&frame, 0);
+	zassert_ok(ls_frame_set_payload(&frame, data, sizeof(data)));
+	zassert_ok(ls_frame_encrypt(&frame, key));
+	zassert_ok(ls_frame_sign(&frame, key));
+	ls_fake_radio_set_rx(frame.buf, LS_FRAME_SIZE(sizeof(data)), -50, 5);
+	ls_fake_radio_trigger_rx();
+	k_msleep(50);
+}
+
+static void status_before(void *fixture)
+{
+	ARG_UNUSED(fixture);
+	ls_fake_radio_reset();
+	ls_mac_recv(g_ctx);
+	g_ctx->always_on_rx = false;
+	k_mutex_lock(&g_ctx->_handlers_lock, K_FOREVER);
+	memset(g_ctx->_handlers, 0, sizeof(g_ctx->_handlers));
+	k_mutex_unlock(&g_ctx->_handlers_lock);
+	ls_reset_stats(g_ctx);
+}
+
+ZTEST(lora_star_status, test_post_call_runs_in_lora_star_thread)
+{
+	struct k_sem sem;
+
+	k_sem_init(&sem, 0, 1);
+	g_call_thread = NULL;
+
+	zassert_ok(ls_post_call(g_ctx, record_thread_fn, &sem));
+	zassert_ok(k_sem_take(&sem, K_SECONDS(1)), "call did not run");
+	zassert_not_null(g_call_thread);
+	zassert_not_equal(g_call_thread, k_current_get(),
+			  "the call must run in the LoRa Star thread");
+}
+
+ZTEST(lora_star_status, test_status_bad_args)
+{
+	struct ls_status status;
+
+	zassert_equal(ls_get_status(g_ctx, NULL), -EINVAL);
+	zassert_equal(ls_get_status(NULL, &status), -ENODEV);
+}
+
+ZTEST(lora_star_status, test_status_node)
+{
+	struct ls_status status;
+
+	st_become_node();
+	g_ctx->fcnt = 7;
+
+	zassert_ok(ls_get_status(g_ctx, &status));
+	zassert_equal(status.role, LS_ROLE_NODE);
+	zassert_equal(status.addr, 0x0001);
+	zassert_true(status.network_key_set);
+	zassert_true(status.session_active);
+	zassert_false(status.busy);
+	zassert_equal(status.fcnt, 7);
+	zassert_equal(status.nodes, 0, "a node reports no node table");
+	zassert_equal(status.sessions, 0);
+
+	g_ctx->_session_active = false;
+	ls_set_own_addr(g_ctx, LS_ADDR_UNASSIGNED);
+	zassert_ok(ls_get_status(g_ctx, &status));
+	zassert_false(status.session_active);
+	zassert_equal(status.addr, LS_ADDR_UNASSIGNED);
+}
+
+ZTEST(lora_star_status, test_status_coordinator_counts_nodes)
+{
+	/* A node no other test adds, so it is new here. */
+	static const uint8_t eui[LS_DEV_EUI_SIZE] = {0x5A, 0x0C, 0x02, 0x03,
+						     0x04, 0x05, 0x06, 0x07};
+	const uint16_t addr = 0x000C;
+	struct ls_status before, after;
+
+	g_ctx->role = LS_ROLE_COORDINATOR;
+	ls_set_own_addr(g_ctx, LS_COORD_ADDR);
+
+	zassert_ok(ls_get_status(g_ctx, &before));
+	zassert_equal(before.role, LS_ROLE_COORDINATOR);
+	zassert_equal(before.addr, LS_COORD_ADDR);
+
+	zassert_equal(ls_coord_add_node(g_ctx, eui, addr, NULL), addr);
+	zassert_ok(ls_get_status(g_ctx, &after));
+	zassert_equal(after.nodes, before.nodes + 1);
+	zassert_equal(after.sessions, before.sessions, "no session before a join");
+
+	ls_coord_set_session(addr, test_network_key);
+	zassert_ok(ls_get_status(g_ctx, &after));
+	zassert_equal(after.sessions, before.sessions + 1);
+}
+
+ZTEST(lora_star_status, test_status_from_lora_star_thread)
+{
+	struct k_sem sem;
+
+	st_become_node();
+	k_sem_init(&sem, 0, 1);
+	g_call_ret = 1;
+
+	zassert_ok(ls_post_call(g_ctx, status_in_thread_fn, &sem));
+	zassert_ok(k_sem_take(&sem, K_SECONDS(1)), "ls_get_status() blocked its own thread");
+	zassert_ok(g_call_ret);
+	zassert_equal(g_call_status.addr, 0x0001);
+}
+
+ZTEST(lora_star_status, test_stats_tx_frames_and_reset)
+{
+	static const uint8_t data[] = {0x01};
+	struct ls_stats stats;
+
+	st_become_node();
+	zassert_ok(ls_send_data(g_ctx, LS_COORD_ADDR, data, sizeof(data)));
+	zassert_ok(ls_send_data(g_ctx, LS_COORD_ADDR, data, sizeof(data)));
+
+	ls_get_stats(g_ctx, &stats);
+	zassert_equal(stats.tx_frames, 2, "got %u", stats.tx_frames);
+	zassert_equal(stats.tx_errors, 0);
+
+	ls_reset_stats(g_ctx);
+	ls_get_stats(g_ctx, &stats);
+	zassert_equal(stats.tx_frames, 0);
+}
+
+ZTEST(lora_star_status, test_stats_tx_timeout)
+{
+	static const uint8_t data[] = {0x01};
+	struct ls_stats stats;
+
+	/* No ACK will come; CONFIG_LORA_STAR_TX_MAX_RETRIES=0 in this image. */
+	st_become_node();
+	zassert_equal(ls_send_data_ack(g_ctx, LS_COORD_ADDR, data, sizeof(data)), -ETIMEDOUT);
+
+	ls_get_stats(g_ctx, &stats);
+	zassert_equal(stats.tx_timeouts, 1);
+	zassert_equal(stats.tx_retries, 0);
+}
+
+ZTEST(lora_star_status, test_stats_rx)
+{
+	static const uint8_t short_frame[3] = {0};
+	static const uint8_t wrong_key[LS_NETWORK_KEY_SIZE] = {0xEE};
+	struct ls_stats stats;
+
+	/* The coordinator, with a session with node ST_NODE_ADDR. */
+	g_ctx->role = LS_ROLE_COORDINATOR;
+	ls_set_own_addr(g_ctx, LS_COORD_ADDR);
+	zassert_equal(ls_coord_add_node(g_ctx, st_node_eui, ST_NODE_ADDR, NULL), ST_NODE_ADDR);
+	ls_coord_set_session(ST_NODE_ADDR, test_network_key);
+
+	st_inject_data(ST_NODE_ADDR, 1, test_network_key); /* accepted */
+	st_inject_data(ST_NODE_ADDR, 1, test_network_key); /* same FCNT: replay */
+	st_inject_data(ST_NODE_ADDR, 2, wrong_key);        /* bad MIC */
+	st_inject_data(0x0777, 1, test_network_key);       /* no session */
+
+	ls_fake_radio_set_rx(short_frame, sizeof(short_frame), -50, 5);
+	ls_fake_radio_trigger_rx();
+
+	ls_get_stats(g_ctx, &stats);
+	zassert_equal(stats.rx_frames, 4, "got %u", stats.rx_frames);
+	zassert_equal(stats.rx_replays, 1, "got %u", stats.rx_replays);
+	zassert_equal(stats.rx_mic_errors, 1, "got %u", stats.rx_mic_errors);
+	zassert_equal(stats.rx_malformed, 1, "got %u", stats.rx_malformed);
+	zassert_equal(stats.rx_no_session, 1, "got %u", stats.rx_no_session);
+	zassert_equal(stats.rx_queue_full, 0);
+}
+
+ZTEST_SUITE(lora_star_status, NULL, status_setup, status_before, NULL, NULL);

@@ -94,6 +94,15 @@ int ls_send_async(struct ls_ctx *ctx, enum ls_frame_type type, uint16_t src, uin
 		  uint32_t timeout_ms, ls_send_cb done_cb, void *user_data);
 
 /**
+ * @brief Count one occurrence in a @ref ls_stats counter.
+ *
+ * @param ctx    LoRa Star context.
+ * @param field  Name of the @ref ls_stats field.
+ */
+#define LS_STAT_INC(ctx, field)                                                                    \
+	atomic_inc(&(ctx)->_stats[offsetof(struct ls_stats, field) / sizeof(uint32_t)])
+
+/**
  * @brief Deliver a stack notification to every registered listener.
  *
  * Call from the LoRa Star thread.

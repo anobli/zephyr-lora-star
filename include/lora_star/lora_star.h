@@ -77,6 +77,40 @@ enum ls_role {
 };
 
 /**
+ * @brief Traffic counters (see @ref ls_get_stats()).
+ *
+ * Counted since @ref ls_init() or the last @ref ls_reset_stats().  Only
+ * @c uint32_t fields: they wrap around.
+ */
+struct ls_stats {
+	/** Frames handed to the radio successfully, retransmissions included. */
+	uint32_t tx_frames;
+	/** Frames the radio failed to send. */
+	uint32_t tx_errors;
+	/** Retransmissions after a response did not arrive in time. */
+	uint32_t tx_retries;
+	/** Requests that got no response after all retransmissions. */
+	uint32_t tx_timeouts;
+	/** Frames received from the radio with a valid size. */
+	uint32_t rx_frames;
+	/** Frames received with an invalid size. */
+	uint32_t rx_malformed;
+	/** DATA/ACK frames dropped: no session with their sender. */
+	uint32_t rx_no_session;
+	/** DATA/ACK frames dropped: MIC check or decryption failed. */
+	uint32_t rx_mic_errors;
+	/** DATA/ACK frames dropped: frame counter not above the last one. */
+	uint32_t rx_replays;
+	/** Frames dropped because the LoRa Star event queue was full. */
+	uint32_t rx_queue_full;
+};
+
+/** @cond INTERNAL */
+/** Number of counters in @ref ls_stats. */
+#define LS_STATS_COUNT (sizeof(struct ls_stats) / sizeof(uint32_t))
+/** @endcond */
+
+/**
  * @brief LoRa Star protocol context.
  *
  * Holds the radio device, the role and address, the network key and the
@@ -148,6 +182,8 @@ struct ls_ctx {
 	sys_slist_t _listeners;
 	/** Protects @c _listeners; held while the listeners run. */
 	struct k_mutex _listeners_lock;
+	/** The counters of @ref ls_stats, in the same order. */
+	atomic_t _stats[LS_STATS_COUNT];
 	uint8_t _session_key[LS_NETWORK_KEY_SIZE];
 	uint32_t _session_rx_fcnt;
 	bool _session_active;
@@ -274,16 +310,71 @@ bool ls_is_network_key_set(const struct ls_ctx *ctx);
 /**
  * @brief Check whether a working session is currently active.
  *
- * True once the join handshake has installed a session key that DATA/ACK
- * traffic can actually use — @ref ls_send_data() and friends fail with
- * @c -ENOTCONN before this is true.  A node holds the network key (see
- * @ref ls_is_network_key_set()) before it has a session: pairing delivers
- * the key, the join handshake then establishes the session.
+ * For a node: true once it joined.  Until then @ref ls_send_data() and the
+ * other sends fail with @c -ENOTCONN.  Pairing gives the node the network
+ * key (see @ref ls_is_network_key_set()); the join then starts the session.
+ *
+ * A coordinator has one session per node: see @ref ls_status::sessions.
  *
  * @param ctx  LoRa Star context.
- * @return true if a session key is currently installed, false otherwise.
+ * @return true if the node has a session; false if it has none, and always
+ *         on a coordinator.
  */
 bool ls_is_session_active(const struct ls_ctx *ctx);
+
+/**
+ * @brief Snapshot of the stack state (see @ref ls_get_status()).
+ */
+struct ls_status {
+	/** Role this device plays. */
+	enum ls_role role;
+	/** Own short address; @ref LS_ADDR_UNASSIGNED on a node not joined yet. */
+	uint16_t addr;
+	/** A network key is set (see @ref ls_is_network_key_set()). */
+	bool network_key_set;
+	/** Node: a session with the coordinator is active. */
+	bool session_active;
+	/** A request is waiting for its response, retransmissions included. */
+	bool busy;
+	/** Counter of the last frame sent (see @ref ls_ctx::fcnt). */
+	uint32_t fcnt;
+	/** Coordinator: nodes in the node table; 0 on a node. */
+	uint16_t nodes;
+	/** Coordinator: nodes with an active session; 0 on a node. */
+	uint16_t sessions;
+};
+
+/**
+ * @brief Take a consistent snapshot of the stack state.
+ *
+ * The snapshot is taken in the LoRa Star thread, so it never sees a frame
+ * half processed; the caller waits for it.  May be called from that thread
+ * too (e.g. from a frame or notification callback).  Not from an ISR.
+ *
+ * @param ctx     LoRa Star context, initialised by @ref ls_init().
+ * @param status  Filled with the snapshot.
+ * @return 0 on success, -EINVAL if @p status is NULL, -ENODEV if
+ *         @ref ls_init() was not called, -EWOULDBLOCK from an ISR.
+ */
+int ls_get_status(struct ls_ctx *ctx, struct ls_status *status);
+
+/**
+ * @brief Read the traffic counters.
+ *
+ * Each counter is read atomically, but not all of them at the same instant.
+ * Safe from any context.
+ *
+ * @param ctx    LoRa Star context.
+ * @param stats  Filled with the counters.
+ */
+void ls_get_stats(struct ls_ctx *ctx, struct ls_stats *stats);
+
+/**
+ * @brief Reset the traffic counters to 0.
+ *
+ * @param ctx  LoRa Star context.
+ */
+void ls_reset_stats(struct ls_ctx *ctx);
 
 /**
  * @brief Check whether this device runs as the coordinator.
