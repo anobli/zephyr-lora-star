@@ -91,6 +91,19 @@ struct ls_pending {
 /* The in-flight request, owned by the LoRa Star thread. */
 static struct ls_pending ls_pending_state;
 
+/*
+ * Requests that want a response, waiting for the one in flight to end, in
+ * order.  Only one request at a time can listen for its response.
+ */
+#define LS_DEFERRED_MAX 4
+static struct ls_event ls_deferred[LS_DEFERRED_MAX];
+static size_t ls_deferred_count;
+
+static bool ls_request_in_progress(const struct ls_pending *ps)
+{
+	return ps->active || ps->retry_pending;
+}
+
 static void ls_thread_fn(void *p1, void *p2, void *p3);
 
 K_THREAD_DEFINE(ls_tid, CONFIG_LORA_STAR_THREAD_STACK_SIZE, ls_thread_fn, &ls_ctx_instance, NULL,
@@ -485,6 +498,16 @@ static void ls_handle_tx(struct ls_ctx *ctx, struct ls_pending *ps, const struct
 	struct ls_frame frame = ev->tx.frame;
 	int ret;
 
+	if (ev->tx.want_resp && ls_request_in_progress(ps)) {
+		/* Sent by ls_run_deferred() once the request in flight ends. */
+		if (ls_deferred_count < LS_DEFERRED_MAX) {
+			ls_deferred[ls_deferred_count++] = *ev;
+		} else if (ev->tx.done_cb) {
+			ev->tx.done_cb(-EBUSY, ev->tx.user_data);
+		}
+		return;
+	}
+
 	if (!ctx->always_on_rx) {
 		ls_mac_rx_stop(ctx);
 	}
@@ -492,6 +515,10 @@ static void ls_handle_tx(struct ls_ctx *ctx, struct ls_pending *ps, const struct
 	ret = ls_mac_send(ctx, &frame, ev->tx.key);
 
 	if (ret < 0 || !ev->tx.want_resp) {
+		/* Sent during a response window: keep listening for the response. */
+		if (ps->active && !ctx->always_on_rx) {
+			ls_mac_recv(ctx);
+		}
 		if (ev->tx.done_cb) {
 			ev->tx.done_cb(ret, ev->tx.user_data);
 		}
@@ -625,6 +652,20 @@ static void ls_handle_retry(struct ls_ctx *ctx, struct ls_pending *ps)
 	}
 }
 
+/* Send the requests that waited, once nothing is in flight. */
+static void ls_run_deferred(struct ls_ctx *ctx, struct ls_pending *ps)
+{
+	struct ls_event ev;
+
+	while (!ls_request_in_progress(ps) && ls_deferred_count > 0) {
+		ev = ls_deferred[0];
+		ls_deferred_count--;
+		memmove(&ls_deferred[0], &ls_deferred[1],
+			ls_deferred_count * sizeof(ls_deferred[0]));
+		ls_handle_tx(ctx, ps, &ev);
+	}
+}
+
 static void ls_thread_fn(void *p1, void *p2, void *p3)
 {
 	struct ls_ctx *ctx = p1;
@@ -659,6 +700,8 @@ static void ls_thread_fn(void *p1, void *p2, void *p3)
 			ev.call.fn(ctx, ev.call.arg);
 			break;
 		}
+
+		ls_run_deferred(ctx, pending);
 	}
 }
 
@@ -666,7 +709,22 @@ int ls_cancel_request(struct ls_ctx *ctx, ls_send_cb done_cb, void *user_data)
 {
 	struct ls_pending *ps = &ls_pending_state;
 
-	if ((!ps->active && !ps->retry_pending) || ps->saved_tx.tx.done_cb != done_cb ||
+	/* Not sent yet? */
+	for (size_t i = 0; i < ls_deferred_count; i++) {
+		if (ls_deferred[i].tx.done_cb != done_cb ||
+		    ls_deferred[i].tx.user_data != user_data) {
+			continue;
+		}
+		ls_deferred_count--;
+		memmove(&ls_deferred[i], &ls_deferred[i + 1],
+			(ls_deferred_count - i) * sizeof(ls_deferred[0]));
+		if (done_cb) {
+			done_cb(-ECANCELED, user_data);
+		}
+		return 0;
+	}
+
+	if (!ls_request_in_progress(ps) || ps->saved_tx.tx.done_cb != done_cb ||
 	    ps->saved_tx.tx.user_data != user_data) {
 		return -ENOENT;
 	}
@@ -701,7 +759,7 @@ static void ls_status_fill(struct ls_ctx *ctx, struct ls_status *status)
 	status->network_key_set = ls_is_network_key_set(ctx);
 	status->session_active = ls_is_session_active(ctx);
 	status->fcnt = ctx->fcnt;
-	status->busy = ls_pending_state.active || ls_pending_state.retry_pending;
+	status->busy = ls_request_in_progress(&ls_pending_state) || ls_deferred_count > 0;
 
 #ifdef CONFIG_LORA_STAR_COORDINATOR
 	if (ls_is_coordinator(ctx)) {

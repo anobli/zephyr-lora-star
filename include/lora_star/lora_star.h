@@ -333,7 +333,10 @@ struct ls_status {
 	bool network_key_set;
 	/** Node: a session with the coordinator is active. */
 	bool session_active;
-	/** A request is waiting for its response, retransmissions included. */
+	/**
+	 * A request is waiting for its response, retransmissions included,
+	 * or waiting for its turn.
+	 */
 	bool busy;
 	/** Counter of the last frame sent (see @ref ls_ctx::fcnt). */
 	uint32_t fcnt;

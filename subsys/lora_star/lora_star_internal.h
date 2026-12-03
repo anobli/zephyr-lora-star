@@ -77,12 +77,15 @@ void ls_set_own_addr(struct ls_ctx *ctx, uint16_t addr);
  *                    key automatically (valid only for DATA and ACK); must
  *                    be non-NULL for PAIR/JOIN frames.
  * @param want_resp   When true, arm the retry timer and wait for a response.
+ *                    One such request is in flight at a time: one started
+ *                    meanwhile waits for it to end (up to 4 wait, after
+ *                    which @p done_cb gets -EBUSY).
  * @param resp_type   Expected response frame type; ignored when !want_resp.
  * @param resp_src    Expected response source address (@ref LS_BCAST_ADDR matches any).
  * @param timeout_ms  Response window in ms; 0 auto-computes from airtime.
  * @param done_cb     Invoked on completion: 0 on success, -ETIMEDOUT when all
- *                    retries are exhausted, negative errno on hard failure.
- *                    May be NULL.
+ *                    retries are exhausted, -EBUSY when too many requests
+ *                    wait, negative errno on hard failure.  May be NULL.
  * @param user_data   Forwarded to @p done_cb.
  * @return 0 if the event was enqueued, -ENOMEM if the TX queue is full,
  *         -ENOTCONN if @p key is NULL and @p dst has no active session,
@@ -123,7 +126,7 @@ void ls_shell_init(struct ls_ctx *ctx);
 void ls_notify(struct ls_ctx *ctx, const struct ls_notify *notify);
 
 /**
- * @brief Cancel the request in flight, if it is the one given.
+ * @brief Cancel a request, in flight or waiting for its turn.
  *
  * Identifies the request (sent with @ref ls_send_async(), @c want_resp set)
  * by its completion callback and user data.  Its callback is called with
@@ -132,7 +135,7 @@ void ls_notify(struct ls_ctx *ctx, const struct ls_notify *notify);
  * @param ctx        LoRa Star context.
  * @param done_cb    @c done_cb of the request.
  * @param user_data  @c user_data of the request.
- * @return 0 when cancelled, -ENOENT if that request is not in flight.
+ * @return 0 when cancelled, -ENOENT if there is no such request.
  */
 int ls_cancel_request(struct ls_ctx *ctx, ls_send_cb done_cb, void *user_data);
 

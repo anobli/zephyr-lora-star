@@ -1284,3 +1284,119 @@ ZTEST(lora_star_keys, test_boot_role)
 }
 
 ZTEST_SUITE(lora_star_keys, NULL, keys_setup, keys_before, NULL, NULL);
+
+/*
+ * Suite: lora_star_requests
+ * Only one request listens for its response at a time; the others wait.
+ */
+
+#define REQ_WINDOW_MS 50
+#define REQ_COUNT     (1 + 4 + 1) /* in flight, waiting, refused */
+
+static int req_result[REQ_COUNT];
+static int req_order[REQ_COUNT];
+static atomic_t req_done;
+
+static void req_done_cb(int ret, void *user_data)
+{
+	int i = POINTER_TO_INT(user_data);
+
+	req_result[i] = ret;
+	req_order[atomic_inc(&req_done)] = i;
+}
+
+/* A JOIN_REQ: signed with the network key, needs no session. */
+static int req_start(int i)
+{
+	uint8_t payload = (uint8_t)i;
+
+	return ls_send_async(g_ctx, LS_TYPE_JOIN_REQ, LS_BCAST_ADDR, LS_BCAST_ADDR, 0, &payload, 1,
+			     test_network_key, true, LS_TYPE_JOIN_ACCEPT, LS_COORD_ADDR,
+			     REQ_WINDOW_MS, req_done_cb, INT_TO_POINTER(i));
+}
+
+static uint8_t last_sent_payload(void)
+{
+	uint32_t len;
+	const uint8_t *sent = ls_fake_radio_get_tx(&len);
+
+	zassert_not_null(sent, "nothing sent");
+	return sent[LS_HDR_SIZE];
+}
+
+static void requests_before(void *fixture)
+{
+	ARG_UNUSED(fixture);
+	ls_fake_radio_reset();
+	ls_set_network_key(g_ctx, test_network_key);
+	g_ctx->always_on_rx = false;
+	atomic_set(&req_done, 0);
+	for (int i = 0; i < REQ_COUNT; i++) {
+		req_result[i] = 1;
+		req_order[i] = -1;
+	}
+}
+
+ZTEST(lora_star_requests, test_second_request_waits_for_the_first)
+{
+	struct ls_status st;
+
+	zassert_ok(req_start(0));
+	zassert_ok(req_start(1));
+	k_msleep(REQ_WINDOW_MS / 2);
+
+	zassert_equal(last_sent_payload(), 0, "the second request must wait");
+	zassert_equal(atomic_get(&req_done), 0);
+	zassert_ok(ls_get_status(g_ctx, &st));
+	zassert_true(st.busy);
+
+	k_msleep(3 * REQ_WINDOW_MS);
+	zassert_equal(atomic_get(&req_done), 2, "both requests must complete");
+	zassert_equal(req_order[0], 0);
+	zassert_equal(req_order[1], 1);
+	zassert_equal(req_result[0], -ETIMEDOUT);
+	zassert_equal(req_result[1], -ETIMEDOUT);
+	zassert_equal(last_sent_payload(), 1, "the second request was sent after");
+}
+
+ZTEST(lora_star_requests, test_too_many_waiting_requests)
+{
+	for (int i = 0; i < REQ_COUNT; i++) {
+		zassert_ok(req_start(i));
+	}
+	k_msleep(REQ_WINDOW_MS / 2);
+	zassert_equal(atomic_get(&req_done), 1);
+	zassert_equal(req_result[REQ_COUNT - 1], -EBUSY, "no room left to wait");
+
+	k_msleep((REQ_COUNT + 1) * REQ_WINDOW_MS);
+	zassert_equal(atomic_get(&req_done), REQ_COUNT);
+	for (int i = 0; i < REQ_COUNT - 1; i++) {
+		zassert_equal(req_result[i], -ETIMEDOUT, "request %d", i);
+		zassert_equal(req_order[i + 1], i, "requests are sent in order");
+	}
+}
+
+static int cancel_sync_fn(struct ls_ctx *ctx, void *arg)
+{
+	return ls_cancel_request(ctx, req_done_cb, arg);
+}
+
+ZTEST(lora_star_requests, test_cancel_waiting_request)
+{
+	zassert_ok(req_start(0));
+	zassert_ok(req_start(1));
+	zassert_ok(req_start(2));
+	k_msleep(REQ_WINDOW_MS / 2);
+
+	zassert_ok(ls_call_sync(g_ctx, cancel_sync_fn, INT_TO_POINTER(1)));
+	zassert_equal(req_result[1], -ECANCELED);
+	zassert_equal(ls_call_sync(g_ctx, cancel_sync_fn, INT_TO_POINTER(1)), -ENOENT);
+
+	k_msleep(4 * REQ_WINDOW_MS);
+	zassert_equal(atomic_get(&req_done), 3);
+	zassert_equal(req_result[0], -ETIMEDOUT);
+	zassert_equal(req_result[2], -ETIMEDOUT);
+	zassert_equal(last_sent_payload(), 2, "the cancelled request is never sent");
+}
+
+ZTEST_SUITE(lora_star_requests, NULL, suite_setup, requests_before, NULL, NULL);
