@@ -283,15 +283,14 @@ struct coord_node {
 /**
  * @brief Complete coordinator-role initialisation.
  *
- * Loads or generates the network key, sets @p ctx->own_addr to
- * @ref LS_COORD_ADDR, enables @p ctx->always_on_rx, starts async RX, and
- * initialises the node table (see @c ls_coord_table_init() in lora_star/coord.h)
- * — restoring it from Settings — and registers the always-on join handler
- * (see lora_star/join.h) so any node holding the network key can announce
- * itself and establish a session, independent of whether pairing is used.
- * Call once after @ref ls_init() to fully bring up the coordinator service;
- * the node table itself is owned internally and reachable via
- * @c ls_coord_get().
+ * Call once after @ref ls_init().  In order:
+ *  - generates and saves a random network key, if the device has none (with
+ *    @c CONFIG_LORA_STAR_DEFAULT_NETWORK_KEY, it has the default one),
+ *  - takes the coordinator role and address (@ref LS_COORD_ADDR),
+ *  - restores the node table from Settings (see lora_star/coord.h),
+ *  - accepts joins: any node that holds the network key can join, paired
+ *    or not (see lora_star/join.h),
+ *  - keeps the radio receiving.
  *
  * @param ctx  LoRa Star context.
  * @return 0 on success, negative errno on failure.
@@ -450,6 +449,21 @@ int ls_network_key_clear(struct ls_ctx *ctx);
  *         -EWOULDBLOCK from an ISR.
  */
 int ls_session_clear(struct ls_ctx *ctx);
+
+/**
+ * @brief Keep the radio receiving, or only during response windows.
+ *
+ * A node normally listens only while it waits for a response; with RX
+ * always on, it also receives DATA frames the coordinator sends it directly.
+ * A coordinator always listens.  Runs in the LoRa Star thread, the caller
+ * waits.  Not from an ISR.
+ *
+ * @param ctx  LoRa Star context.
+ * @param on   true to keep receiving.
+ * @return 0 on success, -ENOTSUP to turn it off on a coordinator, negative
+ *         errno from the radio.
+ */
+int ls_set_rx_always_on(struct ls_ctx *ctx, bool on);
 
 /**
  * @brief Role to boot as.

@@ -94,6 +94,16 @@ int ls_send_async(struct ls_ctx *ctx, enum ls_frame_type type, uint16_t src, uin
 		  uint32_t timeout_ms, ls_send_cb done_cb, void *user_data);
 
 /**
+ * @brief Hook the shell up to a freshly initialised stack.
+ *
+ * Registers the callbacks that print asynchronous events (received frames,
+ * joins).  Called by @ref ls_init().
+ *
+ * @param ctx  LoRa Star context.
+ */
+void ls_shell_init(struct ls_ctx *ctx);
+
+/**
  * @brief Count one occurrence in a @ref ls_stats counter.
  *
  * @param ctx    LoRa Star context.

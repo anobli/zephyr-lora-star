@@ -178,6 +178,9 @@ struct ls_ctx *ls_init(const struct device *lora_dev)
 #endif
 
 done:
+#ifdef CONFIG_LORA_STAR_SHELL
+	ls_shell_init(ctx);
+#endif
 	/*
 	 * Last, once all it uses is ready. The JOIN_REQ of ls_join_start()
 	 * waits in the event queue: the thread sends it, then listens for the
@@ -893,6 +896,31 @@ static int ls_session_clear_sync_fn(struct ls_ctx *ctx, void *arg)
 int ls_session_clear(struct ls_ctx *ctx)
 {
 	return ls_call_sync(ctx, ls_session_clear_sync_fn, NULL);
+}
+
+static int ls_rx_always_on_sync_fn(struct ls_ctx *ctx, void *arg)
+{
+	bool on = arg != NULL;
+
+	if (!on && ls_is_coordinator(ctx)) {
+		return -ENOTSUP;
+	}
+
+	ctx->always_on_rx = on;
+	if (on) {
+		return ls_mac_recv(ctx);
+	}
+
+	/* A request waiting for its response still needs to listen. */
+	if (!ls_pending_state.active) {
+		return ls_mac_rx_stop(ctx);
+	}
+	return 0;
+}
+
+int ls_set_rx_always_on(struct ls_ctx *ctx, bool on)
+{
+	return ls_call_sync(ctx, ls_rx_always_on_sync_fn, on ? (void *)1 : NULL);
 }
 
 enum ls_role ls_get_boot_role(const struct ls_ctx *ctx)
