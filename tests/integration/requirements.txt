@@ -1,0 +1,9 @@
+# Copyright (c) 2026 Alexandre Bailon <abailon@baylibre.com>
+# SPDX-License-Identifier: Apache-2.0
+
+# Integration tests (tests/integration): pip install -r requirements.txt
+pytest>=7
+# Frame and key check computations on the host (needs_crypto tests).
+cryptography
+# Build directories (sysbuild domains.yaml).
+pyyaml

@@ -96,6 +96,9 @@ int ls_send_async(struct ls_ctx *ctx, enum ls_frame_type type, uint16_t src, uin
 		  bool want_resp, enum ls_frame_type resp_type, uint16_t resp_src,
 		  uint32_t timeout_ms, ls_send_cb done_cb, void *user_data);
 
+/** Time left to the peer to process a frame before it answers, in ms. */
+#define LS_DATA_ACK_PROC_GUARD_MS 1000U
+
 /**
  * @brief Hook the shell up to a freshly initialised stack.
  *

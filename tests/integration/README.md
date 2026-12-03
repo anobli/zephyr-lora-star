@@ -1,0 +1,50 @@
+# LoRa Star integration tests
+
+Tests drive devices through the `lora_star` shell command and read only its
+output contract (see `subsys/lora_star/shell.c`), so the same tests run on
+native_sim processes sharing the simulated `lora_udp` radio and on boards.
+
+- `lsharness/`: the pytest plugin and library (devices, testbeds, timing).
+- `cli/`: LoRa Star behaviour, on the CLI sample (`samples/cli`).
+- `pairing/`: the coordinator and node samples.
+
+## Running
+
+With twister, which builds the images and runs pytest:
+
+    west twister -T tests/integration -p native_sim
+
+Standalone, during development: build once, then run pytest on the build.
+
+    pip install -r tests/integration/requirements.txt
+    west build -b native_sim -d build/cli samples/cli
+    pytest tests/integration/cli --ls-build-dir=build/cli
+
+Each device's output is in its log file under the test's `tmp_path`
+(`pytest --basetemp=out` keeps them in `out/`).
+
+Options:
+
+- `--ls-build-dir`: build directory (default: the one twister built).
+- `--ls-command`: name of the shell command, if not `lora_star`.
+
+## Writing tests
+
+```python
+@pytest.mark.needs_debug           # uses netkey <hex>, nodes add, raw ...
+def test_uplink(testbed):
+    coord, node = testbed.coordinator(), testbed.node()
+    ...
+    send_id = node.get('send 0x0000 cafe ack', 'id')
+    coord.event(r'rx type=data .* data=cafe')
+    coord.cmd(f'ack {addr}')
+    node.event(rf'send id={send_id} result=ok', node.timing.request_s)
+```
+
+- `dev.cmd(c)` returns the `key: value` lines as lists; an `Error` line
+  raises `CommandError` (`dev.cmd_error(c)` expects one).
+- `dev.event(pattern)` waits for an `[ls] ...` line, including those printed
+  while a command ran.
+- Take waits from `dev.timing`, computed from the device's `info`, rather
+  than hard-coding them: radio settings differ between boards.
+- Markers: `sim_only`, `needs_debug`, `needs_crypto`.

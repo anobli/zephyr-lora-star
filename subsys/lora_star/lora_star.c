@@ -31,9 +31,6 @@
 
 LOG_MODULE_REGISTER(lora_star, CONFIG_LORA_STAR_LOG_LEVEL);
 
-/* Guard for the peer's RX window and processing latency, beyond airtime. */
-#define LS_DATA_ACK_PROC_GUARD_MS 1000U
-
 #ifdef CONFIG_LORA_STAR_DEFAULT_NETWORK_KEY
 static void ls_apply_default_network_key(struct ls_ctx *ctx)
 {

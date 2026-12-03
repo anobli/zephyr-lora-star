@@ -10,6 +10,9 @@ with "ack", or not, which exercises timeouts and downlinks in ACKs.
 
 import re
 
+import pytest
+from lsharness.crypto import kcv
+
 KEY = '000102030405060708090a0b0c0d0e0f'
 ADDR = r'(0x[0-9a-f]{4})'
 
@@ -72,6 +75,7 @@ def test_pairing(testbed):
     assert nodes['node'][0].startswith(f'addr={addr} ')
 
 
+@pytest.mark.needs_debug
 def test_provisioning_without_pairing(testbed):
     coord, node = testbed.coordinator(), testbed.node()
     addr = provision(coord, node)
@@ -85,6 +89,7 @@ def test_join_refused_without_key(testbed):
     assert node.cmd_error('join').name == 'ENOENT'
 
 
+@pytest.mark.needs_debug
 def test_uplink_with_explicit_ack(testbed):
     coord, node = testbed.coordinator(), testbed.node()
     addr = provision(coord, node)
@@ -95,16 +100,17 @@ def test_uplink_with_explicit_ack(testbed):
     node.event(rf'send id={send_id} result=ok')
 
 
+@pytest.mark.needs_debug
 def test_uplink_without_ack_times_out(testbed):
     coord, node = testbed.coordinator(), testbed.node()
     addr = provision(coord, node)
-    retries = int(node.get('info', 'tx_max_retries'))
+    retries = node.timing.tx_max_retries
     node.cmd('stats reset')
 
     send_id = node.get('send 0x0000 cafe ack', 'id')
     for _ in range(retries + 1):
         coord.event(rf'rx type=data src={addr} .* data=cafe')
-    node.event(rf'send id={send_id} result=ETIMEDOUT', timeout=30)
+    node.event(rf'send id={send_id} result=ETIMEDOUT', timeout=node.timing.queued_request_s)
 
     # A coordinator HELLO heard meanwhile may add a join: count what is ours.
     stats = node.cmd('stats')
@@ -112,6 +118,7 @@ def test_uplink_without_ack_times_out(testbed):
     assert stats['tx_timeouts'] == ['1']
 
 
+@pytest.mark.needs_debug
 def test_uplink_without_ack_request(testbed):
     coord, node = testbed.coordinator(), testbed.node()
     addr = provision(coord, node)
@@ -121,6 +128,7 @@ def test_uplink_without_ack_request(testbed):
     coord.event(rf'rx type=data src={addr} .* ack_req=no len=2 data=0102')
 
 
+@pytest.mark.needs_debug
 def test_downlink_in_explicit_ack(testbed):
     coord, node = testbed.coordinator(), testbed.node()
     addr = provision(coord, node)
@@ -137,6 +145,7 @@ def test_downlink_in_explicit_ack(testbed):
     coord.event(rf'downlink id={dl_id} result=ok')
 
 
+@pytest.mark.needs_debug
 def test_data_to_listening_node(testbed):
     coord, node = testbed.coordinator(), testbed.node()
     addr = provision(coord, node)
@@ -148,6 +157,7 @@ def test_data_to_listening_node(testbed):
     coord.event(rf'send id={send_id} result=ok')
 
 
+@pytest.mark.needs_debug
 def test_two_nodes(testbed):
     coord = testbed.coordinator()
     node1, node2 = testbed.node('node1'), testbed.node('node2')
@@ -164,6 +174,7 @@ def test_two_nodes(testbed):
     assert coord.get('state', 'sessions') == '2'
 
 
+@pytest.mark.needs_debug
 def test_node_joins_again_after_reboot(testbed):
     coord, node = testbed.coordinator(), testbed.node()
     addr = provision(coord, node)
@@ -174,6 +185,7 @@ def test_node_joins_again_after_reboot(testbed):
     assert coord.get('nodes', 'count') == '1'
 
 
+@pytest.mark.needs_debug
 def test_new_key_drops_the_session(testbed):
     coord, node = testbed.coordinator(), testbed.node()
     provision(coord, node)
@@ -185,9 +197,10 @@ def test_new_key_drops_the_session(testbed):
     assert node.cmd_error('send 0x0000 01').name == 'ENOTCONN'
 
     node.cmd('join')
-    node.event(r'join result=ETIMEDOUT', timeout=30)
+    node.event(r'join result=ETIMEDOUT', timeout=node.timing.queued_request_s)
 
 
+@pytest.mark.needs_debug
 def test_removed_node_joins_as_a_new_node(testbed):
     """Any node holding the network key is admitted: removing one only
     forgets it.  Refusing it needs the coordinator admission hook (TODO)."""
@@ -204,6 +217,7 @@ def test_removed_node_joins_as_a_new_node(testbed):
     assert coord.get('nodes', 'count') == '1'
 
 
+@pytest.mark.needs_debug
 def test_raw_frames(testbed):
     coord, node = testbed.coordinator(), testbed.node()
     coord.cmd('raw rx on')
@@ -214,6 +228,7 @@ def test_raw_frames(testbed):
     assert coord.get('stats', 'rx_malformed') == '1', 'too short to be a frame'
 
 
+@pytest.mark.needs_debug
 def test_factory_reset(testbed):
     coord, node = testbed.coordinator(), testbed.node()
     provision(coord, node)
@@ -232,3 +247,12 @@ def test_errors_follow_the_contract(testbed):
     assert node.cmd_error('pair stop').name == 'EALREADY'
     assert node.cmd_error('nodes').name == 'ENOTSUP'
     assert re.fullmatch(r'[0-9a-f]{16}', node.get('eui', 'eui'))
+
+
+@pytest.mark.needs_debug
+@pytest.mark.needs_crypto
+def test_key_check_value(testbed):
+    """The KCV printed is the one the protocol defines."""
+    node = testbed.node()
+    assert node.get(f'netkey {KEY}', 'kcv') == kcv(KEY)
+    assert node.get('netkey show', 'key') == KEY

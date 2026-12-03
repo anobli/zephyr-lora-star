@@ -1,0 +1,100 @@
+# Copyright (c) 2026 Alexandre Bailon <abailon@baylibre.com>
+# SPDX-License-Identifier: Apache-2.0
+
+"""Sets of devices sharing a radio channel, for one test."""
+
+import itertools
+import random
+from pathlib import Path
+
+import pytest
+
+from .device import CLI_READY, Device
+from .transport import ProcessTransport
+
+
+class Testbed:
+    """The devices of one test, closed at its end.
+
+    Subclasses say where devices come from; tests ask for them by role.
+    """
+
+    #: The radio is simulated: tests may rely on what only a simulation allows.
+    simulated = False
+
+    def __init__(self, command: str = 'lora_star', needs_debug: bool = False):
+        self.command = command
+        self.needs_debug = needs_debug
+        self.devices: list[Device] = []
+
+    def _open(self, name: str, **kwargs) -> Device:
+        raise NotImplementedError
+
+    def device(self, name: str, **kwargs) -> Device:
+        dev = self._open(name, **kwargs)
+        self.devices.append(dev)
+        if self.needs_debug and not dev.has_debug:
+            pytest.skip(f'{name} has no debug commands (CONFIG_LORA_STAR_SHELL_DEBUG)')
+        return dev
+
+    def coordinator(self, name: str = 'coordinator', **kwargs) -> Device:
+        """A CLI device running as coordinator (switched over if needed)."""
+        dev = self.device(name, **kwargs)
+        if dev.role != 'coordinator':
+            dev.cmd('role coordinator')
+            assert dev.reboot() == 'coordinator', f'{name} did not boot as coordinator'
+        return dev
+
+    def node(self, name: str = 'node', **kwargs) -> Device:
+        """A CLI device running as node (switched over if needed)."""
+        dev = self.device(name, **kwargs)
+        if dev.role != 'node':
+            dev.cmd('role node')
+            assert dev.reboot() == 'node', f'{name} did not boot as node'
+        return dev
+
+    def close(self):
+        for dev in self.devices:
+            dev.close()
+        self.devices.clear()
+
+
+class SimTestbed(Testbed):
+    """native_sim processes on one lora_udp channel.
+
+    Each device gets its own flash file, EUI (--device_id) and entropy seed,
+    and the channel a UDP port of its own, so tests can run in parallel.
+    Closing a device and opening it again under the same name is a power
+    cycle: the flash file is kept.
+    """
+
+    simulated = True
+
+    def __init__(self, exe: Path, workdir: Path, **kwargs):
+        super().__init__(**kwargs)
+        self.exe = exe
+        self.workdir = workdir
+        self.port = random.randint(40000, 60000)
+        self._ids = itertools.count(1)
+        self._id_of: dict[str, int] = {}
+
+    def _open(
+        self, name: str, exe: Path | None = None, ready: str = CLI_READY, args: list[str] = ()
+    ) -> Device:
+        dev_id = self._id_of.setdefault(name, next(self._ids))
+        cmdline = [
+            str(exe or self.exe),
+            f'--flash={self.workdir / name}.bin',
+            f'--lora-udp-port={self.port}',
+            f'--device_id={dev_id}',
+            f'--seed={dev_id}',
+            *args,
+        ]
+        transport = ProcessTransport(cmdline, self.workdir / f'{name}.log')
+        return Device(name, transport, command=self.command, ready=ready)
+
+    def power_cycle(self, dev: Device) -> Device:
+        """Stop the process and start it again on the same flash."""
+        dev.close()
+        self.devices.remove(dev)
+        return self.device(dev.name, exe=Path(dev.transport.proc.args[0]), ready=dev.ready_pattern)
