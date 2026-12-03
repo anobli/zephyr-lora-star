@@ -113,6 +113,15 @@ static int ls_coord_store_node(struct ls_ctx *ctx, const uint8_t dev_eui[LS_DEV_
 		return -ENOSPC;
 	}
 
+	/*
+	 * Keep every address in use below next_addr: auto-assignment then
+	 * never hands it out again, and a factory reset finds its record.
+	 */
+	if (short_addr >= coord->next_addr) {
+		coord->next_addr = short_addr + 1;
+		ls_storage_coord_save_next_addr(ctx, coord->next_addr);
+	}
+
 	coord->nodes[slot].active = true;
 	coord->nodes[slot].short_addr = short_addr;
 	memset(&coord->nodes[slot].rec, 0, sizeof(coord->nodes[slot].rec));
@@ -135,6 +144,10 @@ int ls_coord_add_node(struct ls_ctx *ctx, const uint8_t dev_eui[LS_DEV_EUI_SIZE]
 	if (short_addr < LS_ADDR_MIN || short_addr > LS_ADDR_MAX) {
 		LOG_ERR("Invalid short address 0x%04x", short_addr);
 		return -EINVAL;
+	}
+	if (ls_coord_find_node(short_addr) != NULL) {
+		LOG_ERR("Short address 0x%04x already in use", short_addr);
+		return -EEXIST;
 	}
 
 	return ls_coord_store_node(ctx, dev_eui, short_addr);
@@ -283,6 +296,38 @@ bool ls_coord_take_downlink(uint16_t short_addr, uint8_t *buf, size_t *len, ls_s
 
 	k_mutex_unlock(&coord_downlinks_lock);
 	return taken;
+}
+
+int ls_coord_remove_node(struct ls_ctx *ctx, uint16_t short_addr)
+{
+	struct coord_node *node = ls_coord_find_node(short_addr);
+	struct coord_downlink *dl;
+	ls_send_cb done_cb = NULL;
+	void *user_data = NULL;
+
+	ARG_UNUSED(ctx);
+
+	if (node == NULL) {
+		return -ENOENT;
+	}
+
+	k_mutex_lock(&coord_downlinks_lock, K_FOREVER);
+	dl = &coord_downlinks[node - ls_coord_get()->nodes];
+	if (dl->queued) {
+		done_cb = dl->done_cb;
+		user_data = dl->user_data;
+	}
+	memset(dl, 0, sizeof(*dl));
+	k_mutex_unlock(&coord_downlinks_lock);
+
+	memset(node, 0, sizeof(*node));
+	(void)ls_storage_coord_delete_node(short_addr);
+
+	if (done_cb != NULL) {
+		done_cb(-ECANCELED, user_data);
+	}
+
+	return 0;
 }
 
 bool ls_coord_notify_allowed(uint16_t short_addr)

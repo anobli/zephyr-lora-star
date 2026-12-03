@@ -3,6 +3,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+#include <string.h>
+
+#include <zephyr/kernel.h>
+
 #include <lora_star/mac.h>
 #include <lora_star/coord.h>
 
@@ -106,6 +110,106 @@ int ls_mac_send(struct ls_ctx *ctx, struct ls_frame *frame, const uint8_t *key)
 	return ret;
 }
 
+int ls_mac_send_raw(struct ls_ctx *ctx, const uint8_t *data, size_t len)
+{
+	uint8_t buf[UINT8_MAX];
+	int ret;
+
+	if (ctx == NULL || ctx->radio_dev == NULL) {
+		return -ENODEV;
+	}
+	if (data == NULL || len == 0) {
+		return -EINVAL;
+	}
+	if (len > sizeof(buf)) {
+		return -EMSGSIZE;
+	}
+
+	/* The radio API takes a non-const buffer. */
+	memcpy(buf, data, len);
+
+	/* Stopped even when not always on: a debug frame may be sent at any time. */
+	ls_radio_rx_stop(ctx->radio_dev);
+
+	ret = ls_radio_tx(ctx->radio_dev, buf, len);
+	if (ret < 0) {
+		LS_STAT_INC(ctx, tx_errors);
+	} else {
+		LS_STAT_INC(ctx, tx_frames);
+	}
+
+	if (ctx->always_on_rx) {
+		ls_mac_recv(ctx);
+	}
+
+	return ret;
+}
+
+/* Receive monitor: sees every frame the radio delivers, before any check. */
+static struct {
+	ls_mac_monitor_cb cb;
+	void *user_data;
+} monitor;
+static struct k_spinlock monitor_lock;
+
+int ls_mac_monitor_start(struct ls_ctx *ctx, ls_mac_monitor_cb cb, void *user_data)
+{
+	k_spinlock_key_t key;
+	int ret = 0;
+
+	ARG_UNUSED(ctx);
+
+	if (cb == NULL) {
+		return -EINVAL;
+	}
+
+	key = k_spin_lock(&monitor_lock);
+	if (monitor.cb != NULL) {
+		ret = -EALREADY;
+	} else {
+		monitor.cb = cb;
+		monitor.user_data = user_data;
+	}
+	k_spin_unlock(&monitor_lock, key);
+
+	return ret;
+}
+
+int ls_mac_monitor_stop(struct ls_ctx *ctx)
+{
+	k_spinlock_key_t key;
+	int ret = 0;
+
+	ARG_UNUSED(ctx);
+
+	key = k_spin_lock(&monitor_lock);
+	if (monitor.cb == NULL) {
+		ret = -EALREADY;
+	}
+	monitor.cb = NULL;
+	monitor.user_data = NULL;
+	k_spin_unlock(&monitor_lock, key);
+
+	return ret;
+}
+
+static void ls_mac_monitor_frame(struct ls_ctx *ctx, const uint8_t *data, uint16_t size,
+				 int16_t rssi, int8_t snr)
+{
+	ls_mac_monitor_cb cb;
+	void *user_data;
+	k_spinlock_key_t key;
+
+	key = k_spin_lock(&monitor_lock);
+	cb = monitor.cb;
+	user_data = monitor.user_data;
+	k_spin_unlock(&monitor_lock, key);
+
+	if (cb != NULL && data != NULL) {
+		cb(ctx, data, size, rssi, snr, user_data);
+	}
+}
+
 static void ls_mac_recv_cb(const struct device *dev, uint8_t *data, uint16_t size, int16_t rssi,
 			   int8_t snr, void *user_data)
 {
@@ -117,7 +221,8 @@ static void ls_mac_recv_cb(const struct device *dev, uint8_t *data, uint16_t siz
 	int ret;
 
 	ARG_UNUSED(dev);
-	ARG_UNUSED(snr);
+
+	ls_mac_monitor_frame(ctx, data, size, rssi, snr);
 
 	if (!data || size < LS_OVERHEAD_SIZE || size > LS_MAX_FRAME_SIZE) {
 		LS_STAT_INC(ctx, rx_malformed);

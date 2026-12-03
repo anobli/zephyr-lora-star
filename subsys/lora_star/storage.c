@@ -203,6 +203,14 @@ int ls_storage_coord_save_node(uint16_t short_addr, const struct ls_node_record 
 	snprintf(key, sizeof(key), KEY_COORD_NODE_FMT, short_addr);
 	return settings_save_one(key, rec, sizeof(*rec));
 }
+
+int ls_storage_coord_delete_node(uint16_t short_addr)
+{
+	char key[32];
+
+	snprintf(key, sizeof(key), KEY_COORD_NODE_FMT, short_addr);
+	return settings_delete(key);
+}
 #endif
 
 #ifdef CONFIG_LORA_STAR_COORDINATOR

@@ -40,6 +40,7 @@
 #include <lora_star/pairing.h>
 #endif
 
+#include "coord_internal.h"
 #include "event.h"
 #include "mac.h"
 
@@ -57,7 +58,7 @@ static const struct {
 	{EINVAL, "EINVAL"},       {ENOSPC, "ENOSPC"},       {ENOMSG, "ENOMSG"},
 	{ENOEXEC, "ENOEXEC"},     {EMSGSIZE, "EMSGSIZE"},   {ENOTSUP, "ENOTSUP"},
 	{ENOTCONN, "ENOTCONN"},   {ETIMEDOUT, "ETIMEDOUT"}, {EALREADY, "EALREADY"},
-	{ECANCELED, "ECANCELED"},
+	{ECANCELED, "ECANCELED"}, {EEXIST, "EEXIST"},
 };
 
 static const char *err_name(int err)
@@ -409,19 +410,12 @@ static int cmd_role(const struct shell *sh, size_t argc, char **argv)
 	return done(sh);
 }
 
-static int cmd_netkey(const struct shell *sh, size_t argc, char **argv)
+static int print_kcv(const struct shell *sh, struct ls_ctx *ctx)
 {
 	uint8_t kcv[LS_KCV_SIZE];
 	int ret;
 
-	ARG_UNUSED(argv);
-	use_shell(sh);
-
-	if (argc != 1) {
-		return fail(sh, -EINVAL, "usage: netkey");
-	}
-
-	ret = ls_network_key_kcv(ls_get_ctx(), kcv);
+	ret = ls_network_key_kcv(ctx, kcv);
 	if (ret == -ENOENT) {
 		return fail(sh, ret, "no network key");
 	} else if (ret < 0) {
@@ -430,6 +424,70 @@ static int cmd_netkey(const struct shell *sh, size_t argc, char **argv)
 
 	shell_print(sh, "kcv: %02x%02x%02x%02x", kcv[0], kcv[1], kcv[2], kcv[3]);
 	return done(sh);
+}
+
+#ifdef CONFIG_LORA_STAR_SHELL_DEBUG
+static int netkey_debug(const struct shell *sh, struct ls_ctx *ctx, const char *arg)
+{
+	uint8_t key[LS_NETWORK_KEY_SIZE];
+	char hex[2 * LS_NETWORK_KEY_SIZE + 1];
+	int ret;
+
+	if (strcmp(arg, "show") == 0) {
+		if (!ls_is_network_key_set(ctx)) {
+			return fail(sh, -ENOENT, "no network key");
+		}
+		bin2hex(ctx->network_key, sizeof(ctx->network_key), hex, sizeof(hex));
+		shell_print(sh, "key: %s", hex);
+	} else if (strcmp(arg, "generate") == 0) {
+		ret = ls_network_key_generate(ctx);
+		if (ret < 0) {
+			return fail(sh, ret, "cannot generate the key");
+		}
+	} else if (strcmp(arg, "clear") == 0) {
+		ret = ls_network_key_clear(ctx);
+		if (ret < 0) {
+			return fail(sh, ret, "cannot clear the key");
+		}
+		return done(sh);
+	} else {
+		if (strlen(arg) != 2 * LS_NETWORK_KEY_SIZE ||
+		    parse_hex(arg, key, sizeof(key)) != LS_NETWORK_KEY_SIZE) {
+			return fail(sh, -EINVAL, "the key is 32 hex digits");
+		}
+		ret = ls_network_key_update(ctx, key);
+		memset(key, 0, sizeof(key));
+		if (ret == -EINVAL) {
+			return fail(sh, ret, "the key must not be all zeros");
+		} else if (ret < 0) {
+			return fail(sh, ret, "cannot set the key");
+		}
+	}
+
+	return print_kcv(sh, ctx);
+}
+#endif
+
+static int cmd_netkey(const struct shell *sh, size_t argc, char **argv)
+{
+	struct ls_ctx *ctx = ls_get_ctx();
+
+	use_shell(sh);
+
+#ifdef CONFIG_LORA_STAR_SHELL_DEBUG
+	if (argc == 2) {
+		return netkey_debug(sh, ctx, argv[1]);
+	} else if (argc != 1) {
+		return fail(sh, -EINVAL, "usage: netkey [show|generate|clear|<32 hex digits>]");
+	}
+#else
+	ARG_UNUSED(argv);
+	if (argc != 1) {
+		return fail(sh, -EINVAL, "usage: netkey");
+	}
+#endif
+
+	return print_kcv(sh, ctx);
 }
 
 static int cmd_stats(const struct shell *sh, size_t argc, char **argv)
@@ -492,21 +550,10 @@ static int nodes_sync_fn(struct ls_ctx *ctx, void *arg)
 	return n;
 }
 
-static int cmd_nodes(const struct shell *sh, size_t argc, char **argv)
+static int nodes_list(const struct shell *sh, struct ls_ctx *ctx)
 {
-	struct ls_ctx *ctx = ls_get_ctx();
 	char eui[2 * LS_DEV_EUI_SIZE + 1];
 	int n;
-
-	ARG_UNUSED(argv);
-	use_shell(sh);
-
-	if (argc != 1) {
-		return fail(sh, -EINVAL, "usage: nodes");
-	}
-	if (!ls_is_coordinator(ctx)) {
-		return fail(sh, -ENOTSUP, "not a coordinator");
-	}
 
 	n = ls_call_sync(ctx, nodes_sync_fn, NULL);
 	if (n < 0) {
@@ -519,6 +566,114 @@ static int cmd_nodes(const struct shell *sh, size_t argc, char **argv)
 	}
 	shell_print(sh, "count: %d", n);
 	return done(sh);
+}
+
+#ifdef CONFIG_LORA_STAR_SHELL_DEBUG
+struct node_add_args {
+	uint8_t eui[LS_DEV_EUI_SIZE];
+	uint16_t addr;
+	bool auto_addr;
+};
+
+/* Returns the assigned address, or a negative errno. */
+static int node_add_sync_fn(struct ls_ctx *ctx, void *arg)
+{
+	struct node_add_args *a = arg;
+
+	if (ls_coord_find_node_by_eui(a->eui) != NULL) {
+		return -EEXIST;
+	}
+	if (a->auto_addr) {
+		return ls_coord_add_node_auto(ctx, a->eui, NULL);
+	}
+	return ls_coord_add_node(ctx, a->eui, a->addr, NULL);
+}
+
+static int nodes_add(const struct shell *sh, struct ls_ctx *ctx, size_t argc, char **argv)
+{
+	struct node_add_args a = {.auto_addr = true};
+	int ret;
+
+	if (argc < 3 || argc > 4) {
+		return fail(sh, -EINVAL, "usage: nodes add <eui> [<addr>]");
+	}
+	if (strlen(argv[2]) != 2 * LS_DEV_EUI_SIZE ||
+	    parse_hex(argv[2], a.eui, sizeof(a.eui)) != LS_DEV_EUI_SIZE) {
+		return fail(sh, -EINVAL, "the EUI is 16 hex digits");
+	}
+	if (argc == 4) {
+		if (parse_addr(argv[3], &a.addr) < 0) {
+			return fail(sh, -EINVAL, "bad node address");
+		}
+		a.auto_addr = false;
+	}
+
+	ret = ls_call_sync(ctx, node_add_sync_fn, &a);
+	if (ret == -EEXIST) {
+		return fail(sh, ret, "EUI or address already in the table");
+	} else if (ret == -EINVAL) {
+		return fail(sh, ret, "address out of range");
+	} else if (ret == -ENOSPC) {
+		return fail(sh, ret, "node table full");
+	} else if (ret < 0) {
+		return fail(sh, ret, "cannot add the node");
+	}
+
+	shell_print(sh, "addr: 0x%04x", ret);
+	return done(sh);
+}
+
+static int node_del_sync_fn(struct ls_ctx *ctx, void *arg)
+{
+	return ls_coord_remove_node(ctx, (uint16_t)POINTER_TO_UINT(arg));
+}
+
+static int nodes_del(const struct shell *sh, struct ls_ctx *ctx, size_t argc, char **argv)
+{
+	uint16_t addr;
+	int ret;
+
+	if (argc != 3) {
+		return fail(sh, -EINVAL, "usage: nodes del <addr>");
+	}
+	if (parse_addr(argv[2], &addr) < 0) {
+		return fail(sh, -EINVAL, "bad node address");
+	}
+
+	ret = ls_call_sync(ctx, node_del_sync_fn, UINT_TO_POINTER(addr));
+	if (ret == -ENOENT) {
+		return fail(sh, ret, "unknown node");
+	} else if (ret < 0) {
+		return fail(sh, ret, "cannot remove the node");
+	}
+
+	return done(sh);
+}
+#endif /* CONFIG_LORA_STAR_SHELL_DEBUG */
+
+static int cmd_nodes(const struct shell *sh, size_t argc, char **argv)
+{
+	struct ls_ctx *ctx = ls_get_ctx();
+
+	use_shell(sh);
+
+	if (!ls_is_coordinator(ctx)) {
+		return fail(sh, -ENOTSUP, "not a coordinator");
+	}
+	if (argc == 1) {
+		return nodes_list(sh, ctx);
+	}
+#ifdef CONFIG_LORA_STAR_SHELL_DEBUG
+	if (strcmp(argv[1], "add") == 0) {
+		return nodes_add(sh, ctx, argc, argv);
+	} else if (strcmp(argv[1], "del") == 0) {
+		return nodes_del(sh, ctx, argc, argv);
+	}
+	return fail(sh, -EINVAL, "usage: nodes [add <eui> [<addr>] | del <addr>]");
+#else
+	ARG_UNUSED(argv);
+	return fail(sh, -EINVAL, "usage: nodes");
+#endif
 }
 
 #endif /* CONFIG_LORA_STAR_COORDINATOR */
@@ -785,6 +940,94 @@ static int cmd_rx(const struct shell *sh, size_t argc, char **argv)
 	return done(sh);
 }
 
+#ifdef CONFIG_LORA_STAR_SHELL_DEBUG
+
+/* Called by the radio's receive callback, which never runs concurrently. */
+static void on_raw_rx(struct ls_ctx *ctx, const uint8_t *data, size_t len, int16_t rssi, int8_t snr,
+		      void *user_data)
+{
+	static char hex[2 * UINT8_MAX + 1];
+
+	ARG_UNUSED(ctx);
+	ARG_UNUSED(user_data);
+
+	hex[0] = '\0';
+	bin2hex(data, len, hex, sizeof(hex));
+	EVENT("raw rssi=%d snr=%d len=%zu data=%s", rssi, snr, len, hex);
+}
+
+struct raw_tx_args {
+	uint8_t data[UINT8_MAX];
+	size_t len;
+};
+
+static int raw_tx_sync_fn(struct ls_ctx *ctx, void *arg)
+{
+	struct raw_tx_args *a = arg;
+	struct ls_status st;
+	int ret;
+
+	/* Would end the response window the request is listening in. */
+	ret = ls_get_status(ctx, &st);
+	if (ret < 0) {
+		return ret;
+	}
+	if (st.busy) {
+		return -EBUSY;
+	}
+
+	return ls_mac_send_raw(ctx, a->data, a->len);
+}
+
+/* Static: too big for the shell thread's stack, and commands never overlap. */
+static struct raw_tx_args raw_tx_args;
+
+static int cmd_raw(const struct shell *sh, size_t argc, char **argv)
+{
+	struct ls_ctx *ctx = ls_get_ctx();
+	int len, ret;
+
+	use_shell(sh);
+
+	if (argc == 3 && strcmp(argv[1], "tx") == 0) {
+		len = parse_hex(argv[2], raw_tx_args.data, sizeof(raw_tx_args.data));
+		if (len == -EMSGSIZE) {
+			return fail(sh, len, "frame too long");
+		} else if (len < 0) {
+			return fail(sh, len, "frame must be an even number of hex digits");
+		}
+		raw_tx_args.len = len;
+
+		ret = ls_call_sync(ctx, raw_tx_sync_fn, &raw_tx_args);
+		if (ret == -EBUSY) {
+			return fail(sh, ret, "waiting for a response, try again");
+		} else if (ret < 0) {
+			return fail(sh, ret, "radio error");
+		}
+		return done(sh);
+	}
+
+	if (argc == 3 && strcmp(argv[1], "rx") == 0) {
+		if (strcmp(argv[2], "on") == 0) {
+			ret = ls_mac_monitor_start(ctx, on_raw_rx, NULL);
+		} else if (strcmp(argv[2], "off") == 0) {
+			ret = ls_mac_monitor_stop(ctx);
+		} else {
+			return fail(sh, -EINVAL, "usage: raw rx [on|off]");
+		}
+		/* Already in the requested state: not an error. */
+		if (ret < 0 && ret != -EALREADY) {
+			return fail(sh, ret, "cannot change the monitor");
+		}
+		shell_print(sh, "raw_rx: %s", argv[2]);
+		return done(sh);
+	}
+
+	return fail(sh, -EINVAL, "usage: raw tx <hex> | raw rx on|off");
+}
+
+#endif /* CONFIG_LORA_STAR_SHELL_DEBUG */
+
 static int cmd_factory_reset(const struct shell *sh, size_t argc, char **argv)
 {
 	int ret;
@@ -805,6 +1048,16 @@ static int cmd_factory_reset(const struct shell *sh, size_t argc, char **argv)
 	return done(sh);
 }
 
+#ifdef CONFIG_LORA_STAR_SHELL_DEBUG
+#define NETKEY_HELP                                                                                \
+	"[show|generate|clear|<hex>]: network key check value (or show, "                          \
+	"generate, clear or set the key)"
+#define NODES_HELP "[add <eui> [<addr>] | del <addr>]: coordinator node table (or edit it)"
+#else
+#define NETKEY_HELP "Network key check value"
+#define NODES_HELP  "Coordinator: node table"
+#endif
+
 /* Arguments are checked by the commands, to report them as "Error" lines. */
 #define LS_CMD(name, help, handler) SHELL_CMD_ARG(name, NULL, help, handler, 1, 4)
 /* Leaves the entry out, handler included, when flag is not enabled. */
@@ -818,7 +1071,7 @@ SHELL_STATIC_SUBCMD_SET_CREATE(
 		LS_CMD(state, "Role, address, network key check value, session, ...", cmd_state),
 	LS_CMD(addr, "Own short address", cmd_addr),
 	LS_CMD(role, "[node|coordinator]: role, and role to boot as (set: next boot)", cmd_role),
-	LS_CMD(netkey, "Network key check value", cmd_netkey),
+	LS_CMD(netkey, NETKEY_HELP, cmd_netkey),
 	LS_COND_CMD(CONFIG_LORA_STAR_PAIRING, pair,
 		    "[stop]: start (or stop) pairing in this device's role", cmd_pair)
 		LS_COND_CMD(CONFIG_LORA_STAR_NODE, join, "Node: join the coordinator", cmd_join)
@@ -830,10 +1083,13 @@ SHELL_STATIC_SUBCMD_SET_CREATE(
 	LS_COND_CMD(CONFIG_LORA_STAR_COORDINATOR, downlink,
 		    "<addr> <hex>: queue a downlink for the node's next ACK", cmd_downlink)
 		LS_CMD(rx, "[on|off]: keep the radio receiving", cmd_rx),
-	LS_COND_CMD(CONFIG_LORA_STAR_COORDINATOR, nodes, "Coordinator: node table", cmd_nodes)
+	LS_COND_CMD(CONFIG_LORA_STAR_COORDINATOR, nodes, NODES_HELP, cmd_nodes)
 		LS_CMD(stats, "[reset]: traffic counters", cmd_stats),
-	LS_CMD(factory_reset, "Erase all LoRa Star settings, then reboot (if CONFIG_REBOOT)",
-	       cmd_factory_reset),
+	LS_COND_CMD(CONFIG_LORA_STAR_SHELL_DEBUG, raw,
+		    "tx <hex> | rx on|off: send bytes as they are, print every frame received",
+		    cmd_raw) LS_CMD(factory_reset,
+				    "Erase all LoRa Star settings, then reboot (if CONFIG_REBOOT)",
+				    cmd_factory_reset),
 	SHELL_SUBCMD_SET_END);
 
 SHELL_CMD_REGISTER(lora_star, &ls_cmds, "LoRa Star commands", NULL);

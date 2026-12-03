@@ -108,6 +108,14 @@ int ls_storage_coord_save_next_addr(struct ls_ctx *ctx, uint16_t next_addr);
  * @return 0 on success, negative errno on failure.
  */
 int ls_storage_coord_save_node(uint16_t short_addr, const struct ls_node_record *rec);
+
+/**
+ * @brief Delete the record of the node at @p short_addr.
+ *
+ * @param short_addr  Node short address.
+ * @return 0 on success, negative errno on failure.
+ */
+int ls_storage_coord_delete_node(uint16_t short_addr);
 #endif
 
 #endif /* STORAGE_H */

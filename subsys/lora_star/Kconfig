@@ -248,6 +248,19 @@ config LORA_STAR_SHELL
 	  Commands end with "Done" or "Error <errno> (<NAME>): <text>", and
 	  asynchronous events print "[ls] <event> key=value ..." lines.
 
+config LORA_STAR_SHELL_DEBUG
+	bool "LoRa Star debug shell commands"
+	depends on LORA_STAR_SHELL
+	help
+	  Add commands for development and testing that a product must not
+	  ship, as they reveal or bypass the network's security:
+	    netkey show|generate|clear|<hex>  read or set the network key
+	    nodes add <eui> [addr] | del <addr>  edit the coordinator's table
+	    raw tx <hex>                      transmit bytes as they are
+	    raw rx [on|off]                   print every frame received
+	  A full-size frame takes 256 hex digits: raise SHELL_CMD_BUFF_SIZE
+	  to send one with "raw tx".
+
 module = LORA_STAR
 module-str = lora_star
 source "subsys/logging/Kconfig.template.log_config"

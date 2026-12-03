@@ -18,7 +18,8 @@
 /**
  * @brief Add a node to the coordinator's table, with a given address.
  *
- * Registers a node provisioned out of band, with no pairing required. A node
+ * For a node that already has the network key (provisioned).
+ * Automatic addresses then continue after the highest address given. A node
  * already in the table keeps its address: @p short_addr is ignored.
  *
  * The record is persisted to Settings before returning.
@@ -29,8 +30,8 @@
  *                    LS_ADDR_MAX.
  * @param is_known    Optional output: true if the node was in the table
  *                    already. May be NULL.
- * @return The node's short address, -EINVAL on a bad argument, -ENOSPC if
- *         the table is full.
+ * @return The node's short address, -EINVAL on a bad argument, -EEXIST if
+ *         another node has @p short_addr, -ENOSPC if the table is full.
  */
 int ls_coord_add_node(struct ls_ctx *ctx, const uint8_t dev_eui[LS_DEV_EUI_SIZE],
 		      uint16_t short_addr, bool *is_known);
@@ -51,6 +52,20 @@ int ls_coord_add_node(struct ls_ctx *ctx, const uint8_t dev_eui[LS_DEV_EUI_SIZE]
  */
 int ls_coord_add_node_auto(struct ls_ctx *ctx, const uint8_t dev_eui[LS_DEV_EUI_SIZE],
 			   bool *is_known);
+
+/**
+ * @brief Remove a node from the coordinator's table and from Settings.
+ *
+ * Its session ends, and a downlink queued for it with @ref ls_coord_send()
+ * completes with -ECANCELED.  The node can join again only after it is
+ * added back, by pairing or @ref ls_coord_add_node().  Call from the LoRa
+ * Star thread.
+ *
+ * @param ctx         LoRa Star context.
+ * @param short_addr  Address of the node to remove.
+ * @return 0 on success, -ENOENT if no node has that address.
+ */
+int ls_coord_remove_node(struct ls_ctx *ctx, uint16_t short_addr);
 
 /**
  * @brief Initialise the coordinator's node table.
