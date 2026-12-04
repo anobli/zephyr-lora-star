@@ -9,7 +9,18 @@ See tests/integration/README.md.
 """
 
 from .device import CLI_READY, CommandError, Device
-from .testbed import SimTestbed, Testbed
+from .lab import Lab, LabError
+from .testbed import HwTestbed, SimTestbed, Testbed
 from .timing import Timing
 
-__all__ = ['CLI_READY', 'CommandError', 'Device', 'SimTestbed', 'Testbed', 'Timing']
+__all__ = [
+    'CLI_READY',
+    'CommandError',
+    'Device',
+    'HwTestbed',
+    'Lab',
+    'LabError',
+    'SimTestbed',
+    'Testbed',
+    'Timing',
+]

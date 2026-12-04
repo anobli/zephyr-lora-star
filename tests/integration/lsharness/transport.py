@@ -7,6 +7,8 @@ import queue
 import re
 import subprocess
 import threading
+import time
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 
 ANSI = re.compile(r'\x1b\[[0-9;]*[A-Za-z]')
@@ -27,14 +29,22 @@ class Transport:
     def write_line(self, line: str):
         raise NotImplementedError
 
+    def drain(self, quiet_s: float = 0.2):
+        """Drop what was received so far, once the device is quiet for quiet_s."""
+        while True:
+            try:
+                self.lines.get(timeout=quiet_s)
+            except queue.Empty:
+                return
+
     def close(self):
         self.log.close()
 
-    def _start_reader(self, stream):
-        threading.Thread(target=self._reader, args=(stream,), daemon=True).start()
+    def _start_reader(self, lines: Iterable[str]):
+        threading.Thread(target=self._reader, args=(lines,), daemon=True).start()
 
-    def _reader(self, stream):
-        for raw in stream:
+    def _reader(self, lines: Iterable[str]):
+        for raw in lines:
             line = ANSI.sub('', raw).rstrip()
             if not self.log.closed:
                 self.log.write(line + '\n')
@@ -74,4 +84,59 @@ class ProcessTransport(Transport):
         except subprocess.TimeoutExpired:
             self.proc.kill()
             self.proc.wait()
+        super().close()
+
+
+class SerialTransport(Transport):
+    """A shell on a serial port, or anything pyserial opens from a URL.
+
+    ``url`` is a device (/dev/ttyUSB0), or a pyserial URL such as
+    socket://host:port (a raw TCP bridge, e.g. ser2net or Jumpstarter's port
+    forwarding) or rfc2217://host:port.
+
+    Lines are typed in chunks of ``chunk`` bytes, ``pace_s`` apart: a UART
+    shell only buffers so much while it is busy (echoing, printing).
+    """
+
+    def __init__(
+        self,
+        url: str,
+        log_path: Path,
+        baudrate: int = 115200,
+        chunk: int = 32,
+        pace_s: float = 0.003,
+    ):
+        import serial  # pyserial: only needed for boards
+
+        super().__init__(log_path)
+        self.chunk = chunk
+        self.pace_s = pace_s
+        self.port = serial.serial_for_url(url, baudrate=baudrate, timeout=0.1)
+        self._closing = threading.Event()
+        self._start_reader(self._read_lines())
+
+    def _read_lines(self) -> Iterator[str]:
+        buf = b''
+        while not self._closing.is_set():
+            try:
+                data = self.port.read(self.port.in_waiting or 1)
+            except Exception:  # port closed under us, or device gone
+                if self._closing.is_set():
+                    return
+                raise
+            buf += data
+            *lines, buf = buf.split(b'\n')
+            for line in lines:
+                yield line.decode(errors='replace').rstrip('\r')
+
+    def write_line(self, line: str):
+        data = (line + '\r').encode()
+        for i in range(0, len(data), self.chunk):
+            self.port.write(data[i : i + self.chunk])
+            self.port.flush()
+            time.sleep(self.pace_s)
+
+    def close(self):
+        self._closing.set()
+        self.port.close()
         super().close()

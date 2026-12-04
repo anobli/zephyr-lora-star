@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from .device import CLI_READY, Device
+from .lab import Lab
 from .transport import ProcessTransport
 
 
@@ -98,3 +99,51 @@ class SimTestbed(Testbed):
         dev.close()
         self.devices.remove(dev)
         return self.device(dev.name, exe=Path(dev.transport.proc.args[0]), ready=dev.ready_pattern)
+
+
+class HwTestbed(Testbed):
+    """Boards of a Lab, running the CLI sample.
+
+    Each device a test opens gets the next board of the lab.  Boards keep
+    running between tests: each is first factory reset (settings erased,
+    then rebooted), so every test starts from blank devices, as on native_sim.
+    """
+
+    def __init__(self, lab: Lab, workdir: Path, **kwargs):
+        super().__init__(**kwargs)
+        self.lab = lab
+        self.workdir = workdir
+        self.board_of: dict[str, str] = {}
+
+    def _open(self, name: str, ready: str = CLI_READY, **kwargs) -> Device:
+        if kwargs:
+            raise TypeError(f'boards take no {", ".join(kwargs)}')
+        if name not in self.board_of:
+            free = [b for b in self.lab.devices if b not in self.board_of.values()]
+            if not free:
+                pytest.skip(
+                    f'needs more than the {len(self.lab.devices)} boards of {self.lab.path}'
+                )
+            self.board_of[name] = free[0]
+        board = self.board_of[name]
+        transport = self.lab.open_transport(board, self.workdir / f'{name}-{board}.log')
+        try:
+            # Drop the end of a previous test's output, and any half-typed line.
+            transport.drain()
+            transport.write_line('')
+            transport.write_line(f'{self.command} factory_reset')
+            return Device(name, transport, command=self.command, ready=ready)
+        except BaseException:
+            transport.close()
+            raise
+
+    def power_cycle(self, dev: Device) -> Device:
+        """Cut the power if the board has a power driver, else reboot it.
+
+        Either way the board restarts from flash with an empty RAM.
+        """
+        if self.lab.power_cycle(self.board_of[dev.name]):
+            dev.wait_ready()
+        else:
+            dev.reboot()
+        return dev

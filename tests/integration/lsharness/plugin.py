@@ -7,6 +7,11 @@ Run by twister (which gives the build directory), or standalone:
 
     pytest tests/integration/cli --ls-build-dir=build/cli
 
+or on boards flashed with the CLI sample, described in a YAML file (see
+lab.py):
+
+    pytest tests/integration/cli --ls-testbed=boards.yaml
+
 Markers:
     sim_only      the test needs the simulated radio
     needs_debug   the test uses the debug shell commands
@@ -19,7 +24,8 @@ from pathlib import Path
 import pytest
 import yaml
 
-from .testbed import SimTestbed
+from .lab import Lab, LabError
+from .testbed import HwTestbed, SimTestbed
 
 MARKERS = {
     'sim_only': 'the test needs the simulated radio',
@@ -36,6 +42,9 @@ def pytest_addoption(parser):
         help='Zephyr build directory of the images to test (default: the one twister built)',
     )
     group.addoption(
+        '--ls-testbed', type=Path, help='YAML file of the boards to test on, instead of native_sim'
+    )
+    group.addoption(
         '--ls-command',
         default='lora_star',
         help='name of the LoRa Star shell command (default: %(default)s)',
@@ -48,6 +57,9 @@ def pytest_configure(config):
 
 
 def pytest_runtest_setup(item):
+    # Before any fixture: those of simulated devices need a build directory.
+    if item.get_closest_marker('sim_only') and item.config.getoption('--ls-testbed'):
+        pytest.skip('needs the simulated radio')
     if item.get_closest_marker('needs_crypto') and importlib.util.find_spec('cryptography') is None:
         pytest.skip('needs the cryptography package')
 
@@ -85,16 +97,30 @@ def ls_image(ls_build_dir):
     return image
 
 
+@pytest.fixture(scope='session')
+def ls_lab(request):
+    """The boards of --ls-testbed, or None to run on native_sim."""
+    if (path := request.config.getoption('--ls-testbed')) is None:
+        yield None
+        return
+    try:
+        lab = Lab(path)
+    except (OSError, LabError, yaml.YAMLError) as e:
+        pytest.exit(f'--ls-testbed: {e}', 2)
+    yield lab
+    lab.close()
+
+
 @pytest.fixture
-def testbed(request, ls_image, tmp_path):
+def testbed(request, ls_lab, tmp_path):
     """Devices for this test; closed when it ends."""
-    bed = SimTestbed(
-        ls_image(),
-        tmp_path,
+    kwargs = dict(
         command=request.config.getoption('--ls-command'),
         needs_debug=request.node.get_closest_marker('needs_debug') is not None,
     )
-    if request.node.get_closest_marker('sim_only') and not bed.simulated:
-        pytest.skip('needs the simulated radio')
+    if ls_lab is None:
+        bed = SimTestbed(request.getfixturevalue('ls_image')(), tmp_path, **kwargs)
+    else:
+        bed = HwTestbed(ls_lab, tmp_path, **kwargs)
     yield bed
     bed.close()

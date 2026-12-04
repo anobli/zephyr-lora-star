@@ -5,5 +5,7 @@
 pytest>=7
 # Frame and key check computations on the host (needs_crypto tests).
 cryptography
-# Build directories (sysbuild domains.yaml).
+# Build directories (sysbuild domains.yaml), testbed files.
 pyyaml
+# Boards (--ls-testbed); Jumpstarter labs also need jumpstarter-all.
+pyserial

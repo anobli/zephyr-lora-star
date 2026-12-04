@@ -20,12 +20,48 @@ Standalone, during development: build once, then run pytest on the build.
     west build -b native_sim -d build/cli samples/cli
     pytest tests/integration/cli --ls-build-dir=build/cli
 
+On boards: flash every board with the CLI sample, list them in a YAML
+file, and give it instead of a build directory.
+
+    west build -b lora_e5_dev_board -d build/cli-e5 samples/cli
+    pytest tests/integration/cli --ls-testbed=boards.yaml
+
+```yaml
+devices:
+  e5-a:
+    port: /dev/serial/by-id/usb-1a86_USB_Serial-if00-port0
+  e5-b:
+    port: socket://lab-host:4001      # any pyserial URL
+```
+
+Boards in a [Jumpstarter](https://jumpstarter.dev) lab are reached through
+the exporter's drivers (`pip install jumpstarter-all`):
+
+```yaml
+jumpstarter:                  # alone: the lease of the enclosing "jmp shell"
+  selector: lab=lora-star     # or lease an exporter matching this
+devices:
+  e5-a:
+    console: e5-a.serial      # pyserial driver, path in the exporter tree
+    power: e5-a.power         # optional, for power cycles
+  e5-b:
+    console: e5-b.serial
+```
+
+    jmp shell -l lab=lora-star -- pytest tests/integration/cli --ls-testbed=lab.yaml
+
+The boards are a pool: a test takes them in the file's order, whatever it
+names its devices, and each is factory reset (then switched to the role
+the test wants) before use.  Tests needing more boards than listed, and
+`sim_only` tests, are skipped.  See `lsharness/lab.py`.
+
 Each device's output is in its log file under the test's `tmp_path`
 (`pytest --basetemp=out` keeps them in `out/`).
 
 Options:
 
 - `--ls-build-dir`: build directory (default: the one twister built).
+- `--ls-testbed`: YAML file of boards to run on, instead of native_sim.
 - `--ls-command`: name of the shell command, if not `lora_star`.
 
 ## Writing tests
@@ -48,3 +84,5 @@ def test_uplink(testbed):
 - Take waits from `dev.timing`, computed from the device's `info`, rather
   than hard-coding them: radio settings differ between boards.
 - Markers: `sim_only`, `needs_debug`, `needs_crypto`.
+- Boards sit close together in a lab: tests must not depend on range or
+  signal strength (pairing's RSSI threshold is always met).
