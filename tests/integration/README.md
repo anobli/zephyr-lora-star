@@ -5,7 +5,8 @@ output contract (see `subsys/lora_star/shell.c`), so the same tests run on
 native_sim processes sharing the simulated `lora_udp` radio and on boards.
 
 - `lsharness/`: the pytest plugin and library (devices, testbeds, timing).
-- `cli/`: LoRa Star behaviour, on the CLI sample (`samples/cli`).
+- `cli/`: LoRa Star behaviour, on the CLI sample (`samples/cli`); with
+  malformed frames and distances on the simulated radio (`.adversarial`).
 - `pairing/`: the coordinator and node samples.
 
 ## Running
@@ -83,6 +84,11 @@ def test_uplink(testbed):
   while a command ran.
 - Take waits from `dev.timing`, computed from the device's `info`, rather
   than hard-coding them: radio settings differ between boards.
+- `lsharness.flows` has the common steps: `pair()`, `pair_fails()`,
+  `provision()`.
+- On native_sim, `testbed.air` watches and injects frames on the radio
+  (`lsharness.frames` builds them), and `testbed.node(rssi=-90)` places a
+  device at a distance: such tests are `sim_only`.
 - Markers: `sim_only`, `needs_debug`, `needs_crypto`.
 - Boards sit close together in a lab: tests must not depend on range or
   signal strength (pairing's RSSI threshold is always met).

@@ -10,8 +10,14 @@ common:
     - native_sim
   timeout: 900
   harness: pytest
-  harness_config:
-    pytest_root:
-      - "pytest/test_cli.py"
 tests:
-  lora_star.integration.cli: {}
+  lora_star.integration.cli:
+    harness_config:
+      pytest_root:
+        - "pytest/test_cli.py"
+  # Frames injected on, and link quality given to, the simulated radio.
+  lora_star.integration.cli.adversarial:
+    harness_config:
+      pytest_root:
+        - "pytest/test_malformed_frames.py"
+        - "pytest/test_pairing_rssi.py"

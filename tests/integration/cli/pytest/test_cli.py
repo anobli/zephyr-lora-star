@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 """
-LoRa Star behaviour, driven through the CLI sample on simulated devices.
+LoRa Star behaviour, driven through the CLI sample, simulated or on boards.
 
 Unlike the samples, the CLI never acknowledges by itself: the tests answer
 with "ack", or not, which exercises timeouts and downlinks in ACKs.
@@ -12,37 +12,8 @@ import re
 
 import pytest
 from lsharness.crypto import kcv
-
-KEY = '000102030405060708090a0b0c0d0e0f'
-ADDR = r'(0x[0-9a-f]{4})'
-
-
-def provision(coord, node, key: str = KEY) -> str:
-    """Give both the same key and register the node, without pairing.
-
-    Returns the address the node got on joining.
-    """
-    kcv = node.get(f'netkey {key}', 'kcv')
-    # Setting a key drops every session: only when it differs.
-    if coord.get('state', 'netkey') != kcv:
-        coord.cmd(f'netkey {key}')
-    eui = node.get('eui', 'eui')
-    addr = coord.get(f'nodes add {eui}', 'addr')
-    node.cmd('join')
-    assert node.event(rf'join result=ok addr={ADDR}').group(1) == addr
-    coord.event(rf'node_join addr={addr} eui={eui}')
-    return addr
-
-
-def pair(coord, node) -> str:
-    """Pair through the CLI; return the address the node got on joining."""
-    coord.cmd('pair')
-    node.cmd('pair')
-    eui = node.event(r'pair result=ok eui=([0-9a-f]{16})').group(1)
-    coord.event(rf'pair result=ok eui={eui}')
-    addr = node.event(rf'join result=ok addr={ADDR}').group(1)
-    coord.event(rf'node_join addr={addr} eui={eui}')
-    return addr
+from lsharness.flows import ADDR, pair, provision
+from lsharness.flows import DEFAULT_KEY as KEY
 
 
 def test_role_applies_at_next_boot(testbed):
