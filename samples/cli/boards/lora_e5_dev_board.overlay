@@ -1,0 +1,15 @@
+/*
+ * Copyright (c) 2026 Alexandre Bailon <abailon@baylibre.com>
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * The board leaves the true random number generator disabled: without it,
+ * mbedTLS falls back to Zephyr's test generator and every key would be
+ * predictable.  The RNG needs a 48 MHz clock; the board runs from MSI at
+ * 48 MHz and has no PLL, so take the RNG clock from MSI.
+ */
+
+&rng {
+	clocks = <&rcc STM32_CLOCK(AHB3, 18)>,
+		 <&rcc STM32_SRC_MSI RNG_SEL(3)>;
+	status = "okay";
+};
