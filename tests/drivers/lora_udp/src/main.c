@@ -112,8 +112,8 @@ static void expect_frame(int r, const uint8_t *buf, size_t len)
 		   "radio %d did not receive the frame", r);
 	zassert_equal(f.len, len, "radio %d: got %u bytes, expected %zu", r, f.len, len);
 	zassert_mem_equal(f.data, buf, len, "radio %d: payload corrupted", r);
-	zassert_equal(f.rssi, 0);
-	zassert_equal(f.snr, 0);
+	zassert_equal(f.rssi, CONFIG_TEST_LORA_UDP_RSSI, "radio %d: rssi %d", r, f.rssi);
+	zassert_equal(f.snr, CONFIG_TEST_LORA_UDP_SNR, "radio %d: snr %d", r, f.snr);
 }
 
 static void expect_silence(int r)
@@ -266,8 +266,8 @@ ZTEST(lora_udp, test_sync_recv)
 
 	zassert_equal(len, sizeof(delayed_frame), "lora_recv returned %d", len);
 	zassert_mem_equal(buf, delayed_frame, sizeof(delayed_frame));
-	zassert_equal(rssi, 0);
-	zassert_equal(snr, 0);
+	zassert_equal(rssi, CONFIG_TEST_LORA_UDP_RSSI, "rssi %d", rssi);
+	zassert_equal(snr, CONFIG_TEST_LORA_UDP_SNR, "snr %d", snr);
 }
 
 /* Blocking lora_recv() gives up with -EAGAIN after its timeout. */

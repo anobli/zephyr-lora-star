@@ -7,4 +7,16 @@ config TEST_LORA_UDP_EXPECT_INIT_FAIL
 	  Set by the scenario that passes an invalid --lora-udp-group, to
 	  check that the driver refuses it instead of the normal test suite.
 
+config TEST_LORA_UDP_RSSI
+	int "RSSI every frame is expected to be received with"
+	default 0
+	help
+	  Must match the --lora-udp-rssi passed to the test binary (none: 0).
+
+config TEST_LORA_UDP_SNR
+	int "SNR every frame is expected to be received with"
+	default 0
+	help
+	  Must match the --lora-udp-snr passed to the test binary (none: 0).
+
 source "Kconfig.zephyr"

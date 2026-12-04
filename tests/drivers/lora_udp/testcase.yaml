@@ -12,6 +12,12 @@ common:
     - native_sim
 tests:
   lora_star.drivers.lora_udp: {}
+  lora_star.drivers.lora_udp.link_quality:
+    extra_configs:
+      - CONFIG_TEST_LORA_UDP_RSSI=-97
+      - CONFIG_TEST_LORA_UDP_SNR=-7
+      - CONFIG_NATIVE_EXTRA_CMDLINE_ARGS="--seed-random --lora-udp-port=47101
+        --lora-udp-rssi=-97 --lora-udp-snr=-7"
   lora_star.drivers.lora_udp.bad_group:
     extra_configs:
       - CONFIG_TEST_LORA_UDP_EXPECT_INIT_FAIL=y
