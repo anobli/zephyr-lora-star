@@ -1,0 +1,47 @@
+# Copyright (c) 2026 Alexandre Bailon <abailon@baylibre.com>
+# SPDX-License-Identifier: Apache-2.0
+
+"""Steps many tests share, through the CLI's output contract."""
+
+from .device import Device
+
+ADDR = r'(0x[0-9a-f]{4})'
+EUI = r'([0-9a-f]{16})'
+DEFAULT_KEY = '000102030405060708090a0b0c0d0e0f'
+
+
+def pair(coord: Device, node: Device, open_window: bool = True) -> str:
+    """Pair through the CLI; return the address the node got on joining.
+
+    Pairing only hands out the network key: the address comes from the join
+    that follows it.
+    """
+    if open_window:
+        coord.cmd('pair')
+    node.cmd('pair')
+    eui = node.event(rf'pair result=ok eui={EUI}', node.timing.pairing_s).group(1)
+    coord.event(rf'pair result=ok eui={eui}')
+    addr = node.event(rf'join result=ok addr={ADDR}', node.timing.queued_request_s).group(1)
+    coord.event(rf'node_join addr={addr} eui={eui}')
+    return addr
+
+
+def pair_fails(node: Device) -> str:
+    """Wait for the node's pairing attempt to fail; return the error name."""
+    return node.event(r'pair result=(?!ok)(\w+)', node.timing.pairing_s).group(1)
+
+
+def provision(coord: Device, node: Device, key: str = DEFAULT_KEY) -> str:
+    """Give both the same key and register the node, without pairing
+    (needs_debug).  Returns the address the node got on joining.
+    """
+    kcv = node.get(f'netkey {key}', 'kcv')
+    # Setting a key drops every session: only when it differs.
+    if coord.get('state', 'netkey') != kcv:
+        coord.cmd(f'netkey {key}')
+    eui = node.get('eui', 'eui')
+    addr = coord.get(f'nodes add {eui}', 'addr')
+    node.cmd('join')
+    assert node.event(rf'join result=ok addr={ADDR}').group(1) == addr
+    coord.event(rf'node_join addr={addr} eui={eui}')
+    return addr

@@ -8,12 +8,14 @@ tests run on native_sim processes sharing a simulated radio and on boards.
 See tests/integration/README.md.
 """
 
+from .air import Air
 from .device import CLI_READY, CommandError, Device
 from .lab import Lab, LabError
 from .testbed import HwTestbed, SimTestbed, Testbed
 from .timing import Timing
 
 __all__ = [
+    'Air',
     'CLI_READY',
     'CommandError',
     'Device',

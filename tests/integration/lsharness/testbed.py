@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from .air import Air
 from .device import CLI_READY, Device
 from .lab import Lab
 from .transport import ProcessTransport
@@ -67,6 +68,8 @@ class SimTestbed(Testbed):
     and the channel a UDP port of its own, so tests can run in parallel.
     Closing a device and opening it again under the same name is a power
     cycle: the flash file is kept.
+
+    ``air`` is a test radio on the channel, to watch and inject frames.
     """
 
     simulated = True
@@ -78,10 +81,24 @@ class SimTestbed(Testbed):
         self.port = random.randint(40000, 60000)
         self._ids = itertools.count(1)
         self._id_of: dict[str, int] = {}
+        self._open_args: dict[str, dict] = {}
+        self._air: Air | None = None
 
     def _open(
-        self, name: str, exe: Path | None = None, ready: str = CLI_READY, args: list[str] = ()
+        self,
+        name: str,
+        exe: Path | None = None,
+        ready: str = CLI_READY,
+        rssi: int | None = None,
+        snr: int | None = None,
+        args: list[str] = (),
     ) -> Device:
+        """Start a device.
+
+        rssi/snr: link quality every other radio, the coordinator included,
+        reports for this device's frames (--lora-udp-rssi/-snr): its distance.
+        """
+        self._open_args[name] = dict(exe=exe, ready=ready, rssi=rssi, snr=snr, args=args)
         dev_id = self._id_of.setdefault(name, next(self._ids))
         cmdline = [
             str(exe or self.exe),
@@ -91,14 +108,33 @@ class SimTestbed(Testbed):
             f'--seed={dev_id}',
             *args,
         ]
+        if rssi is not None:
+            cmdline.append(f'--lora-udp-rssi={rssi}')
+        if snr is not None:
+            cmdline.append(f'--lora-udp-snr={snr}')
         transport = ProcessTransport(cmdline, self.workdir / f'{name}.log')
         return Device(name, transport, command=self.command, ready=ready)
 
-    def power_cycle(self, dev: Device) -> Device:
-        """Stop the process and start it again on the same flash."""
+    def power_cycle(self, dev: Device, **changes) -> Device:
+        """Stop the process and start it again on the same flash.
+
+        changes override how it was opened, e.g. rssi= to move it.
+        """
         dev.close()
         self.devices.remove(dev)
-        return self.device(dev.name, exe=Path(dev.transport.proc.args[0]), ready=dev.ready_pattern)
+        return self.device(dev.name, **{**self._open_args[dev.name], **changes})
+
+    @property
+    def air(self) -> Air:
+        if self._air is None:
+            self._air = Air(self.port)
+        return self._air
+
+    def close(self):
+        super().close()
+        if self._air is not None:
+            self._air.close()
+            self._air = None
 
 
 class HwTestbed(Testbed):
