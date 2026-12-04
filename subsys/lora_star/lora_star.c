@@ -82,6 +82,8 @@ struct ls_pending {
 	uint16_t resp_src;
 	int retries;
 	uint32_t timeout_ms;
+	/** End of the current response window (k_uptime_get()). */
+	int64_t deadline;
 	struct ls_event saved_tx;
 };
 
@@ -468,7 +470,26 @@ static bool ls_dispatch_frame(struct ls_ctx *ctx, struct ls_frame *frame)
 
 static void ls_arm_timer(struct ls_pending *ps)
 {
+	ps->deadline = k_uptime_get() + ps->timeout_ms;
 	k_timer_start(&ack_timer, K_MSEC(ps->timeout_ms), K_NO_WAIT);
+}
+
+/*
+ * Wait for the rest of the response window, after a frame that looked like
+ * the response turned out not to be (stopping the timer to check it).
+ * Never longer: frames that are not the response, however many, must not
+ * delay the timeout.  If the window ended meanwhile, its timeout is already
+ * queued.
+ */
+static void ls_resume_timer(struct ls_pending *ps)
+{
+	int64_t left = ps->deadline - k_uptime_get();
+
+	if (k_timer_status_get(&ack_timer) > 0) {
+		return;
+	}
+
+	k_timer_start(&ack_timer, K_MSEC(MAX(left, 0)), K_NO_WAIT);
 }
 
 static void ls_pending_clear(struct ls_ctx *ctx, struct ls_pending *ps, int ret)
@@ -599,7 +620,7 @@ static void ls_handle_rx(struct ls_ctx *ctx, struct ls_pending *ps, struct ls_ev
 		ls_pending_clear(ctx, ps, 0);
 	} else {
 		/* Not consumed — MIC mismatch or wrong network; keep waiting. */
-		ls_arm_timer(ps);
+		ls_resume_timer(ps);
 	}
 }
 
