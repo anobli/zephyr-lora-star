@@ -352,6 +352,30 @@ ZTEST(lora_star_pairing_coord, test_coord_join_rssi_rejected)
 		      "PAIR_REQ below RSSI threshold must be rejected (semaphore should not fire)");
 }
 
+/*
+ * A radio reports weak signals below -128 dBm: the RSSI must not wrap
+ * around into a strong one on its way to the pairing gate.
+ */
+ZTEST(lora_star_pairing_coord, test_coord_join_very_weak_rssi_rejected)
+{
+	uint8_t node_pub[LS_PUBKEY_SIZE], node_priv[LS_PUBKEY_SIZE];
+	uint8_t nonce[LS_NONCE_SIZE] = {0x12, 0x34, 0x56, 0x78};
+	uint8_t jr_buf[LS_FRAME_SIZE(LS_PAIR_REQ_PAYLOAD_SIZE)] = {0};
+	int ret;
+
+	ret = test_ecdh_gen_keypair(node_pub, node_priv);
+	zassert_equal(ret, 0, "ECDH keygen failed: %d", ret);
+
+	build_pair_req(jr_buf, sizeof(jr_buf), test_dev_eui, node_pub, nonce);
+
+	/* -130 dBm: as an int8_t, it would read +126 dBm. */
+	ls_fake_radio_set_rx(jr_buf, sizeof(jr_buf), -130, 5);
+	ls_fake_radio_trigger_rx();
+
+	ret = k_sem_take(&g_join_sem, K_MSEC(200));
+	zassert_equal(ret, -EAGAIN, "PAIR_REQ at -130 dBm must be rejected");
+}
+
 ZTEST(lora_star_pairing_coord, test_coord_join_bad_mic)
 {
 	uint8_t node_pub[LS_PUBKEY_SIZE], node_priv[LS_PUBKEY_SIZE];

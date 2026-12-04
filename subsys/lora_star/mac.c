@@ -232,7 +232,7 @@ static void ls_mac_recv_cb(const struct device *dev, uint8_t *data, uint16_t siz
 
 	ls_frame_init(&ev.rx);
 	ev.type = LS_EVENT_RX;
-	ev.rx.rssi = (int8_t)rssi;
+	ev.rx.rssi = rssi;
 	ev.rx.payload_len = size - LS_OVERHEAD_SIZE;
 	memcpy(ev.rx.buf, data, size);
 

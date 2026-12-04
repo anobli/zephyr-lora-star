@@ -96,7 +96,7 @@ struct ls_frame {
 	uint8_t buf[LS_MAX_FRAME_SIZE]; /**< Raw frame buffer */
 	size_t payload_len;             /**< Application payload length in bytes */
 	/** RSSI of the received frame in dBm (negative). */
-	int8_t rssi;
+	int16_t rssi;
 };
 
 /**
