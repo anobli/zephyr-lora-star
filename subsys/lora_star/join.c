@@ -317,6 +317,10 @@ int ls_join_start(struct ls_ctx *ctx, const uint8_t dev_eui[LS_DEV_EUI_SIZE],
 	if (ctx == NULL || dev_eui == NULL) {
 		return -EINVAL;
 	}
+	/* A dual role build has this code: only a node joins. */
+	if (ls_is_coordinator(ctx)) {
+		return -ENOTSUP;
+	}
 
 	/*
 	 * A join is already in flight. Without this guard a second trigger —
@@ -385,6 +389,11 @@ static int ls_recovery_notice_cb(struct ls_ctx *ctx, struct ls_frame *frame, voi
 	int ret;
 
 	ARG_UNUSED(user_data);
+
+	/* Registered in a dual role build, coordinator included. */
+	if (ls_is_coordinator(ctx)) {
+		return 0;
+	}
 
 	type = ls_frame_get_type(frame);
 

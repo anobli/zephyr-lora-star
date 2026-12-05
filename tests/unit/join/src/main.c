@@ -167,6 +167,17 @@ static void join_before(void *fixture)
 	zassert_ok(ls_set_rx_always_on(g_ctx, true));
 }
 
+#ifdef CONFIG_LORA_STAR_NODE
+/* A dual role build has the node's join: the coordinator never runs it. */
+ZTEST(lora_star_join_coord, test_coordinator_does_not_join)
+{
+	static const uint8_t eui[LS_DEV_EUI_SIZE] = {0xC0};
+
+	zassert_true(ls_is_coordinator(g_ctx));
+	zassert_equal(ls_join_start(g_ctx, eui, NULL, NULL), -ENOTSUP);
+}
+#endif
+
 ZTEST(lora_star_join_coord, test_join_bad_mic_rejected)
 {
 	uint8_t nonce[LS_JOIN_NONCE_SIZE] = {0x11, 0x22, 0x33, 0x44};
