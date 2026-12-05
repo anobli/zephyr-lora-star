@@ -8,6 +8,7 @@ import re
 import subprocess
 import threading
 import time
+import warnings
 from collections.abc import Iterable, Iterator
 from pathlib import Path
 
@@ -82,6 +83,8 @@ class ProcessTransport(Transport):
         try:
             self.proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
+            # Killed: no exit handlers, so no coverage data from this run.
+            warnings.warn(f'{self.proc.args[0]} ignored SIGTERM, killed', stacklevel=2)
             self.proc.kill()
             self.proc.wait()
         super().close()

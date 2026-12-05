@@ -15,6 +15,12 @@ With twister, which builds the images and runs pytest:
 
     west twister -T tests/integration -p native_sim
 
+Coverage of the whole suite, unit and integration tests together, for the
+LoRa Star sources (report in `twister-out/coverage/index.html`):
+
+    west twister -T tests -p native_sim --coverage --coverage-tool gcovr \
+        --coverage-basedir .
+
 Standalone, during development: build once, then run pytest on the build.
 
     pip install -r tests/integration/requirements.txt

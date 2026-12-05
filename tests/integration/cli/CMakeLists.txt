@@ -11,3 +11,8 @@ find_package(Zephyr REQUIRED HINTS $ENV{ZEPHYR_BASE})
 project(lora_star_cli_test)
 
 target_sources(app PRIVATE ${LS_CLI}/src/main.c)
+
+# The devices reboot in place: keep the coverage collected before.
+if(CONFIG_COVERAGE_NATIVE_GCOV)
+  target_sources(app PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../common/ls_gcov_flush.c)
+endif()
