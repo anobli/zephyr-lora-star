@@ -1,0 +1,246 @@
+/*
+ * Copyright (c) 2026 Alexandre Bailon <abailon@baylibre.com>
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+/*
+ * The coordinator's node table at its limits: full, out of addresses,
+ * reloaded from Settings (a reboot), with a table of
+ * CONFIG_LORA_STAR_MAX_NODES=4 entries.
+ */
+
+#include <errno.h>
+#include <string.h>
+
+#include <zephyr/kernel.h>
+#include <zephyr/ztest.h>
+#include "ls_fake_radio.h"
+
+#include <lora_star/lora_star.h>
+#include <lora_star/coord.h>
+#include <lora_star/frame.h>
+
+#include "coord_internal.h"
+#include "storage.h"
+
+BUILD_ASSERT(CONFIG_LORA_STAR_MAX_NODES == 4);
+
+static struct ls_ctx *g_ctx;
+
+/* A DevEUI per node number. */
+static const uint8_t *eui(uint8_t n)
+{
+	static uint8_t euis[16][LS_DEV_EUI_SIZE];
+
+	__ASSERT_NO_MSG(n < ARRAY_SIZE(euis));
+	memset(euis[n], 0, LS_DEV_EUI_SIZE);
+	euis[n][0] = 0xE0;
+	euis[n][7] = n;
+	return euis[n];
+}
+
+static int active_nodes(void)
+{
+	struct ls_coord_ctx *coord = ls_coord_get();
+	int n = 0;
+
+	for (int i = 0; i < CONFIG_LORA_STAR_MAX_NODES; i++) {
+		n += coord->nodes[i].active;
+	}
+	return n;
+}
+
+/* Restart the coordinator's table from what it saved: as after a reboot. */
+static void reload(void)
+{
+	zassert_ok(ls_coord_table_init(g_ctx));
+}
+
+/* Fill the table with nodes 0..MAX_NODES-1, auto-assigned addresses. */
+static void fill_table(void)
+{
+	for (uint8_t n = 0; n < CONFIG_LORA_STAR_MAX_NODES; n++) {
+		zassert_true(ls_coord_add_node_auto(g_ctx, eui(n), NULL) > 0);
+	}
+	zassert_equal(active_nodes(), CONFIG_LORA_STAR_MAX_NODES);
+}
+
+static void *coord_setup(void)
+{
+	ls_fake_radio_reset();
+	g_ctx = ls_init(ls_fake_radio_dev());
+	zassert_not_null(g_ctx);
+	zassert_true(ls_is_coordinator(g_ctx));
+	return NULL;
+}
+
+/* Each test starts from an empty table, in RAM and in Settings. */
+static void coord_before(void *fixture)
+{
+	struct ls_coord_ctx *coord = ls_coord_get();
+
+	ARG_UNUSED(fixture);
+
+	for (int i = 0; i < CONFIG_LORA_STAR_MAX_NODES; i++) {
+		if (coord->nodes[i].active) {
+			zassert_ok(ls_coord_remove_node(g_ctx, coord->nodes[i].short_addr));
+		}
+	}
+	zassert_ok(ls_storage_coord_save_next_addr(g_ctx, LS_ADDR_MIN));
+	reload();
+	zassert_equal(coord->next_addr, LS_ADDR_MIN);
+	zassert_equal(active_nodes(), 0);
+}
+
+ZTEST(coord_table, test_addresses_assigned_in_order)
+{
+	for (uint8_t n = 0; n < CONFIG_LORA_STAR_MAX_NODES; n++) {
+		zassert_equal(ls_coord_add_node_auto(g_ctx, eui(n), NULL), LS_ADDR_MIN + n);
+	}
+}
+
+ZTEST(coord_table, test_known_node_keeps_its_address_when_full)
+{
+	bool is_known;
+
+	fill_table();
+	zassert_equal(ls_coord_add_node_auto(g_ctx, eui(2), &is_known), LS_ADDR_MIN + 2);
+	zassert_true(is_known);
+}
+
+/*
+ * A node that cannot join because the table is full retries: each attempt
+ * must not use up an address (nor write it to flash).
+ */
+ZTEST(coord_table, test_full_table_uses_no_address)
+{
+	struct ls_coord_ctx *coord = ls_coord_get();
+	uint16_t next_addr;
+
+	fill_table();
+	next_addr = coord->next_addr;
+
+	for (uint8_t n = CONFIG_LORA_STAR_MAX_NODES; n < 10; n++) {
+		zassert_equal(ls_coord_add_node_auto(g_ctx, eui(n), NULL), -ENOSPC);
+	}
+	zassert_equal(coord->next_addr, next_addr, "0x%04x addresses used by refused nodes",
+		      coord->next_addr - next_addr);
+
+	reload();
+	zassert_equal(coord->next_addr, next_addr, "saved next_addr changed");
+
+	/* A slot freed: the next node gets the next address. */
+	zassert_ok(ls_coord_remove_node(g_ctx, LS_ADDR_MIN));
+	zassert_equal(ls_coord_add_node_auto(g_ctx, eui(12), NULL), next_addr);
+}
+
+ZTEST(coord_table, test_full_table_refuses_explicit_address)
+{
+	fill_table();
+	zassert_equal(ls_coord_add_node(g_ctx, eui(8), 0x0100, NULL), -ENOSPC);
+	zassert_is_null(ls_coord_find_node(0x0100));
+}
+
+ZTEST(coord_table, test_address_space_exhausted)
+{
+	struct ls_coord_ctx *coord = ls_coord_get();
+
+	coord->next_addr = LS_ADDR_MAX;
+	zassert_equal(ls_coord_add_node_auto(g_ctx, eui(0), NULL), LS_ADDR_MAX);
+
+	/* Never the broadcast address, never wrapped to the coordinator's. */
+	zassert_equal(ls_coord_add_node_auto(g_ctx, eui(1), NULL), -ENOSPC);
+	zassert_equal(ls_coord_add_node_auto(g_ctx, eui(1), NULL), -ENOSPC);
+	zassert_is_null(ls_coord_find_node_by_eui(eui(1)));
+
+	reload();
+	zassert_equal(ls_coord_add_node_auto(g_ctx, eui(1), NULL), -ENOSPC,
+		      "exhausted after a reboot too");
+	zassert_not_null(ls_coord_find_node(LS_ADDR_MAX));
+}
+
+ZTEST(coord_table, test_explicit_address_bounds)
+{
+	zassert_equal(ls_coord_add_node(g_ctx, eui(0), LS_COORD_ADDR, NULL), -EINVAL);
+	zassert_equal(ls_coord_add_node(g_ctx, eui(0), LS_BCAST_ADDR, NULL), -EINVAL);
+	zassert_equal(active_nodes(), 0);
+	zassert_equal(ls_coord_add_node_auto(g_ctx, eui(0), NULL), LS_ADDR_MIN);
+	zassert_equal(ls_coord_add_node(g_ctx, eui(1), LS_ADDR_MAX, NULL), LS_ADDR_MAX);
+	zassert_equal(ls_coord_add_node(g_ctx, eui(2), LS_ADDR_MAX, NULL), -EEXIST);
+	zassert_equal(ls_coord_get()->next_addr, LS_ADDR_MAX + 1);
+	zassert_equal(ls_coord_add_node_auto(g_ctx, eui(3), NULL), -ENOSPC,
+		      "no address left above the explicit one");
+}
+
+ZTEST(coord_table, test_null_arguments)
+{
+	zassert_equal(ls_coord_add_node(NULL, eui(0), LS_ADDR_MIN, NULL), -EINVAL);
+	zassert_equal(ls_coord_add_node(g_ctx, NULL, LS_ADDR_MIN, NULL), -EINVAL);
+	zassert_equal(ls_coord_add_node_auto(NULL, eui(0), NULL), -EINVAL);
+	zassert_equal(ls_coord_add_node_auto(g_ctx, NULL, NULL), -EINVAL);
+	zassert_equal(active_nodes(), 0);
+
+	/* With a node to compare with. */
+	zassert_equal(ls_coord_add_node_auto(g_ctx, eui(0), NULL), LS_ADDR_MIN);
+	zassert_is_null(ls_coord_find_node_by_eui(NULL));
+}
+
+ZTEST(coord_table, test_reload_restores_table)
+{
+	struct ls_coord_ctx *coord = ls_coord_get();
+	uint16_t next_addr;
+
+	fill_table();
+	zassert_ok(ls_coord_remove_node(g_ctx, LS_ADDR_MIN + 1));
+	next_addr = coord->next_addr;
+
+	reload();
+	zassert_equal(active_nodes(), CONFIG_LORA_STAR_MAX_NODES - 1);
+	zassert_equal(coord->next_addr, next_addr);
+	zassert_is_null(ls_coord_find_node(LS_ADDR_MIN + 1));
+	for (uint8_t n = 0; n < CONFIG_LORA_STAR_MAX_NODES; n++) {
+		struct coord_node *node = ls_coord_find_node_by_eui(eui(n));
+
+		if (n == 1) {
+			zassert_is_null(node);
+			continue;
+		}
+		zassert_not_null(node, "node %u lost", n);
+		zassert_equal(node->short_addr, LS_ADDR_MIN + n);
+	}
+}
+
+static int dl_result;
+static int dl_calls;
+
+static void dl_done(int ret, void *user_data)
+{
+	ARG_UNUSED(user_data);
+	dl_result = ret;
+	dl_calls++;
+}
+
+/* A node removed with a downlink queued: the next node in its slot must not get it. */
+ZTEST(coord_table, test_removed_node_downlink_not_inherited)
+{
+	static const uint8_t data[] = {0xD1};
+	uint8_t buf[LS_MAX_PAYLOAD_SIZE];
+	size_t len = sizeof(buf);
+	ls_send_cb cb;
+	void *ud;
+	uint16_t addr;
+
+	fill_table();
+	dl_calls = 0;
+	zassert_ok(ls_coord_send(g_ctx, LS_ADDR_MIN + 3, data, sizeof(data), dl_done, NULL));
+	zassert_ok(ls_coord_remove_node(g_ctx, LS_ADDR_MIN + 3));
+	zassert_equal(dl_calls, 1);
+	zassert_equal(dl_result, -ECANCELED);
+
+	addr = ls_coord_add_node_auto(g_ctx, eui(9), NULL);
+	zassert_not_equal(addr, 0);
+	zassert_false(ls_coord_take_downlink(addr, buf, &len, &cb, &ud),
+		      "the new node got the removed node's downlink");
+}
+
+ZTEST_SUITE(coord_table, NULL, coord_setup, coord_before, NULL, NULL);
