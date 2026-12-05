@@ -581,6 +581,57 @@ static bool ls_replay_check(struct ls_ctx *ctx, uint16_t src, uint32_t fcnt)
 	return ls_node_replay_check(ctx, src, fcnt);
 }
 
+static const uint8_t *ls_resolve_rx_key(struct ls_ctx *ctx, uint16_t src);
+
+/*
+ * Authenticate, decrypt and replay-check a received DATA/ACK frame.  Done
+ * here, in the thread that also installs and drops sessions, so a frame is
+ * always checked against one consistent session.
+ */
+static bool ls_rx_accept(struct ls_ctx *ctx, struct ls_frame *frame)
+{
+	uint16_t src = ls_frame_get_src(frame);
+	const uint8_t *key = ls_resolve_rx_key(ctx, src);
+
+	if (!key) {
+		LOG_WRN("No active session for 0x%04x, dropping frame", src);
+		LS_STAT_INC(ctx, rx_no_session);
+		/*
+		 * Only the coordinator replies, and only for a node it
+		 * already knows about (ls_coord_notify_allowed() also
+		 * rate-limits) — an unrecognised address gets nothing,
+		 * so this can't be used to make the coordinator chatter
+		 * back to arbitrary spoofed addresses.
+		 */
+		if (ls_is_coordinator(ctx) && ls_coord_notify_allowed(src)) {
+			(void)ls_send_async(ctx, LS_TYPE_SESSION_UNKNOWN, LS_COORD_ADDR, src, 0,
+					    NULL, 0, ctx->network_key, false, 0, 0, 0, NULL, NULL);
+		}
+		return false;
+	}
+
+	if (ls_frame_check_signature(frame, key) < 0) {
+		LOG_WRN("MIC check failed, dropping frame");
+		LS_STAT_INC(ctx, rx_mic_errors);
+		return false;
+	}
+	if (ls_frame_decrypt(frame, key) < 0) {
+		LOG_WRN("Decryption failed, dropping frame");
+		LS_STAT_INC(ctx, rx_mic_errors);
+		return false;
+	}
+
+	/* After the MIC check: it advances the peer's counter. */
+	if (!ls_replay_check(ctx, src, ls_frame_get_fcnt(frame))) {
+		LOG_WRN("Replayed frame from 0x%04x (fcnt=%u), dropping", src,
+			ls_frame_get_fcnt(frame));
+		LS_STAT_INC(ctx, rx_replays);
+		return false;
+	}
+
+	return true;
+}
+
 static void ls_handle_rx(struct ls_ctx *ctx, struct ls_pending *ps, struct ls_event *ev)
 {
 	struct ls_frame *frame = &ev->rx;
@@ -591,10 +642,7 @@ static void ls_handle_rx(struct ls_ctx *ctx, struct ls_pending *ps, struct ls_ev
 	bool consumed;
 
 	if ((frame_type == LS_TYPE_DATA || frame_type == LS_TYPE_ACK) &&
-	    !ls_replay_check(ctx, frame_src, ls_frame_get_fcnt(frame))) {
-		LOG_WRN("Replayed frame from 0x%04x (fcnt=%u), dropping", frame_src,
-			ls_frame_get_fcnt(frame));
-		LS_STAT_INC(ctx, rx_replays);
+	    !ls_rx_accept(ctx, frame)) {
 		return;
 	}
 
@@ -611,7 +659,7 @@ static void ls_handle_rx(struct ls_ctx *ctx, struct ls_pending *ps, struct ls_ev
 	}
 
 	/*
-	 * For DATA/ACK responses the MAC already verified the MIC, so a match
+	 * For DATA/ACK responses ls_rx_accept() already verified the MIC, so a match
 	 * is always valid.  For PAIR_REQ responses (PAIR_ACCEPT), the dispatch
 	 * handler verifies the pairing MIC; if it returns 0 (not consumed) the
 	 * frame was rejected and we keep waiting.
@@ -1069,6 +1117,22 @@ static const uint8_t *ls_resolve_tx_key(struct ls_ctx *ctx, uint16_t dst)
 		return ls_coord_get_session_key(dst);
 	}
 	return ls_is_session_active(ctx) ? ctx->_session_key : NULL;
+}
+
+/*
+ * Resolves the key to use for verifying/decrypting a received DATA/ACK
+ * frame claiming to be from src: the node's own session key when src is
+ * the coordinator, or that node's session key when this is the coordinator
+ * receiving from src. NULL if src has no active session — replay-proofing
+ * a stale or forged session comes from there being no valid key to
+ * authenticate against, not from a saved counter.
+ */
+static const uint8_t *ls_resolve_rx_key(struct ls_ctx *ctx, uint16_t src)
+{
+	if (ls_is_coordinator(ctx)) {
+		return ls_coord_get_session_key(src);
+	}
+	return (src == LS_COORD_ADDR && ls_is_session_active(ctx)) ? ctx->_session_key : NULL;
 }
 
 int ls_send_ack(struct ls_ctx *ctx, uint16_t dst)

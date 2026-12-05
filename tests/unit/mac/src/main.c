@@ -152,6 +152,25 @@ ZTEST(lora_star_mac, test_ls_mac_recv)
 	zassert_mem_equal(ev.rx.buf, test_buf, sizeof(test_buf));
 }
 
+/* DATA/ACK are verified by the LoRa Star thread: the MAC passes them on as-is. */
+ZTEST(lora_star_mac, test_ls_mac_recv_data_unverified)
+{
+	static const uint8_t data[LS_FRAME_SIZE(2)] = {
+		LS_TYPE_DATA, 0x05, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00,
+		0x00,         0x00, 0xAA, 0xBB, 0xDE, 0xAD, 0xBE, 0xEF,
+	};
+	struct ls_event ev;
+
+	zassert_ok(ls_mac_recv(&ctx));
+	ls_fake_radio_set_rx(data, sizeof(data), -70, 5);
+	ls_fake_radio_trigger_rx();
+
+	zassert_ok(k_msgq_get(&ctx._msgq, &ev, K_NO_WAIT), "frame not passed on");
+	zassert_equal(ev.type, LS_EVENT_RX);
+	zassert_mem_equal(ev.rx.buf, data, sizeof(data), "frame modified");
+	zassert_equal(ev.rx.rssi, -70);
+}
+
 ZTEST(lora_star_mac, test_ls_mac_rx_stop_null_ctx)
 {
 	int ret;

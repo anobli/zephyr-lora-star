@@ -132,12 +132,11 @@ void ls_coord_clear_sessions(void);
 /**
  * @brief Rate-gate a SESSION_UNKNOWN notice for a node.
  *
- * Called from the MAC RX path (see @c mac.c) when a DATA/ACK frame claiming
- * to be from @p short_addr cannot be verified (no active session). Returns
- * true at most once per @c CONFIG_LORA_STAR_SESSION_UNKNOWN_COOLDOWN_MS for a
- * given, already-known node, and updates that node's timestamp as a side
- * effect when it does. Always false for an address with no table entry, so
- * this can't be used to make the coordinator respond to arbitrary spoofed
+ * Called from the LoRa Star thread's RX path (ls_rx_accept() in lora_star.c) when a DATA/ACK frame
+ * claiming to be from @p short_addr cannot be verified (no active session). Returns true at most
+ * once per @c CONFIG_LORA_STAR_SESSION_UNKNOWN_COOLDOWN_MS for a given, already-known node, and
+ * updates that node's timestamp as a side effect when it does. Always false for an address with no
+ * table entry, so this can't be used to make the coordinator respond to arbitrary spoofed
  * addresses.
  *
  * @param short_addr  Address the unverifiable frame claims to be from.
@@ -171,7 +170,7 @@ static inline bool ls_coord_replay_check(struct ls_ctx *ctx, uint16_t src, uint3
 	return true;
 }
 
-/* Coordinator role not built — never called by mac.c's key resolution, but
+/* Coordinator role not built — never called by the RX key resolution, but
  * keeps that dispatch free of #ifdef.
  */
 static inline const uint8_t *ls_coord_get_session_key(uint16_t short_addr)
@@ -185,7 +184,7 @@ static inline void ls_coord_clear_sessions(void)
 {
 }
 
-/* Coordinator role not built — never called by mac.c's RX path, but keeps
+/* Coordinator role not built — never called by the RX path, but keeps
  * that dispatch free of #ifdef.
  */
 static inline bool ls_coord_notify_allowed(uint16_t short_addr)

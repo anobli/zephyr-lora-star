@@ -8,13 +8,10 @@
 #include <zephyr/kernel.h>
 
 #include <lora_star/mac.h>
-#include <lora_star/coord.h>
 
-#include "coord_internal.h"
 #include "crypto.h"
 #include "event.h"
 #include "frame_internal.h"
-#include "lora_star_internal.h"
 #include "mac.h"
 #include "radio.h"
 
@@ -24,22 +21,6 @@ LOG_MODULE_REGISTER(ls_mac, CONFIG_LORA_STAR_LOG_LEVEL);
 int ls_mac_init(struct ls_ctx *ctx)
 {
 	return ls_radio_init(ctx->radio_dev);
-}
-
-/*
- * Resolves the key to use for verifying/decrypting a received DATA/ACK
- * frame claiming to be from src: the node's own session key when src is
- * the coordinator, or that node's session key when this is the coordinator
- * receiving from src. NULL if src has no active session — replay-proofing
- * a stale or forged session comes from there being no valid key to
- * authenticate against, not from a saved counter.
- */
-static const uint8_t *ls_resolve_rx_key(struct ls_ctx *ctx, uint16_t src)
-{
-	if (ls_is_coordinator(ctx)) {
-		return ls_coord_get_session_key(src);
-	}
-	return (src == LS_COORD_ADDR && ls_is_session_active(ctx)) ? ctx->_session_key : NULL;
 }
 
 int ls_mac_send(struct ls_ctx *ctx, struct ls_frame *frame, const uint8_t *key)
@@ -215,10 +196,6 @@ static void ls_mac_recv_cb(const struct device *dev, uint8_t *data, uint16_t siz
 {
 	struct ls_ctx *ctx = user_data;
 	struct ls_event ev;
-	const uint8_t *key;
-	uint16_t frame_src;
-	enum ls_frame_type type;
-	int ret;
 
 	ARG_UNUSED(dev);
 
@@ -236,43 +213,7 @@ static void ls_mac_recv_cb(const struct device *dev, uint8_t *data, uint16_t siz
 	ev.rx.payload_len = size - LS_OVERHEAD_SIZE;
 	memcpy(ev.rx.buf, data, size);
 
-	type = ls_frame_get_type(&ev.rx);
-
-	if (type == LS_TYPE_DATA || type == LS_TYPE_ACK) {
-		frame_src = ls_frame_get_src(&ev.rx);
-		key = ls_resolve_rx_key(ctx, frame_src);
-		if (!key) {
-			LOG_WRN("No active session for 0x%04x, dropping frame", frame_src);
-			LS_STAT_INC(ctx, rx_no_session);
-			/*
-			 * Only the coordinator replies, and only for a node it
-			 * already knows about (ls_coord_notify_allowed() also
-			 * rate-limits) — an unrecognised address gets nothing,
-			 * so this can't be used to make the coordinator chatter
-			 * back to arbitrary spoofed addresses.
-			 */
-			if (ls_is_coordinator(ctx) && ls_coord_notify_allowed(frame_src)) {
-				(void)ls_send_async(ctx, LS_TYPE_SESSION_UNKNOWN, LS_COORD_ADDR,
-						    frame_src, 0, NULL, 0, ctx->network_key, false,
-						    0, 0, 0, NULL, NULL);
-			}
-			return;
-		}
-
-		ret = ls_frame_check_signature(&ev.rx, key);
-		if (ret) {
-			LOG_WRN("MIC check failed, dropping frame");
-			LS_STAT_INC(ctx, rx_mic_errors);
-			return;
-		}
-		ret = ls_frame_decrypt(&ev.rx, key);
-		if (ret) {
-			LOG_WRN("Decryption failed, dropping frame");
-			LS_STAT_INC(ctx, rx_mic_errors);
-			return;
-		}
-	}
-
+	/* DATA/ACK are verified in the LoRa Star thread, with the session state. */
 	if (k_msgq_put(&ctx->_msgq, &ev, K_NO_WAIT) < 0) {
 		LOG_WRN("RX queue full, frame dropped");
 		LS_STAT_INC(ctx, rx_queue_full);

@@ -902,9 +902,16 @@ static void status_in_thread_fn(struct ls_ctx *ctx, void *arg)
 	k_sem_give(arg);
 }
 
+/*
+ * Releases the LoRa Star thread held by block_thread_fn().  Given before each
+ * test too, so a test failing while it holds the thread does not hang the rest.
+ */
+static struct k_sem st_release;
+
 static void *status_setup(void)
 {
 	suite_setup();
+	k_sem_init(&st_release, 0, 1);
 	zassert_ok(ls_coord_table_init(g_ctx));
 	return NULL;
 }
@@ -950,6 +957,7 @@ static void status_before(void *fixture)
 	memset(g_ctx->_handlers, 0, sizeof(g_ctx->_handlers));
 	k_mutex_unlock(&g_ctx->_handlers_lock);
 	ls_reset_stats(g_ctx);
+	k_sem_give(&st_release);
 }
 
 ZTEST(lora_star_status, test_post_call_runs_in_lora_star_thread)
@@ -1096,6 +1104,96 @@ ZTEST(lora_star_status, test_stats_rx)
 	zassert_equal(stats.rx_malformed, 1, "got %u", stats.rx_malformed);
 	zassert_equal(stats.rx_no_session, 1, "got %u", stats.rx_no_session);
 	zassert_equal(stats.rx_queue_full, 0);
+}
+
+/* Holds the LoRa Star thread until the test gives the semaphore. */
+static void block_thread_fn(struct ls_ctx *ctx, void *arg)
+{
+	ARG_UNUSED(ctx);
+	k_sem_take(arg, K_FOREVER);
+}
+
+static void new_session_fn(struct ls_ctx *ctx, void *arg)
+{
+	ARG_UNUSED(ctx);
+	ls_coord_set_session(ST_NODE_ADDR, arg);
+}
+
+static atomic_t st_data_calls;
+
+static int count_data_cb(struct ls_ctx *ctx, struct ls_frame *frame, void *user_data)
+{
+	ARG_UNUSED(ctx);
+	ARG_UNUSED(frame);
+	ARG_UNUSED(user_data);
+	atomic_inc(&st_data_calls);
+	return 0;
+}
+
+/*
+ * A frame received under the old session but processed after a new one is
+ * installed (a join) is checked against the new session: dropped.
+ */
+ZTEST(lora_star_status, test_rx_checked_against_session_at_processing)
+{
+	static const uint8_t new_key[LS_NETWORK_KEY_SIZE] = {0x77, 0x01};
+	struct ls_stats stats;
+
+	g_ctx->role = LS_ROLE_COORDINATOR;
+	ls_set_own_addr(g_ctx, LS_COORD_ADDR);
+	zassert_equal(ls_coord_add_node(g_ctx, st_node_eui, ST_NODE_ADDR, NULL), ST_NODE_ADDR);
+	ls_coord_set_session(ST_NODE_ADDR, test_network_key);
+	atomic_clear(&st_data_calls);
+	zassert_not_null(ls_register_data_cb(g_ctx, LS_BCAST_ADDR, count_data_cb, NULL));
+
+	k_sem_reset(&st_release);
+	zassert_ok(ls_post_call(g_ctx, block_thread_fn, &st_release));
+	zassert_ok(ls_post_call(g_ctx, new_session_fn, (void *)new_key));
+	st_inject_data(ST_NODE_ADDR, 1, test_network_key); /* old session */
+	k_sem_give(&st_release);
+	k_msleep(50);
+
+	ls_get_stats(g_ctx, &stats);
+	zassert_equal(stats.rx_mic_errors, 1, "got %u", stats.rx_mic_errors);
+	zassert_equal(atomic_get(&st_data_calls), 0, "frame of the old session delivered");
+
+	/* The new session's counter was not advanced by the dropped frame. */
+	st_inject_data(ST_NODE_ADDR, 1, new_key);
+	zassert_equal(atomic_get(&st_data_calls), 1);
+}
+
+/* A known node without a session is told to join, at most once per cooldown. */
+ZTEST(lora_star_status, test_session_unknown_reply)
+{
+	/* A node no other test adds, so it never had a session. */
+	static const uint8_t eui[LS_DEV_EUI_SIZE] = {0x5A, 0x0E, 0x02, 0x03,
+						     0x04, 0x05, 0x06, 0x07};
+	const uint16_t addr = 0x000E;
+	struct ls_frame sent;
+	const uint8_t *tx;
+	uint32_t len;
+
+	g_ctx->role = LS_ROLE_COORDINATOR;
+	ls_set_own_addr(g_ctx, LS_COORD_ADDR);
+	ls_set_network_key(g_ctx, test_network_key);
+	zassert_equal(ls_coord_add_node(g_ctx, eui, addr, NULL), addr);
+
+	st_inject_data(addr, 1, test_network_key);
+
+	tx = ls_fake_radio_get_tx(&len);
+	zassert_not_null(tx, "no SESSION_UNKNOWN sent");
+	zassert_equal(len, LS_FRAME_SIZE(0));
+	ls_frame_init(&sent);
+	memcpy(sent.buf, tx, len);
+	zassert_equal(ls_frame_get_type(&sent), LS_TYPE_SESSION_UNKNOWN);
+	zassert_equal(ls_frame_get_dst(&sent), addr);
+	zassert_ok(ls_frame_check_signature(&sent, test_network_key));
+
+	/* Within the cooldown: no second notice. */
+	ls_fake_radio_reset();
+	ls_mac_recv(g_ctx);
+	st_inject_data(addr, 2, test_network_key);
+	zassert_is_null(ls_fake_radio_get_tx(NULL), "notice not rate-limited");
 }
 
 ZTEST_SUITE(lora_star_status, NULL, status_setup, status_before, NULL, NULL);

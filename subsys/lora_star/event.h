@@ -31,7 +31,7 @@ typedef void (*ls_call_fn)(struct ls_ctx *ctx, void *arg);
  * them one at a time.
  */
 enum ls_event_type {
-	/** Frame received from the radio and verified by the MAC layer. */
+	/** Frame received from the radio; DATA/ACK not verified yet. */
 	LS_EVENT_RX,
 	/** Frame to send, from @ref ls_send_async(). */
 	LS_EVENT_TX,
