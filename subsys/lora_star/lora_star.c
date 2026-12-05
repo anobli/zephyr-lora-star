@@ -64,7 +64,7 @@ enum req_state {
 };
 
 /*
- * The request in flight: a frame sent with want_resp, waiting for its
+ * The request in flight: a frame sent with a resp_type, waiting for its
  * response.  Only one at a time; the LoRa Star thread owns it.
  */
 struct ls_request {
@@ -72,8 +72,6 @@ struct ls_request {
 	int retries_left;
 	/** Response window of each attempt. */
 	uint32_t window_ms;
-	/** End of the current response window (k_uptime_get()). */
-	int64_t deadline;
 	/**
 	 * Changes with every attempt and when the request ends: a timer event
 	 * queued for an earlier attempt or request is recognised and ignored.
@@ -420,12 +418,13 @@ static bool ls_frame_matches_filter(struct ls_frame *frame, const struct ls_fram
 }
 
 /*
- * Dispatch a frame to all matching registered handlers.
- * Returns true if any handler returned a negative value (i.e., consumed the frame).
+ * Gives a frame to the handlers whose filter matches, in the order of the
+ * registry. The first one that fails ends it: the next ones do not get the
+ * frame. Returns that handler's error, 0 if none failed.
  */
-static bool ls_dispatch_frame(struct ls_ctx *ctx, struct ls_frame *frame)
+static int ls_dispatch_frame(struct ls_ctx *ctx, struct ls_frame *frame)
 {
-	bool consumed = false;
+	int ret = 0;
 	int i;
 
 	k_mutex_lock(&ctx->_handlers_lock, K_FOREVER);
@@ -437,14 +436,14 @@ static bool ls_dispatch_frame(struct ls_ctx *ctx, struct ls_frame *frame)
 		if (!ls_frame_matches_filter(frame, &ctx->_handlers[i].filter)) {
 			continue;
 		}
-		if (ctx->_handlers[i].cb(ctx, frame, ctx->_handlers[i].user_data) < 0) {
-			consumed = true;
+		ret = ctx->_handlers[i].cb(ctx, frame, ctx->_handlers[i].user_data);
+		if (ret < 0) {
 			break;
 		}
 	}
 
 	k_mutex_unlock(&ctx->_handlers_lock);
-	return consumed;
+	return ret;
 }
 
 /*
@@ -525,7 +524,6 @@ static void ls_request_send_attempt(struct ls_ctx *ctx, struct ls_request *rq)
 
 	rq->state = REQ_WAIT_RESP;
 	rq->gen++;
-	rq->deadline = k_uptime_get() + rq->window_ms;
 	ls_req_timer_start(&ack_timer, rq, K_MSEC(rq->window_ms));
 }
 
@@ -545,29 +543,11 @@ static void ls_request_start(struct ls_ctx *ctx, struct ls_request *rq, const st
 	ls_request_send_attempt(ctx, rq);
 }
 
-/*
- * Wait for the rest of the response window, after a frame that looked like
- * the response turned out not to be (stopping the timer to check it).
- * Never longer: frames that are not the response, however many, must not
- * delay the timeout.  If the window ended meanwhile, its timeout is already
- * queued.
- */
-static void ls_resume_timer(struct ls_request *rq)
-{
-	int64_t left = rq->deadline - k_uptime_get();
-
-	if (k_timer_status_get(&ack_timer) > 0) {
-		return;
-	}
-
-	ls_req_timer_start(&ack_timer, rq, K_MSEC(MAX(left, 0)));
-}
-
 static void ls_handle_tx(struct ls_ctx *ctx, struct ls_request *rq, const struct ls_event *ev)
 {
 	int ret;
 
-	if (ev->tx.want_resp) {
+	if (ev->tx.resp_type != LS_TYPE_NONE) {
 		if (rq->state == REQ_IDLE) {
 			ls_request_start(ctx, rq, ev);
 		} else if (ls_deferred_count < LS_DEFERRED_MAX) {
@@ -628,8 +608,12 @@ static bool ls_rx_accept(struct ls_ctx *ctx, struct ls_frame *frame)
 		 * back to arbitrary spoofed addresses.
 		 */
 		if (ls_is_coordinator(ctx) && ls_coord_notify_allowed(src)) {
-			(void)ls_send_async(ctx, LS_TYPE_SESSION_UNKNOWN, LS_COORD_ADDR, src, 0,
-					    NULL, 0, ctx->network_key, false, 0, 0, 0, NULL, NULL);
+			(void)ls_send_async(ctx, &(struct ls_send_req){
+							 .type = LS_TYPE_SESSION_UNKNOWN,
+							 .src = LS_COORD_ADDR,
+							 .dst = src,
+							 .key = ctx->network_key,
+						 });
 		}
 		return false;
 	}
@@ -660,39 +644,35 @@ static void ls_handle_rx(struct ls_ctx *ctx, struct ls_request *rq, struct ls_ev
 {
 	struct ls_frame *frame = &ev->rx;
 	enum ls_frame_type frame_type = ls_frame_get_type(frame);
-	uint16_t frame_src = ls_frame_get_src(frame);
-	uint8_t req_type = ls_frame_get_type(&rq->tx.tx.frame);
-	bool matched = false;
-	bool consumed;
+	int ret;
 
 	if ((frame_type == LS_TYPE_DATA || frame_type == LS_TYPE_ACK) &&
 	    !ls_rx_accept(ctx, frame)) {
 		return;
 	}
 
-	if (rq->state == REQ_WAIT_RESP && frame_type == rq->tx.tx.resp_type &&
-	    (rq->tx.tx.resp_src == LS_BCAST_ADDR || frame_src == rq->tx.tx.resp_src)) {
-		k_timer_stop(&ack_timer);
-		matched = true;
-	}
-
-	consumed = ls_dispatch_frame(ctx, frame);
-
-	if (!matched) {
-		return;
+	/* Handlers see every frame, the response to a request included. */
+	ret = ls_dispatch_frame(ctx, frame);
+	if (ret < 0) {
+		LS_STAT_INC(ctx, rx_handler_errors);
+		LOG_WRN("Handler of frame type %u from 0x%04x failed: %d", ls_frame_get_type(frame),
+			ls_frame_get_src(frame), ret);
 	}
 
 	/*
-	 * For DATA/ACK responses ls_rx_accept() already verified the MIC, so a match
-	 * is always valid.  For PAIR_REQ responses (PAIR_ACCEPT), the dispatch
-	 * handler verifies the pairing MIC; if it returns 0 (not consumed) the
-	 * frame was rejected and we keep waiting.
+	 * Checked after the dispatch: a handler may have ended the request.
+	 * A frame that is not the response does not touch the timer, so
+	 * however many come, the window ends on time.
 	 */
-	if (req_type == LS_TYPE_DATA || req_type == LS_TYPE_ACK || consumed) {
-		ls_request_finish(ctx, rq, 0);
-	} else {
-		/* Not consumed — MIC mismatch or wrong network; keep waiting. */
-		ls_resume_timer(rq);
+	if (rq->state != REQ_WAIT_RESP || frame_type != rq->tx.tx.resp_type ||
+	    (rq->tx.tx.resp_src != LS_BCAST_ADDR &&
+	     ls_frame_get_src(frame) != rq->tx.tx.resp_src)) {
+		return;
+	}
+
+	ret = rq->tx.tx.resp_cb ? rq->tx.tx.resp_cb(ctx, frame, rq->tx.tx.user_data) : 0;
+	if (ret != LS_RESP_IGNORE) {
+		ls_request_finish(ctx, rq, ret);
 	}
 }
 
@@ -1196,15 +1176,13 @@ int ls_send_data_ack(struct ls_ctx *ctx, uint16_t dst, const uint8_t *data, size
 	return ls_sync_send(ls_send_data_ack_async(ctx, dst, data, len, ls_sync_done_cb, &w), &w);
 }
 
-int ls_send_async(struct ls_ctx *ctx, enum ls_frame_type type, uint16_t src, uint16_t dst,
-		  uint8_t flags, const uint8_t *payload, size_t payload_len, const uint8_t *key,
-		  bool want_resp, enum ls_frame_type resp_type, uint16_t resp_src,
-		  uint32_t timeout_ms, ls_send_cb done_cb, void *user_data)
+int ls_send_async(struct ls_ctx *ctx, const struct ls_send_req *req)
 {
 	struct ls_event ev;
 	int ret;
 
-	if (!ctx || payload_len > LS_MAX_PAYLOAD_SIZE || (payload_len > 0 && !payload)) {
+	if (!ctx || !req || req->payload_len > LS_MAX_PAYLOAD_SIZE ||
+	    (req->payload_len > 0 && !req->payload)) {
 		return -EINVAL;
 	}
 
@@ -1213,28 +1191,28 @@ int ls_send_async(struct ls_ctx *ctx, enum ls_frame_type type, uint16_t src, uin
 	 * when it is sent (it may change meanwhile, with a join); refused
 	 * here already if there is no session now.
 	 */
-	if (!key && !ls_session_get(ctx, dst)) {
+	if (!req->key && !ls_session_get(ctx, req->dst)) {
 		return -ENOTCONN;
 	}
 
 	ev.type = LS_EVENT_TX;
-	ls_frame_build(&ev.tx.frame, type, src, dst, flags);
-	if (payload_len > 0) {
-		ret = ls_frame_set_payload(&ev.tx.frame, payload, payload_len);
+	ls_frame_build(&ev.tx.frame, req->type, req->src, req->dst, req->flags);
+	if (req->payload_len > 0) {
+		ret = ls_frame_set_payload(&ev.tx.frame, req->payload, req->payload_len);
 		if (ret < 0) {
 			return ret;
 		}
 	}
-	ev.tx.use_session = key == NULL;
-	if (key) {
-		memcpy(ev.tx.key, key, LS_NETWORK_KEY_SIZE);
+	ev.tx.use_session = req->key == NULL;
+	if (req->key) {
+		memcpy(ev.tx.key, req->key, LS_NETWORK_KEY_SIZE);
 	}
-	ev.tx.want_resp = want_resp;
-	ev.tx.resp_type = resp_type;
-	ev.tx.resp_src = resp_src;
-	ev.tx.timeout_ms = timeout_ms;
-	ev.tx.done_cb = done_cb;
-	ev.tx.user_data = user_data;
+	ev.tx.resp_type = req->resp_type;
+	ev.tx.resp_src = req->resp_src;
+	ev.tx.timeout_ms = req->timeout_ms;
+	ev.tx.resp_cb = req->resp_cb;
+	ev.tx.done_cb = req->done_cb;
+	ev.tx.user_data = req->user_data;
 
 	return k_msgq_put(&ctx->_msgq, &ev, K_NO_WAIT);
 }
@@ -1246,8 +1224,15 @@ int ls_send_data_async(struct ls_ctx *ctx, uint16_t dst, const uint8_t *data, si
 		return -EINVAL;
 	}
 
-	return ls_send_async(ctx, LS_TYPE_DATA, ctx->own_addr, dst, 0, data, len, NULL, false, 0,
-			     LS_BCAST_ADDR, 0, done_cb, user_data);
+	return ls_send_async(ctx, &(struct ls_send_req){
+					  .type = LS_TYPE_DATA,
+					  .src = ctx->own_addr,
+					  .dst = dst,
+					  .payload = data,
+					  .payload_len = len,
+					  .done_cb = done_cb,
+					  .user_data = user_data,
+				  });
 }
 
 int ls_send_data_ack_async(struct ls_ctx *ctx, uint16_t dst, const uint8_t *data, size_t len,
@@ -1257,6 +1242,16 @@ int ls_send_data_ack_async(struct ls_ctx *ctx, uint16_t dst, const uint8_t *data
 		return -EINVAL;
 	}
 
-	return ls_send_async(ctx, LS_TYPE_DATA, ctx->own_addr, dst, LS_FLAG_ACK_REQ, data, len,
-			     NULL, true, LS_TYPE_ACK, dst, 0, done_cb, user_data);
+	return ls_send_async(ctx, &(struct ls_send_req){
+					  .type = LS_TYPE_DATA,
+					  .flags = LS_FLAG_ACK_REQ,
+					  .src = ctx->own_addr,
+					  .dst = dst,
+					  .payload = data,
+					  .payload_len = len,
+					  .resp_type = LS_TYPE_ACK,
+					  .resp_src = dst,
+					  .done_cb = done_cb,
+					  .user_data = user_data,
+				  });
 }

@@ -37,67 +37,116 @@ void ls_set_network_key(struct ls_ctx *ctx, const uint8_t key[LS_NETWORK_KEY_SIZ
  */
 void ls_set_own_addr(struct ls_ctx *ctx, uint16_t addr);
 
+/** Returned by an @c ls_resp_cb: the frame is not the response, keep waiting. */
+#define LS_RESP_IGNORE 1
+
+/**
+ * @brief Check a frame that may be the response to a request.
+ *
+ * Called from the LoRa Star thread for each frame of the expected type and
+ * source received while the request waits for its response, after the
+ * frame was dispatched to the registered frame handlers.  Not called for
+ * a frame received between two attempts.
+ *
+ * @param ctx        LoRa Star context.
+ * @param frame      The received frame (DATA/ACK already verified and decrypted).
+ * @param user_data  The request's @c user_data.
+ * @return 0 if it is the response: the request ends with 0;
+ *         @ref LS_RESP_IGNORE if not (wrong MIC, not for us): keep waiting,
+ *         the window is not extended;
+ *         a negative errno to end the request with that error.
+ */
+typedef int (*ls_resp_cb)(struct ls_ctx *ctx, struct ls_frame *frame, void *user_data);
+
+/**
+ * @brief A frame to send, for @ref ls_send_async().
+ *
+ * Unset fields are 0 / NULL: build it with designated initialisers.
+ */
+struct ls_send_req {
+	/** Frame type (LS_TYPE_*). */
+	enum ls_frame_type type;
+	/** Frame flags (combination of LS_FLAG_* constants). */
+	uint8_t flags;
+	/** Source address; @c ctx->own_addr for DATA and ACK frames. */
+	uint16_t src;
+	/** Destination address. */
+	uint16_t dst;
+	/** Payload, copied; NULL when @c payload_len is 0. */
+	const uint8_t *payload;
+	/** Payload length (0 to @ref LS_MAX_PAYLOAD_SIZE). */
+	size_t payload_len;
+	/**
+	 * Signing (and, for DATA/ACK, encryption) key, copied.  NULL, for
+	 * DATA and ACK only, uses @c dst's session key, looked up when the
+	 * frame is sent: for a request, at each attempt, so one queued
+	 * before a join is sent with the new session.
+	 */
+	const uint8_t *key;
+	/**
+	 * Type of the expected response, making this a request: it waits for
+	 * the response, and is sent again (up to @c
+	 * CONFIG_LORA_STAR_TX_MAX_RETRIES times) when none comes.  @ref
+	 * LS_TYPE_NONE for a frame that wants no response.  One request is in
+	 * flight at a time: one started meanwhile waits for it to end (up to 4
+	 * wait, after which @c done_cb gets -EBUSY).
+	 */
+	enum ls_frame_type resp_type;
+	/** Source of the expected response; @ref LS_BCAST_ADDR matches any. */
+	uint16_t resp_src;
+	/** Response window of each attempt (ms); 0 computes it from airtime. */
+	uint32_t timeout_ms;
+	/**
+	 * Checks a frame that may be the response; NULL accepts the first
+	 * frame of type @c resp_type from @c resp_src.  Only DATA and ACK
+	 * frames are authenticated before this: any other response type
+	 * needs a @c resp_cb that checks its MIC.
+	 */
+	ls_resp_cb resp_cb;
+	/**
+	 * Called once the frame was sent (no response wanted), or the request
+	 * ended: 0 on success, what @c resp_cb returned, -ETIMEDOUT when all
+	 * attempts got no response, -EBUSY when too many requests wait,
+	 * -ECANCELED when the request is cancelled, -ENOTCONN when @c key is
+	 * NULL and the session was dropped meanwhile, negative errno on other
+	 * failures.  May be NULL.
+	 */
+	ls_send_cb done_cb;
+	/** Forwarded to @c resp_cb and @c done_cb. */
+	void *user_data;
+};
+
 /**
  * @brief Low-level async frame send.
  *
- * Builds a frame with the given parameters, enqueues it for the LoRa Star
- * thread, and invokes @p done_cb when the send has completed (or failed).
+ * Builds a frame from @p req, enqueues it for the LoRa Star thread, and
+ * invokes @c req->done_cb when the send has completed (or failed).
  * Safe to call from any context including ISRs and the system workqueue.
  *
  * Frame type determines MAC behaviour:
  *
  * - DATA / ACK: stamps FCNT from @p ctx->fcnt (pre-increment, so the first
  *   value sent is 1), AES-128-CTR encrypts the payload, then AES-CMAC signs
- *   the frame.  Pass NULL for @p key to sign/encrypt with @p dst's session
- *   key (the node's session with the coordinator, or the coordinator's
- *   session with the addressed node), looked up when the frame is sent:
- *   for a request, at each attempt, so one queued before a join is sent
- *   with the new session.  Fails with -ENOTCONN if there is no session
- *   when called, or (through @p done_cb) when the frame is sent.
+ *   the frame, with @c key or the destination's session key (the node's
+ *   session with the coordinator, or the coordinator's session with the
+ *   addressed node).
  *
  * - PAIR_ACCEPT / JOIN_ACCEPT: stamps FCNT from @p ctx->fcnt
- *   (pre-increment), then AES-CMAC signs the frame with @p key, which must
+ *   (pre-increment), then AES-CMAC signs the frame with @c key, which must
  *   be supplied explicitly (there is no destination session to resolve yet
  *   — that is what these frames are establishing).  No encryption.
  *
  * - PAIR_REQ / JOIN_REQ: leaves FCNT at 0 (caller convention), then
- *   AES-CMAC signs the frame with @p key (also required explicitly).  No
+ *   AES-CMAC signs the frame with @c key (also required explicitly).  No
  *   encryption.
  *
- * @p src, @p dst, and @p flags are written into the frame header verbatim.
- * Pass @p ctx->own_addr as @p src for DATA and ACK frames.
- *
- * @param ctx         LoRa Star context.
- * @param type        Frame type (LS_TYPE_DATA, LS_TYPE_ACK, etc.).
- * @param src         Source address to write into the frame header.
- * @param dst         Destination address.
- * @param flags       Frame flags byte (combination of LS_FLAG_* constants).
- * @param payload     Payload buffer, or NULL when @p payload_len is 0.
- * @param payload_len Payload length in bytes (0 to @ref LS_MAX_PAYLOAD_SIZE).
- * @param key         Signing/encryption key.  NULL uses @p dst's session
- *                    key, looked up when sent (valid only for DATA and ACK); must
- *                    be non-NULL for PAIR/JOIN frames.
- * @param want_resp   When true, arm the retry timer and wait for a response.
- *                    One such request is in flight at a time: one started
- *                    meanwhile waits for it to end (up to 4 wait, after
- *                    which @p done_cb gets -EBUSY).
- * @param resp_type   Expected response frame type; ignored when !want_resp.
- * @param resp_src    Expected response source address (@ref LS_BCAST_ADDR matches any).
- * @param timeout_ms  Response window in ms; 0 auto-computes from airtime.
- * @param done_cb     Invoked on completion: 0 on success, -ETIMEDOUT when all
- *                    retries are exhausted, -EBUSY when too many requests
- *                    wait, -ENOTCONN when @p key is NULL and the session
- *                    was dropped meanwhile, negative errno on hard failure.
- *                    May be NULL.
- * @param user_data   Forwarded to @p done_cb.
- * @return 0 if the event was enqueued, -ENOMEM if the TX queue is full,
- *         -ENOTCONN if @p key is NULL and @p dst has no active session,
- *         -EINVAL on invalid arguments.
+ * @param ctx  LoRa Star context.
+ * @param req  The frame; copied, may be released on return.
+ * @return 0 if the event was enqueued, -ENOMSG / -EAGAIN if the queue is
+ *         full, -ENOTCONN if @c key is NULL and @c dst has no active
+ *         session, -EINVAL on invalid arguments.
  */
-int ls_send_async(struct ls_ctx *ctx, enum ls_frame_type type, uint16_t src, uint16_t dst,
-		  uint8_t flags, const uint8_t *payload, size_t payload_len, const uint8_t *key,
-		  bool want_resp, enum ls_frame_type resp_type, uint16_t resp_src,
-		  uint32_t timeout_ms, ls_send_cb done_cb, void *user_data);
+int ls_send_async(struct ls_ctx *ctx, const struct ls_send_req *req);
 
 /** Time left to the peer to process a frame before it answers, in ms. */
 #define LS_DATA_ACK_PROC_GUARD_MS 1000U
@@ -147,7 +196,7 @@ void ls_notify(struct ls_ctx *ctx, const struct ls_notify *notify);
 /**
  * @brief Cancel a request, in flight or waiting for its turn.
  *
- * Identifies the request (sent with @ref ls_send_async(), @c want_resp set)
+ * Identifies the request (sent with @ref ls_send_async(), @c resp_type set)
  * by its completion callback and user data.  Its callback is called with
  * -ECANCELED.  Call from the LoRa Star thread.
  *

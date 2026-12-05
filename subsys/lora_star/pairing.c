@@ -259,7 +259,7 @@ static int ls_pairing_pair_req_cb(struct ls_ctx *ctx, struct ls_frame *frame, vo
 	ls_frame_get_payload(frame, &payload, &payload_len);
 
 	if (payload_len != LS_PAIR_REQ_PAYLOAD_SIZE) {
-		return 0;
+		return -EBADMSG;
 	}
 
 	jr = (const struct ls_pair_req_payload *)payload;
@@ -275,7 +275,7 @@ static int ls_pairing_pair_req_cb(struct ls_ctx *ctx, struct ls_frame *frame, vo
 	memset(jr_key, 0, sizeof(jr_key));
 	if (ret < 0) {
 		LOG_WRN("PAIR_REQ MIC mismatch");
-		return 0;
+		return ret;
 	}
 
 	/*
@@ -285,7 +285,7 @@ static int ls_pairing_pair_req_cb(struct ls_ctx *ctx, struct ls_frame *frame, vo
 	ret = ls_pairing_ecdh_shared(pair_ctx->_priv_key, jr->node_pub_key, shared);
 	if (ret < 0) {
 		LOG_ERR("ECDH failed");
-		return 0;
+		return ret;
 	}
 
 	/*
@@ -298,7 +298,7 @@ static int ls_pairing_pair_req_cb(struct ls_ctx *ctx, struct ls_frame *frame, vo
 	memset(shared, 0, sizeof(shared));
 	if (ret < 0) {
 		LOG_ERR("Key derivation failed");
-		return 0;
+		return ret;
 	}
 
 	/*
@@ -313,7 +313,7 @@ static int ls_pairing_pair_req_cb(struct ls_ctx *ctx, struct ls_frame *frame, vo
 		LOG_ERR("Payload encryption failed");
 		memset(enc_buf, 0, sizeof(enc_buf));
 		memset(pairing_key, 0, sizeof(pairing_key));
-		return 0;
+		return ret;
 	}
 
 	memcpy(ja.coord_pub_key, pair_ctx->_pub_key, LS_PUBKEY_SIZE);
@@ -324,13 +324,18 @@ static int ls_pairing_pair_req_cb(struct ls_ctx *ctx, struct ls_frame *frame, vo
 	 * using the same derived key, which authenticates the coordinator and
 	 * binds the PAIR_ACCEPT to the specific ECDH exchange.
 	 */
-	ret = ls_send_async(ctx, LS_TYPE_PAIR_ACCEPT, LS_COORD_ADDR, LS_BCAST_ADDR, 0,
-			    (const uint8_t *)&ja, LS_PAIR_ACCEPT_PAYLOAD_SIZE, pairing_key, false,
-			    0, 0, 0, NULL, NULL);
+	ret = ls_send_async(ctx, &(struct ls_send_req){
+					 .type = LS_TYPE_PAIR_ACCEPT,
+					 .src = LS_COORD_ADDR,
+					 .dst = LS_BCAST_ADDR,
+					 .payload = (const uint8_t *)&ja,
+					 .payload_len = LS_PAIR_ACCEPT_PAYLOAD_SIZE,
+					 .key = pairing_key,
+				 });
 	memset(pairing_key, 0, sizeof(pairing_key));
 	if (ret < 0) {
 		LOG_ERR("PAIR_ACCEPT enqueue failed");
-		return 0;
+		return ret;
 	}
 
 	memset(pair_ctx->_priv_key, 0, sizeof(pair_ctx->_priv_key));
@@ -342,7 +347,7 @@ static int ls_pairing_pair_req_cb(struct ls_ctx *ctx, struct ls_frame *frame, vo
 
 	ls_pairing_close_window(pair_ctx, 0, jr->dev_eui);
 
-	return -1;
+	return 0;
 }
 
 int ls_pairing_coord_init(struct ls_ctx *ctx, struct ls_coord_pairing_ctx *pair_ctx)
@@ -423,12 +428,12 @@ int ls_pairing_coord_stop(struct ls_coord_pairing_ctx *pair_ctx)
 #ifdef CONFIG_LORA_STAR_NODE
 
 /*
- * Called by the LoRa Star thread (from ls_dispatch_frame) when a PAIR_ACCEPT
- * arrives.  Verifies the pairing MIC, recovers and saves the network key,
- * and stores the result in pair_ctx->_result.  Returns -1 to consume
- * the frame on success or crypto error; returns 0 (not consumed) if the MIC
- * does not match (e.g. a PAIR_ACCEPT from a different coordinator or network),
- * which tells the thread to restart the retry timer and keep waiting.
+ * Response check of the PAIR_REQ (an ls_resp_cb), called by the LoRa Star
+ * thread for a PAIR_ACCEPT from the coordinator.  Verifies the pairing MIC,
+ * recovers and saves the network key.  Returns 0 on success, a negative
+ * errno on a crypto error (pairing fails), or LS_RESP_IGNORE if the MIC
+ * does not match (e.g. a PAIR_ACCEPT from a different coordinator or
+ * network): keep waiting.
  */
 static int ls_pairing_pair_accept_cb(struct ls_ctx *ctx, struct ls_frame *frame, void *user_data)
 {
@@ -444,9 +449,8 @@ static int ls_pairing_pair_accept_cb(struct ls_ctx *ctx, struct ls_frame *frame,
 
 	ls_frame_get_payload(frame, &payload, &payload_len);
 
-	if (ls_frame_get_src(frame) != LS_COORD_ADDR ||
-	    payload_len != LS_PAIR_ACCEPT_PAYLOAD_SIZE) {
-		return 0;
+	if (payload_len != LS_PAIR_ACCEPT_PAYLOAD_SIZE) {
+		return LS_RESP_IGNORE;
 	}
 
 	ja = (const struct ls_pair_accept_payload *)payload;
@@ -466,14 +470,13 @@ static int ls_pairing_pair_accept_cb(struct ls_ctx *ctx, struct ls_frame *frame,
 
 	/*
 	 * Verify the PAIR_ACCEPT MIC using the freshly derived pairing key.
-	 * Return 0 (not consumed) on mismatch so the thread restarts the retry
-	 * timer and keeps waiting — this PAIR_ACCEPT was not for us.
+	 * On mismatch keep waiting — this PAIR_ACCEPT was not for us.
 	 */
 	ret = ls_frame_check_signature(frame, pairing_key);
 	if (ret < 0) {
 		LOG_WRN("PAIR_ACCEPT MIC mismatch — ignoring frame");
 		memset(pairing_key, 0, sizeof(pairing_key));
-		return 0;
+		return LS_RESP_IGNORE;
 	}
 
 	memcpy(network_key, ja->enc_payload, sizeof(network_key));
@@ -500,18 +503,16 @@ static int ls_pairing_pair_accept_cb(struct ls_ctx *ctx, struct ls_frame *frame,
 	}
 
 	LOG_INF("Paired — network key received");
-	pair_ctx->_result = 0;
-	return -1;
+	return 0;
 
 fail:
-	pair_ctx->_result = (ret < 0) ? ret : -EIO;
-	return -1;
+	return (ret < 0) ? ret : -EIO;
 }
 
 /*
- * Called by the LoRa Star thread after a PAIR_ACCEPT was received and
- * dispatched (ret=0), or after all retries are exhausted (ret=-ETIMEDOUT),
- * or after a hard send failure (ret<0).  On success, immediately starts the
+ * Called by the LoRa Star thread when the PAIR_REQ request ends: with what
+ * ls_pairing_pair_accept_cb() returned for the PAIR_ACCEPT (0 on success),
+ * -ETIMEDOUT after all retries, -ECANCELED, or a send failure.  On success, immediately starts the
  * join handshake to turn the freshly received network key into a working
  * session (see lora_star/join.h) — pairing alone only gets the node the
  * long-term key, not a session DATA/ACK traffic can use.  Delivers the final
@@ -520,15 +521,16 @@ fail:
 static void ls_pairing_node_on_done(int ret, void *user_data)
 {
 	struct ls_node_pairing_ctx *pair_ctx = user_data;
-	int result = (ret == 0) ? pair_ctx->_result : ret;
+	int result = ret;
 	ls_pairing_cb cb = pair_ctx->_cb;
 	void *cb_ud = pair_ctx->_cb_ud;
 
 	pair_ctx->_cb = NULL;
 	pair_ctx->_cb_ud = NULL;
-
-	ls_unregister_frame_cb(pair_ctx->_ctx, pair_ctx->_pair_accept_hdl);
-	pair_ctx->_pair_accept_hdl = NULL;
+	/* Before releasing the context: a new attempt generates its own keys. */
+	memset(pair_ctx->_priv_key, 0, sizeof(pair_ctx->_priv_key));
+	memset(pair_ctx->_pub_key, 0, sizeof(pair_ctx->_pub_key));
+	atomic_clear(&pair_ctx->_busy);
 
 	if (result == 0) {
 		int join_ret = ls_join_start(pair_ctx->_ctx, pair_ctx->dev_eui, NULL, NULL);
@@ -538,7 +540,7 @@ static void ls_pairing_node_on_done(int ret, void *user_data)
 		}
 	}
 
-	/* The handler is gone: a new attempt may be started from cb. */
+	/* The attempt is over: a new one may be started from cb. */
 	if (cb) {
 		cb(pair_ctx->_ctx, result, result == 0 ? pair_ctx->dev_eui : NULL, cb_ud);
 	}
@@ -556,11 +558,6 @@ static void ls_pairing_node_on_done(int ret, void *user_data)
 int ls_pairing_node_start(struct ls_ctx *ctx, struct ls_node_pairing_ctx *pair_ctx,
 			  ls_pairing_cb cb, void *user_data)
 {
-	static const struct ls_frame_filter ja_filter = {
-		.type = LS_TYPE_PAIR_ACCEPT,
-		.src = LS_COORD_ADDR,
-		.dst = LS_BCAST_ADDR,
-	};
 	struct ls_pair_req_payload jr;
 	uint8_t jr_key[LS_NETWORK_KEY_SIZE];
 	uint32_t window_ms;
@@ -571,29 +568,22 @@ int ls_pairing_node_start(struct ls_ctx *ctx, struct ls_node_pairing_ctx *pair_c
 	}
 
 	/* A previous attempt is still waiting for its PAIR_ACCEPT. */
-	if (pair_ctx->_pair_accept_hdl != NULL) {
+	if (!atomic_cas(&pair_ctx->_busy, 0, 1)) {
 		return -EALREADY;
 	}
 
 	pair_ctx->_ctx = ctx;
-	pair_ctx->_result = -ETIMEDOUT;
 
 	ret = sys_csrand_get(pair_ctx->_nonce, sizeof(pair_ctx->_nonce));
 	if (ret < 0) {
+		atomic_clear(&pair_ctx->_busy);
 		return ret;
 	}
 
 	ret = ls_pairing_ecdh_gen_keypair(pair_ctx->_pub_key, pair_ctx->_priv_key);
 	if (ret < 0) {
+		atomic_clear(&pair_ctx->_busy);
 		return ret;
-	}
-
-	pair_ctx->_pair_accept_hdl =
-		ls_register_frame_cb(ctx, &ja_filter, ls_pairing_pair_accept_cb, pair_ctx);
-	if (!pair_ctx->_pair_accept_hdl) {
-		memset(pair_ctx->_priv_key, 0, sizeof(pair_ctx->_priv_key));
-		memset(pair_ctx->_pub_key, 0, sizeof(pair_ctx->_pub_key));
-		return -ENOMEM;
 	}
 
 	/* Bound to this attempt: a new start returns -EALREADY until it ends. */
@@ -618,21 +608,30 @@ int ls_pairing_node_start(struct ls_ctx *ctx, struct ls_node_pairing_ctx *pair_c
 	window_ms = ls_mac_airtime_ms(ctx, LS_FRAME_SIZE(LS_PAIR_ACCEPT_PAYLOAD_SIZE)) +
 		    CONFIG_LORA_STAR_ACK_GUARD_MS + CONFIG_LORA_STAR_PAIRING_CRYPTO_GUARD_MS;
 
-	ret = ls_send_async(ctx, LS_TYPE_PAIR_REQ, LS_BCAST_ADDR, LS_BCAST_ADDR, 0,
-			    (const uint8_t *)&jr, LS_PAIR_REQ_PAYLOAD_SIZE, jr_key, true,
-			    LS_TYPE_PAIR_ACCEPT, LS_COORD_ADDR, window_ms, ls_pairing_node_on_done,
-			    pair_ctx);
+	ret = ls_send_async(ctx, &(struct ls_send_req){
+					 .type = LS_TYPE_PAIR_REQ,
+					 .src = LS_BCAST_ADDR,
+					 .dst = LS_BCAST_ADDR,
+					 .payload = (const uint8_t *)&jr,
+					 .payload_len = LS_PAIR_REQ_PAYLOAD_SIZE,
+					 .key = jr_key,
+					 .resp_type = LS_TYPE_PAIR_ACCEPT,
+					 .resp_src = LS_COORD_ADDR,
+					 .timeout_ms = window_ms,
+					 .resp_cb = ls_pairing_pair_accept_cb,
+					 .done_cb = ls_pairing_node_on_done,
+					 .user_data = pair_ctx,
+				 });
 	memset(jr_key, 0, sizeof(jr_key));
 	if (ret == 0) {
 		return 0;
 	}
 
-	ls_unregister_frame_cb(ctx, pair_ctx->_pair_accept_hdl);
-	pair_ctx->_pair_accept_hdl = NULL;
 	pair_ctx->_cb = NULL;
 	pair_ctx->_cb_ud = NULL;
 	memset(pair_ctx->_priv_key, 0, sizeof(pair_ctx->_priv_key));
 	memset(pair_ctx->_pub_key, 0, sizeof(pair_ctx->_pub_key));
+	atomic_clear(&pair_ctx->_busy);
 	return ret;
 }
 
@@ -640,13 +639,14 @@ static int ls_pairing_node_cancel_sync(struct ls_ctx *ctx, void *arg)
 {
 	struct ls_node_pairing_ctx *pair_ctx = arg;
 
-	/* Its completion (ls_pairing_node_on_done()) reports -ECANCELED. */
+	/*
+	 * Its completion (ls_pairing_node_on_done()) zeroes the keys and
+	 * reports -ECANCELED.
+	 */
 	if (ls_cancel_request(ctx, ls_pairing_node_on_done, pair_ctx) < 0) {
 		return -EALREADY;
 	}
 
-	memset(pair_ctx->_priv_key, 0, sizeof(pair_ctx->_priv_key));
-	memset(pair_ctx->_pub_key, 0, sizeof(pair_ctx->_pub_key));
 	return 0;
 }
 
@@ -698,7 +698,7 @@ static struct ls_node_pairing_ctx trigger_node_ctx;
 static int ls_pairing_trigger_node(struct ls_ctx *ctx, ls_pairing_cb cb, void *user_data)
 {
 	/* Not while an attempt runs: it reads dev_eui from the LoRa Star thread. */
-	if (trigger_node_ctx._pair_accept_hdl != NULL) {
+	if (atomic_get(&trigger_node_ctx._busy)) {
 		return -EALREADY;
 	}
 
@@ -772,7 +772,7 @@ bool ls_pairing_in_progress(void)
 #endif
 #ifdef CONFIG_LORA_STAR_NODE
 	if (!ls_is_coordinator(ctx)) {
-		return trigger_node_ctx._pair_accept_hdl != NULL;
+		return atomic_get(&trigger_node_ctx._busy) != 0;
 	}
 #endif
 	return false;

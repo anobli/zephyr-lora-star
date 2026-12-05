@@ -218,8 +218,11 @@ config LORA_STAR_MAX_FRAME_CBS
 	int "Maximum number of registered frame callbacks"
 	default 5
 	help
-	  Size of the static callback registry.  Slots are consumed by
-	  pairing handlers and application data handlers.
+	  Size of the static callback registry.  Slots are consumed by the
+	  coordinator's PAIR_REQ (while its pairing window is open) and
+	  JOIN_REQ handlers, the node's SESSION_UNKNOWN and COORD_HELLO
+	  handlers, the shell, and application handlers.  The responses to
+	  a node's own requests (PAIR_ACCEPT, JOIN_ACCEPT) take none.
 
 config LORA_STAR_THREAD_STACK_SIZE
 	int "Protocol thread stack size (bytes)"

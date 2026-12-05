@@ -556,7 +556,7 @@ ZTEST(lora_star_pairing_node, test_node_cancel)
 	zassert_ok(ls_pairing_node_cancel(&g_node_pair_ctx));
 	zassert_equal(g_pair_calls, 1, "the callback must be called once");
 	zassert_equal(g_pair_result, -ECANCELED);
-	zassert_is_null(g_node_pair_ctx._pair_accept_hdl, "PAIR_ACCEPT handler left behind");
+	zassert_false(atomic_get(&g_node_pair_ctx._busy), "the attempt must be over");
 
 	zassert_equal(ls_pairing_node_cancel(&g_node_pair_ctx), -EALREADY);
 

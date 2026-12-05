@@ -22,10 +22,11 @@
 #include "lora_star_internal.h"
 
 /*
- * Coordinator-side only, mirroring tests/unit/pairing's scope: exercises
- * ls_join_req_cb() (subsys/lora_star/join.c) by injecting JOIN_REQ frames
- * built the same way a real node would build them, and checking the
- * JOIN_ACCEPT reply plus the resulting node-table/session state.
+ * Coordinator side: exercises ls_join_req_cb() (subsys/lora_star/join.c) by
+ * injecting JOIN_REQ frames built the same way a real node would build
+ * them, and checking the JOIN_ACCEPT reply plus the resulting
+ * node-table/session state.  Node side (dual-role image only): runs
+ * ls_join_start() against JOIN_ACCEPT frames built by the test.
  */
 
 /*
@@ -139,6 +140,11 @@ static struct ls_ctx *g_ctx;
 static void *join_suite_setup(void)
 {
 	int ret;
+
+	/* ls_init() and ls_init_coord() only once per image. */
+	if (g_ctx) {
+		return NULL;
+	}
 
 	g_ctx = ls_init(ls_fake_radio_dev());
 	zassert_not_null(g_ctx, "ls_init failed");
@@ -332,3 +338,159 @@ ZTEST(lora_star_join_coord, test_join_notifies_node_join)
 }
 
 ZTEST_SUITE(lora_star_join_coord, NULL, join_suite_setup, join_before, NULL, NULL);
+
+/*
+ * Suite 3: Node join (dual-role image)
+ */
+
+#ifdef CONFIG_LORA_STAR_NODE
+
+static const uint8_t node_eui[LS_DEV_EUI_SIZE] = {0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01};
+
+static int g_join_result;
+static atomic_t g_join_calls;
+
+static void join_done(struct ls_ctx *ctx, int result, void *user_data)
+{
+	ARG_UNUSED(ctx);
+	ARG_UNUSED(user_data);
+	g_join_result = result;
+	atomic_inc(&g_join_calls);
+}
+
+static int failing_cb(struct ls_ctx *ctx, struct ls_frame *frame, void *user_data)
+{
+	ARG_UNUSED(ctx);
+	ARG_UNUSED(frame);
+	ARG_UNUSED(user_data);
+	return -1;
+}
+
+static struct ls_frame_handler *g_fillers[CONFIG_LORA_STAR_MAX_FRAME_CBS];
+
+static void node_join_before(void *fixture)
+{
+	ARG_UNUSED(fixture);
+
+	g_ctx->role = LS_ROLE_NODE;
+	g_ctx->always_on_rx = false;
+	ls_set_own_addr(g_ctx, LS_ADDR_UNASSIGNED);
+	memset(&g_ctx->_session, 0, sizeof(g_ctx->_session));
+	ls_set_network_key(g_ctx, test_network_key);
+	ls_fake_radio_reset();
+	g_join_result = 1;
+	atomic_clear(&g_join_calls);
+}
+
+static void node_join_after(void *fixture)
+{
+	ARG_UNUSED(fixture);
+
+	ARRAY_FOR_EACH(g_fillers, i) {
+		ls_unregister_frame_cb(g_ctx, g_fillers[i]);
+		g_fillers[i] = NULL;
+	}
+	g_ctx->role = LS_ROLE_COORDINATOR;
+	g_ctx->always_on_rx = true;
+	ls_set_own_addr(g_ctx, LS_COORD_ADDR);
+	ls_mac_recv(g_ctx);
+}
+
+/* The node nonce of the JOIN_REQ just sent. */
+static void sent_join_nonce(uint8_t nonce[LS_JOIN_NONCE_SIZE])
+{
+	const struct ls_join_req_payload *rq;
+	const uint8_t *sent;
+	uint32_t len;
+
+	sent = ls_fake_radio_get_tx(&len);
+	zassert_not_null(sent, "JOIN_REQ not sent");
+	zassert_equal(len, LS_FRAME_SIZE(LS_JOIN_REQ_PAYLOAD_SIZE));
+	zassert_equal(sent[0], LS_TYPE_JOIN_REQ);
+	rq = (const struct ls_join_req_payload *)(sent + LS_HDR_SIZE);
+	zassert_mem_equal(rq->dev_eui, node_eui, LS_DEV_EUI_SIZE);
+	memcpy(nonce, rq->node_nonce, LS_JOIN_NONCE_SIZE);
+}
+
+/* Deliver a JOIN_ACCEPT assigning addr, signed with key. */
+static void inject_join_accept(const uint8_t coord_nonce[LS_JOIN_NONCE_SIZE], uint16_t addr,
+			       const uint8_t key[LS_NETWORK_KEY_SIZE])
+{
+	struct ls_join_accept_payload ra;
+	struct ls_frame frame;
+
+	memcpy(ra.coord_nonce, coord_nonce, LS_JOIN_NONCE_SIZE);
+	sys_put_le16(addr, ra.short_addr);
+	ls_frame_build(&frame, LS_TYPE_JOIN_ACCEPT, LS_COORD_ADDR, LS_BCAST_ADDR, 0);
+	ls_frame_set_fcnt(&frame, 1);
+	zassert_ok(ls_frame_set_payload(&frame, (const uint8_t *)&ra, sizeof(ra)));
+	zassert_ok(ls_frame_sign(&frame, key));
+	ls_fake_radio_set_rx(frame.buf, LS_FRAME_SIZE(sizeof(ra)), -40, 5);
+	ls_fake_radio_trigger_rx();
+	k_msleep(10);
+}
+
+ZTEST(lora_star_join_node, test_node_join)
+{
+	static const uint8_t coord_nonce[LS_JOIN_NONCE_SIZE] = {0xA1, 0xA2, 0xA3, 0xA4};
+	static const uint8_t wrong_key[LS_NETWORK_KEY_SIZE] = {0xEE};
+	uint8_t node_nonce[LS_JOIN_NONCE_SIZE];
+	uint8_t session_key[LS_NETWORK_KEY_SIZE];
+
+	zassert_ok(ls_join_start(g_ctx, node_eui, join_done, NULL));
+	zassert_equal(ls_join_start(g_ctx, node_eui, join_done, NULL), -EBUSY);
+	k_msleep(10);
+	sent_join_nonce(node_nonce);
+
+	/* Not signed with the session key: not for us, keep waiting. */
+	inject_join_accept(coord_nonce, 0x0042, wrong_key);
+	zassert_equal(atomic_get(&g_join_calls), 0, "a forged JOIN_ACCEPT ended the join");
+	zassert_false(ls_is_session_active(g_ctx));
+
+	derive_session_key(node_eui, node_nonce, coord_nonce, session_key);
+	inject_join_accept(coord_nonce, 0x0042, session_key);
+
+	zassert_equal(atomic_get(&g_join_calls), 1);
+	zassert_equal(g_join_result, 0);
+	zassert_true(ls_is_session_active(g_ctx));
+	zassert_equal(g_ctx->own_addr, 0x0042);
+	zassert_mem_equal(g_ctx->_session.key, session_key, LS_NETWORK_KEY_SIZE);
+	zassert_equal(g_ctx->fcnt, 0);
+}
+
+/*
+ * The JOIN_ACCEPT is checked by the join request itself: it takes no frame
+ * handler slot, and handlers failing on JOIN_ACCEPT frames do not stop it.
+ */
+ZTEST(lora_star_join_node, test_node_join_with_handlers_full)
+{
+	static const struct ls_frame_filter filter = {
+		.type = LS_TYPE_JOIN_ACCEPT,
+		.src = LS_BCAST_ADDR,
+		.dst = LS_BCAST_ADDR,
+	};
+	static const uint8_t coord_nonce[LS_JOIN_NONCE_SIZE] = {0xB1, 0xB2, 0xB3, 0xB4};
+	uint8_t node_nonce[LS_JOIN_NONCE_SIZE];
+	uint8_t session_key[LS_NETWORK_KEY_SIZE];
+
+	ARRAY_FOR_EACH(g_fillers, i) {
+		g_fillers[i] = ls_register_frame_cb(g_ctx, &filter, failing_cb, NULL);
+	}
+	zassert_is_null(ls_register_frame_cb(g_ctx, &filter, failing_cb, NULL),
+			"the registry must be full");
+
+	zassert_ok(ls_join_start(g_ctx, node_eui, join_done, NULL));
+	k_msleep(10);
+	sent_join_nonce(node_nonce);
+
+	derive_session_key(node_eui, node_nonce, coord_nonce, session_key);
+	inject_join_accept(coord_nonce, 0x0043, session_key);
+
+	zassert_equal(atomic_get(&g_join_calls), 1);
+	zassert_equal(g_join_result, 0);
+	zassert_equal(g_ctx->own_addr, 0x0043);
+}
+
+ZTEST_SUITE(lora_star_join_node, NULL, join_suite_setup, node_join_before, node_join_after, NULL);
+
+#endif /* CONFIG_LORA_STAR_NODE */

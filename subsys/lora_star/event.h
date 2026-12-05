@@ -64,9 +64,10 @@ struct ls_event {
 			 * the frame is sent (each attempt of a request).
 			 */
 			bool use_session;
-			/** When true, arm the retry timer and wait for a response. */
-			bool want_resp;
-			/** Frame type of the expected response (LS_TYPE_*). */
+			/**
+			 * Frame type of the expected response (LS_TYPE_*), or
+			 * LS_TYPE_NONE when no response is wanted.
+			 */
 			enum ls_frame_type resp_type;
 			/**
 			 * Source address of the expected response.
@@ -74,11 +75,15 @@ struct ls_event {
 			 */
 			uint16_t resp_src;
 			/**
-			 * Response window in milliseconds.  A value of 0 falls
-			 * back to the default ACK timeout computation.
+			 * Response window in milliseconds; 0 to compute it (see
+			 * @c ls_send_req::timeout_ms).
 			 */
 			uint32_t timeout_ms;
+			/** Checks a frame that may be the response; may be NULL. */
+			ls_resp_cb resp_cb;
+			/** Called once the send ended; may be NULL. */
 			ls_send_cb done_cb;
+			/** Forwarded to @c resp_cb and @c done_cb. */
 			void *user_data;
 		} tx;
 

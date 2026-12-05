@@ -52,9 +52,18 @@ static int start_join_req(void)
 {
 	static const uint8_t payload = 0x42;
 
-	return ls_send_async(g_ctx, LS_TYPE_JOIN_REQ, LS_BCAST_ADDR, LS_BCAST_ADDR, 0, &payload, 1,
-			     test_key, true, LS_TYPE_JOIN_ACCEPT, LS_COORD_ADDR, WINDOW_MS, done_cb,
-			     NULL);
+	return ls_send_async(g_ctx, &(struct ls_send_req){
+					    .type = LS_TYPE_JOIN_REQ,
+					    .src = LS_BCAST_ADDR,
+					    .dst = LS_BCAST_ADDR,
+					    .payload = &payload,
+					    .payload_len = 1,
+					    .key = test_key,
+					    .resp_type = LS_TYPE_JOIN_ACCEPT,
+					    .resp_src = LS_COORD_ADDR,
+					    .timeout_ms = WINDOW_MS,
+					    .done_cb = done_cb,
+				    });
 }
 
 static unsigned int sends;

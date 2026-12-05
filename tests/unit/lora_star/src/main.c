@@ -60,7 +60,7 @@ static int stop_dispatch_cb(struct ls_ctx *ctx, struct ls_frame *frame, void *us
 	ARG_UNUSED(user_data);
 	g_last_type = ls_frame_get_type(frame);
 	k_sem_give(&g_cb_sem);
-	return -1;
+	return -EIO;
 }
 
 static int never_called_cb(struct ls_ctx *ctx, struct ls_frame *frame, void *user_data)
@@ -411,7 +411,7 @@ ZTEST(lora_star_callbacks, test_dispatch_no_match_dst)
 	zassert_equal(ret, -EAGAIN, "callback must not fire when dst does not match");
 }
 
-ZTEST(lora_star_callbacks, test_dispatch_stop_on_negative)
+ZTEST(lora_star_callbacks, test_dispatch_stops_on_error)
 {
 	struct ls_frame_filter filter = {
 		.type = LS_TYPE_NONE,
@@ -420,7 +420,10 @@ ZTEST(lora_star_callbacks, test_dispatch_stop_on_negative)
 	};
 	struct ls_frame_handler *hdl1;
 	struct ls_frame_handler *hdl2;
+	struct ls_stats before, after;
 	int ret;
+
+	ls_get_stats(g_ctx, &before);
 
 	/*
 	 * Register stop_dispatch_cb first so it occupies the lower-indexed
@@ -436,6 +439,11 @@ ZTEST(lora_star_callbacks, test_dispatch_stop_on_negative)
 
 	/* If never_called_cb fires, it calls zassert_unreachable. */
 	zassert_equal(ret, 0, "first handler must be invoked");
+
+	/* Its error is counted. */
+	k_msleep(10);
+	ls_get_stats(g_ctx, &after);
+	zassert_equal(after.rx_handler_errors, before.rx_handler_errors + 1);
 }
 
 /* The public functions refuse NULL arguments. */
@@ -1446,9 +1454,19 @@ static int req_start(int i)
 {
 	uint8_t payload = (uint8_t)i;
 
-	return ls_send_async(g_ctx, LS_TYPE_JOIN_REQ, LS_BCAST_ADDR, LS_BCAST_ADDR, 0, &payload, 1,
-			     test_network_key, true, LS_TYPE_JOIN_ACCEPT, LS_COORD_ADDR,
-			     REQ_WINDOW_MS, req_done_cb, INT_TO_POINTER(i));
+	return ls_send_async(g_ctx, &(struct ls_send_req){
+					    .type = LS_TYPE_JOIN_REQ,
+					    .src = LS_BCAST_ADDR,
+					    .dst = LS_BCAST_ADDR,
+					    .payload = &payload,
+					    .payload_len = 1,
+					    .key = test_network_key,
+					    .resp_type = LS_TYPE_JOIN_ACCEPT,
+					    .resp_src = LS_COORD_ADDR,
+					    .timeout_ms = REQ_WINDOW_MS,
+					    .done_cb = req_done_cb,
+					    .user_data = INT_TO_POINTER(i),
+				    });
 }
 
 static uint8_t last_sent_payload(void)

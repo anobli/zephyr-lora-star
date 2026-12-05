@@ -164,8 +164,8 @@ struct ls_node_pairing_ctx {
 	uint8_t _pub_key[LS_PUBKEY_SIZE];
 	/** Nonce of the PAIR_REQ. */
 	uint8_t _nonce[LS_NONCE_SIZE];
-	int _result;
-	struct ls_frame_handler *_pair_accept_hdl;
+	/** An attempt is running: from ls_pairing_node_start() until it ends. */
+	atomic_t _busy;
 	/** @endcond */
 };
 

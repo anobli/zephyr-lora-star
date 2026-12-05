@@ -49,8 +49,10 @@ struct ls_frame_filter {
  * @param ctx        LoRa Star context.
  * @param frame      Received frame.  Valid only for the duration of the call.
  * @param user_data  Opaque pointer supplied at registration time.
- * @return 0 to continue dispatching to other matching handlers,
- *         negative to stop dispatching this frame.
+ * @return 0 if the frame was handled; the next matching handler then gets it.
+ *         A negative errno if it could not be: the error is logged and counted
+ *         (@ref ls_stats::rx_handler_errors), and the next handlers do not
+ *         get the frame.
  */
 typedef int (*ls_frame_cb)(struct ls_ctx *ctx, struct ls_frame *frame, void *user_data);
 
@@ -103,6 +105,8 @@ struct ls_stats {
 	uint32_t rx_replays;
 	/** Frames dropped because the LoRa Star event queue was full. */
 	uint32_t rx_queue_full;
+	/** Received frames a handler failed on (see @ref ls_frame_cb). */
+	uint32_t rx_handler_errors;
 };
 
 /**

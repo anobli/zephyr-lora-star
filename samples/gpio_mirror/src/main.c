@@ -29,6 +29,7 @@
  *   [1]  sequence counter (keepalive) | applied state (confirm)
  */
 
+#include <errno.h>
 #include <zephyr/kernel.h>
 #include <zephyr/device.h>
 #include <zephyr/drivers/gpio.h>
@@ -237,7 +238,7 @@ static int coord_on_recv(struct ls_ctx *ls, struct ls_frame *frame, void *user_d
 
 	if (payload_len < 2) {
 		LOG_WRN("Short uplink from 0x%04x (%zu byte(s))", addr, payload_len);
-		return 0;
+		return -EBADMSG;
 	}
 
 	if (data[0] == MSG_TYPE_KEEPALIVE) {
@@ -247,7 +248,7 @@ static int coord_on_recv(struct ls_ctx *ls, struct ls_frame *frame, void *user_d
 
 	if (data[0] != MSG_TYPE_CONFIRM) {
 		LOG_WRN("Unknown uplink type 0x%02x from 0x%04x", data[0], addr);
-		return 0;
+		return -EBADMSG;
 	}
 
 	confirmed_state = data[1];

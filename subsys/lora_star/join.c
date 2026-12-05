@@ -78,7 +78,7 @@ static int ls_join_req_cb(struct ls_ctx *ctx, struct ls_frame *frame, void *user
 
 	ls_frame_get_payload(frame, &payload, &payload_len);
 	if (payload_len != LS_JOIN_REQ_PAYLOAD_SIZE) {
-		return 0;
+		return -EBADMSG;
 	}
 	rq = (const struct ls_join_req_payload *)payload;
 
@@ -91,7 +91,7 @@ static int ls_join_req_cb(struct ls_ctx *ctx, struct ls_frame *frame, void *user
 	ret = ls_frame_check_signature(frame, ctx->network_key);
 	if (ret < 0) {
 		LOG_WRN("JOIN_REQ MIC mismatch");
-		return 0;
+		return ret;
 	}
 
 	/*
@@ -100,21 +100,21 @@ static int ls_join_req_cb(struct ls_ctx *ctx, struct ls_frame *frame, void *user
 	 */
 	ret = ls_coord_add_node_auto(ctx, rq->dev_eui, &is_known);
 	if (ret < 0) {
-		return 0;
+		return ret;
 	}
 	short_addr = ret;
 
 	ret = sys_csrand_get(coord_nonce, sizeof(coord_nonce));
 	if (ret < 0) {
 		LOG_ERR("RNG failed");
-		return 0;
+		return ret;
 	}
 
 	ret = ls_join_hkdf_session_key(ctx->network_key, rq->dev_eui, rq->node_nonce, coord_nonce,
 				       session_key);
 	if (ret < 0) {
 		LOG_ERR("Session key derivation failed");
-		return 0;
+		return ret;
 	}
 
 	ls_coord_set_session(short_addr, session_key);
@@ -127,13 +127,18 @@ static int ls_join_req_cb(struct ls_ctx *ctx, struct ls_frame *frame, void *user
 	 * verifying this MIC with its own independently-derived copy of that
 	 * key is mutual confirmation, no third message needed.
 	 */
-	ret = ls_send_async(ctx, LS_TYPE_JOIN_ACCEPT, LS_COORD_ADDR, LS_BCAST_ADDR, 0,
-			    (const uint8_t *)&ra, LS_JOIN_ACCEPT_PAYLOAD_SIZE, session_key, false,
-			    0, 0, 0, NULL, NULL);
+	ret = ls_send_async(ctx, &(struct ls_send_req){
+					 .type = LS_TYPE_JOIN_ACCEPT,
+					 .src = LS_COORD_ADDR,
+					 .dst = LS_BCAST_ADDR,
+					 .payload = (const uint8_t *)&ra,
+					 .payload_len = LS_JOIN_ACCEPT_PAYLOAD_SIZE,
+					 .key = session_key,
+				 });
 	memset(session_key, 0, sizeof(session_key));
 	if (ret < 0) {
 		LOG_ERR("JOIN_ACCEPT enqueue failed");
-		return 0;
+		return ret;
 	}
 
 	LOG_INF("Node 0x%04x %s", short_addr, is_known ? "joined again" : "registered");
@@ -144,7 +149,7 @@ static int ls_join_req_cb(struct ls_ctx *ctx, struct ls_frame *frame, void *user
 			       .dev_eui = rq->dev_eui,
 		       });
 
-	return -1;
+	return 0;
 }
 
 /*
@@ -170,8 +175,12 @@ static void ls_join_hello_work_handler(struct k_work *work)
 		return;
 	}
 
-	(void)ls_send_async(hello->ctx, LS_TYPE_COORD_HELLO, LS_COORD_ADDR, LS_BCAST_ADDR, 0, NULL,
-			    0, hello->ctx->network_key, false, 0, 0, 0, NULL, NULL);
+	(void)ls_send_async(hello->ctx, &(struct ls_send_req){
+						.type = LS_TYPE_COORD_HELLO,
+						.src = LS_COORD_ADDR,
+						.dst = LS_BCAST_ADDR,
+						.key = hello->ctx->network_key,
+					});
 
 	hello->remaining--;
 	if (hello->remaining > 0) {
@@ -216,8 +225,8 @@ int ls_join_coord_init(struct ls_ctx *ctx)
 struct join_node_state {
 	uint8_t dev_eui[LS_DEV_EUI_SIZE];
 	uint8_t node_nonce[LS_JOIN_NONCE_SIZE];
-	int result;
-	struct ls_frame_handler *accept_hdl;
+	/** A join is in flight: set by ls_join_start(), cleared by ls_join_on_done(). */
+	atomic_t busy;
 	ls_join_done_cb done_cb;
 	void *done_user_data;
 	struct ls_ctx *ctx;
@@ -226,10 +235,11 @@ struct join_node_state {
 static struct join_node_state node_state;
 
 /*
- * Called by the LoRa Star thread when a JOIN_ACCEPT arrives. Derives the
- * session key first (needs coord_nonce out of the payload), then verifies
- * the frame MIC with it — a mismatch means this wasn't a reply to us (wrong
- * coordinator, stale nonce) and the thread should keep waiting.
+ * Response check of the JOIN_REQ (an ls_resp_cb), called by the LoRa Star
+ * thread for a JOIN_ACCEPT from the coordinator. Derives the session key
+ * first (needs coord_nonce out of the payload), then verifies the frame
+ * MIC with it — a mismatch means this wasn't a reply to us (wrong
+ * coordinator, stale nonce): keep waiting.
  */
 static int ls_join_accept_cb(struct ls_ctx *ctx, struct ls_frame *frame, void *user_data)
 {
@@ -242,9 +252,8 @@ static int ls_join_accept_cb(struct ls_ctx *ctx, struct ls_frame *frame, void *u
 	int ret;
 
 	ls_frame_get_payload(frame, &payload, &payload_len);
-	if (ls_frame_get_src(frame) != LS_COORD_ADDR ||
-	    payload_len != LS_JOIN_ACCEPT_PAYLOAD_SIZE) {
-		return 0;
+	if (payload_len != LS_JOIN_ACCEPT_PAYLOAD_SIZE) {
+		return LS_RESP_IGNORE;
 	}
 	ra = (const struct ls_join_accept_payload *)payload;
 
@@ -252,15 +261,14 @@ static int ls_join_accept_cb(struct ls_ctx *ctx, struct ls_frame *frame, void *u
 				       ra->coord_nonce, session_key);
 	if (ret < 0) {
 		LOG_ERR("Session key derivation failed");
-		st->result = ret;
-		return -1;
+		return ret;
 	}
 
 	ret = ls_frame_check_signature(frame, session_key);
 	if (ret < 0) {
 		LOG_WRN("JOIN_ACCEPT MIC mismatch — ignoring frame");
 		memset(session_key, 0, sizeof(session_key));
-		return 0;
+		return LS_RESP_IGNORE;
 	}
 
 	short_addr = sys_get_le16(ra->short_addr);
@@ -275,37 +283,32 @@ static int ls_join_accept_cb(struct ls_ctx *ctx, struct ls_frame *frame, void *u
 	ls_set_own_addr(ctx, short_addr);
 
 	LOG_INF("Session established — ShortAddr 0x%04x", short_addr);
-	st->result = 0;
-	return -1;
+	return 0;
 }
 
 static void ls_join_on_done(int ret, void *user_data)
 {
 	struct join_node_state *st = user_data;
-	int result = (ret == 0) ? st->result : ret;
+	ls_join_done_cb done_cb = st->done_cb;
+	void *done_user_data = st->done_user_data;
 
-	ls_unregister_frame_cb(st->ctx, st->accept_hdl);
-	st->accept_hdl = NULL;
+	/* First: the callbacks may start a new join. */
+	atomic_clear(&st->busy);
 
-	if (st->done_cb) {
-		st->done_cb(st->ctx, result, st->done_user_data);
+	if (done_cb) {
+		done_cb(st->ctx, ret, done_user_data);
 	}
 
 	ls_notify(st->ctx, &(struct ls_notify){
 				   .type = LS_NOTIFY_JOIN,
-				   .result = result,
-				   .addr = result == 0 ? st->ctx->own_addr : LS_ADDR_UNASSIGNED,
+				   .result = ret,
+				   .addr = ret == 0 ? st->ctx->own_addr : LS_ADDR_UNASSIGNED,
 			   });
 }
 
 int ls_join_start(struct ls_ctx *ctx, const uint8_t dev_eui[LS_DEV_EUI_SIZE],
 		  ls_join_done_cb done_cb, void *user_data)
 {
-	static const struct ls_frame_filter ra_filter = {
-		.type = LS_TYPE_JOIN_ACCEPT,
-		.src = LS_COORD_ADDR,
-		.dst = LS_BCAST_ADDR,
-	};
 	struct join_node_state *st = &node_state;
 	struct ls_join_req_payload rq;
 	uint16_t src;
@@ -317,30 +320,24 @@ int ls_join_start(struct ls_ctx *ctx, const uint8_t dev_eui[LS_DEV_EUI_SIZE],
 	}
 
 	/*
-	 * A join is already in flight (accept_hdl is only non-NULL between
-	 * here and join_done_cb). Without this guard a second trigger — e.g.
-	 * SESSION_UNKNOWN arriving while the boot auto-join is still
+	 * A join is already in flight. Without this guard a second trigger —
+	 * e.g. SESSION_UNKNOWN arriving while the boot auto-join is still
 	 * outstanding — would overwrite node_state out from under the first
-	 * attempt and leak a frame_cb registry slot.
+	 * attempt.
 	 */
-	if (st->accept_hdl != NULL) {
+	if (!atomic_cas(&st->busy, 0, 1)) {
 		return -EBUSY;
 	}
 
 	st->ctx = ctx;
-	st->result = -ETIMEDOUT;
 	st->done_cb = done_cb;
 	st->done_user_data = user_data;
 	memcpy(st->dev_eui, dev_eui, LS_DEV_EUI_SIZE);
 
 	ret = sys_csrand_get(st->node_nonce, sizeof(st->node_nonce));
 	if (ret < 0) {
+		atomic_clear(&st->busy);
 		return ret;
-	}
-
-	st->accept_hdl = ls_register_frame_cb(ctx, &ra_filter, ls_join_accept_cb, st);
-	if (!st->accept_hdl) {
-		return -ENOMEM;
 	}
 
 	memcpy(rq.dev_eui, dev_eui, LS_DEV_EUI_SIZE);
@@ -354,15 +351,23 @@ int ls_join_start(struct ls_ctx *ctx, const uint8_t dev_eui[LS_DEV_EUI_SIZE],
 	window_ms = ls_mac_airtime_ms(ctx, LS_FRAME_SIZE(LS_JOIN_ACCEPT_PAYLOAD_SIZE)) +
 		    CONFIG_LORA_STAR_ACK_GUARD_MS;
 
-	ret = ls_send_async(ctx, LS_TYPE_JOIN_REQ, src, LS_BCAST_ADDR, 0, (const uint8_t *)&rq,
-			    LS_JOIN_REQ_PAYLOAD_SIZE, ctx->network_key, true, LS_TYPE_JOIN_ACCEPT,
-			    LS_COORD_ADDR, window_ms, ls_join_on_done, st);
-	if (ret == 0) {
-		return 0;
+	ret = ls_send_async(ctx, &(struct ls_send_req){
+					 .type = LS_TYPE_JOIN_REQ,
+					 .src = src,
+					 .dst = LS_BCAST_ADDR,
+					 .payload = (const uint8_t *)&rq,
+					 .payload_len = LS_JOIN_REQ_PAYLOAD_SIZE,
+					 .key = ctx->network_key,
+					 .resp_type = LS_TYPE_JOIN_ACCEPT,
+					 .resp_src = LS_COORD_ADDR,
+					 .timeout_ms = window_ms,
+					 .resp_cb = ls_join_accept_cb,
+					 .done_cb = ls_join_on_done,
+					 .user_data = st,
+				 });
+	if (ret < 0) {
+		atomic_clear(&st->busy);
 	}
-
-	ls_unregister_frame_cb(ctx, st->accept_hdl);
-	st->accept_hdl = NULL;
 	return ret;
 }
 
@@ -395,7 +400,7 @@ static int ls_recovery_notice_cb(struct ls_ctx *ctx, struct ls_frame *frame, voi
 	if (ret < 0) {
 		LOG_WRN("%s MIC mismatch — ignoring",
 			type == LS_TYPE_COORD_HELLO ? "COORD_HELLO" : "SESSION_UNKNOWN");
-		return 0;
+		return ret;
 	}
 
 	LOG_INF("%s received — joining",
@@ -405,9 +410,10 @@ static int ls_recovery_notice_cb(struct ls_ctx *ctx, struct ls_frame *frame, voi
 	ret = ls_join_start(ctx, dev_eui, NULL, NULL);
 	if (ret < 0 && ret != -EBUSY) {
 		LOG_WRN("Join failed to start: %d", ret);
+		return ret;
 	}
 
-	return -1;
+	return 0;
 }
 
 int ls_join_node_init(struct ls_ctx *ctx)

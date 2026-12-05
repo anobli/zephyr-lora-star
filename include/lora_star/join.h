@@ -80,7 +80,8 @@ typedef void (*ls_join_done_cb)(struct ls_ctx *ctx, int result, void *user_data)
  * @param dev_eui    This device's DevEUI (e.g. from @ref ls_get_dev_eui()).
  * @param done_cb    Called with the result; may be NULL.
  * @param user_data  Forwarded to @p done_cb.
- * @return 0 if the handshake was submitted, negative errno on error.
+ * @return 0 if the handshake was submitted, -EBUSY if a join is already in
+ *         flight, negative errno on other errors.
  */
 int ls_join_start(struct ls_ctx *ctx, const uint8_t dev_eui[LS_DEV_EUI_SIZE],
 		  ls_join_done_cb done_cb, void *user_data);
