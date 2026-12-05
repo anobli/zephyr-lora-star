@@ -157,7 +157,6 @@ int ls_coord_add_node_auto(struct ls_ctx *ctx, const uint8_t dev_eui[LS_DEV_EUI_
 			   bool *is_known)
 {
 	struct ls_coord_ctx *coord = ls_coord_get();
-	uint16_t short_addr;
 	int ret;
 
 	ret = ls_coord_known_addr(ctx, dev_eui, is_known);
@@ -169,9 +168,8 @@ int ls_coord_add_node_auto(struct ls_ctx *ctx, const uint8_t dev_eui[LS_DEV_EUI_
 		LOG_ERR("Address space exhausted");
 		return -ENOSPC;
 	}
-	short_addr = coord->next_addr++;
-	ls_storage_coord_save_next_addr(ctx, coord->next_addr);
-	return ls_coord_store_node(ctx, dev_eui, short_addr);
+	/* ls_coord_store_node() moves next_addr on once the node has a slot. */
+	return ls_coord_store_node(ctx, dev_eui, coord->next_addr);
 }
 
 struct ls_session *ls_coord_session(uint16_t short_addr)
