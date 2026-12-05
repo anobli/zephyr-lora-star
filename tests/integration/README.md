@@ -21,6 +21,11 @@ LoRa Star sources (report in `twister-out/coverage/index.html`):
     west twister -T tests -p native_sim --coverage --coverage-tool gcovr \
         --coverage-basedir .
 
+With the address and undefined behaviour sanitizers: a device that reports
+an error fails its test, even when it keeps running.
+
+    west twister -T tests -p native_sim --enable-asan --enable-ubsan
+
 Standalone, during development: build once, then run pytest on the build.
 
     pip install -r tests/integration/requirements.txt

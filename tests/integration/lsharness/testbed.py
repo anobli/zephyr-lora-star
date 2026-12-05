@@ -56,9 +56,15 @@ class Testbed:
         return dev
 
     def close(self):
+        errors = []
         for dev in self.devices:
-            dev.close()
+            try:
+                dev.close()
+            except AssertionError as e:
+                errors.append(e)
         self.devices.clear()
+        if errors:
+            raise errors[0]
 
 
 class SimTestbed(Testbed):
@@ -131,10 +137,12 @@ class SimTestbed(Testbed):
         return self._air
 
     def close(self):
-        super().close()
-        if self._air is not None:
-            self._air.close()
-            self._air = None
+        try:
+            super().close()
+        finally:
+            if self._air is not None:
+                self._air.close()
+                self._air = None
 
 
 class HwTestbed(Testbed):

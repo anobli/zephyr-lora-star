@@ -260,7 +260,7 @@ ZTEST(lora_star_shell, test_raw_tx)
 
 ZTEST(lora_star_shell, test_raw_tx_full_frame)
 {
-	char cmd[16 + 2 * LS_MAX_FRAME_SIZE + 1] = "lora_star raw tx ";
+	char cmd[sizeof("lora_star raw tx ") + 2 * LS_MAX_FRAME_SIZE] = "lora_star raw tx ";
 	uint32_t len;
 
 	for (int i = 0; i < LS_MAX_FRAME_SIZE; i++) {

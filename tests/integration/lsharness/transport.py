@@ -14,6 +14,14 @@ from pathlib import Path
 
 ANSI = re.compile(r'\x1b\[[0-9;]*[A-Za-z]')
 
+# A report of the address/undefined-behaviour sanitizers (--enable-asan,
+# --enable-ubsan). UBSan only prints it and the device runs on.
+SANITIZER = re.compile(r'ERROR: (Address|Leak)Sanitizer|runtime error: ')
+
+
+class SanitizerError(AssertionError):
+    """A device reported a memory or undefined behaviour error."""
+
 
 class Transport:
     """A line-oriented link to a device's shell.
@@ -26,6 +34,7 @@ class Transport:
     def __init__(self, log_path: Path):
         self.lines: queue.Queue[str] = queue.Queue()
         self.log = open(log_path, 'a')  # noqa: SIM115 (closed with the device)
+        self.sanitizer_reports: list[str] = []
 
     def write_line(self, line: str):
         raise NotImplementedError
@@ -39,7 +48,10 @@ class Transport:
                 return
 
     def close(self):
+        """Close the link; raise SanitizerError if the device reported one."""
         self.log.close()
+        if self.sanitizer_reports:
+            raise SanitizerError(f'{self.log.name}: ' + '; '.join(self.sanitizer_reports))
 
     def _start_reader(self, lines: Iterable[str]):
         threading.Thread(target=self._reader, args=(lines,), daemon=True).start()
@@ -47,6 +59,8 @@ class Transport:
     def _reader(self, lines: Iterable[str]):
         for raw in lines:
             line = ANSI.sub('', raw).rstrip()
+            if SANITIZER.search(line):
+                self.sanitizer_reports.append(line)
             if not self.log.closed:
                 self.log.write(line + '\n')
                 self.log.flush()
