@@ -117,12 +117,17 @@ static uint16_t rnd_addr(uint16_t likely)
 	}
 }
 
+/* The longest frame a LoRa radio delivers. */
+#define RADIO_MAX_LEN 255
+
 /*
  * A frame as a peer of the device under test would send it, or a damaged
- * one. Returns its length.
+ * one, in out[RADIO_MAX_LEN]. Returns its length.
  */
-static size_t gen_frame(struct ls_frame *f, uint16_t peer, uint16_t own)
+static size_t gen_frame(uint8_t *out, uint16_t peer, uint16_t own)
 {
+	struct ls_frame frame;
+	struct ls_frame *f = &frame;
 	static const uint8_t types[] = {
 		LS_TYPE_PAIR_REQ,
 		LS_TYPE_PAIR_ACCEPT,
@@ -180,7 +185,7 @@ static size_t gen_frame(struct ls_frame *f, uint16_t peer, uint16_t own)
 		len = rnd_below(len + 1);
 		break;
 	case 2: /* lengthened, possibly beyond a LoRa Star frame */
-		len = MIN(len + 1 + rnd_below(32), sizeof(f->buf));
+		len += 1 + rnd_below(RADIO_MAX_LEN - len);
 		break;
 	case 3: /* MIC kept, header changed */
 		f->buf[rnd_below(LS_OVERHEAD_SIZE - LS_MIC_SIZE)] = rnd();
@@ -188,6 +193,9 @@ static size_t gen_frame(struct ls_frame *f, uint16_t peer, uint16_t own)
 	default: /* as sent */
 		break;
 	}
+
+	rnd_fill(out, RADIO_MAX_LEN);
+	memcpy(out, f->buf, MIN(len, sizeof(f->buf)));
 	return len;
 }
 
@@ -208,7 +216,7 @@ static int noop_sync(struct ls_ctx *ctx, void *arg)
 static void fuzz(uint16_t peer, uint16_t own)
 {
 	struct ls_stats st;
-	struct ls_frame f;
+	uint8_t frame[RADIO_MAX_LEN];
 	uint32_t seed = CONFIG_TEST_FUZZ_SEED;
 
 	if (seed == 0) {
@@ -219,10 +227,10 @@ static void fuzz(uint16_t peer, uint16_t own)
 
 	ls_reset_stats(g_ctx);
 	for (int i = 0; i < CONFIG_TEST_FUZZ_ITERATIONS; i++) {
-		size_t len = gen_frame(&f, peer, own);
+		size_t len = gen_frame(frame, peer, own);
 
 		zassert_true(ls_fake_radio_rx_armed(), "RX stopped (frame %d, seed %u)", i, seed);
-		ls_fake_radio_set_rx(f.buf, len, -40 - rnd_below(100), rnd());
+		ls_fake_radio_set_rx(frame, len, -40 - rnd_below(100), rnd());
 		ls_fake_radio_trigger_rx();
 
 		/*
