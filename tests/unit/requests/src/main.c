@@ -267,6 +267,76 @@ ZTEST(requests, test_tx_in_window_keeps_listening)
 	zassert_false(ls_fake_radio_rx_armed(), "RX off once the request ended");
 }
 
+static K_SEM_DEFINE(thread_release, 0, 1);
+
+/* Holds the LoRa Star thread until thread_release is given. */
+static void hold_thread_fn(struct ls_ctx *ctx, void *arg)
+{
+	ARG_UNUSED(ctx);
+	ARG_UNUSED(arg);
+	k_sem_take(&thread_release, K_FOREVER);
+}
+
+static void noop_call_fn(struct ls_ctx *ctx, void *arg)
+{
+	ARG_UNUSED(ctx);
+	ARG_UNUSED(arg);
+}
+
+/*
+ * The event queue is full when the response window, then the backoff,
+ * end (e.g. a burst of frames from another network while the thread is
+ * busy): the request must still end, not wait forever.
+ */
+static void request_ends_after_full_queue(int (*start)(void), uint32_t window_ms)
+{
+	uint32_t attempt_ms = window_ms + BACKOFF_MAX_MS;
+	struct ls_status st;
+	int queued = 0;
+
+	zassert_ok(start());
+	k_msleep(10);
+	zassert_equal(sends, 1);
+
+	k_sem_reset(&thread_release);
+	zassert_ok(ls_post_call(g_ctx, hold_thread_fn, NULL));
+	k_msleep(1);
+	while (ls_post_call(g_ctx, noop_call_fn, NULL) == 0) {
+		queued++;
+	}
+	zassert_equal(queued, CONFIG_LORA_STAR_MSGQ_DEPTH);
+
+	/* Every timer of the request fires while the queue is full. */
+	k_msleep((1 + CONFIG_LORA_STAR_TX_MAX_RETRIES) * attempt_ms);
+	k_sem_give(&thread_release);
+
+	k_msleep((2 + CONFIG_LORA_STAR_TX_MAX_RETRIES) * attempt_ms);
+	zassert_equal(atomic_get(&done_calls), 1, "the request never ended");
+	zassert_equal(done_ret, -ETIMEDOUT);
+	zassert_ok(ls_get_status(g_ctx, &st));
+	zassert_false(st.busy);
+	zassert_equal(sends, 1 + CONFIG_LORA_STAR_TX_MAX_RETRIES, "got %u", sends);
+}
+
+static int start_data_ack(void)
+{
+	static const uint8_t data[] = {0x01};
+
+	return ls_send_data_ack_async(g_ctx, LS_COORD_ADDR, data, sizeof(data), done_cb, NULL);
+}
+
+ZTEST(requests, test_window_ends_while_queue_full)
+{
+	request_ends_after_full_queue(start_join_req, WINDOW_MS);
+}
+
+ZTEST(requests, test_data_ack_ends_while_queue_full)
+{
+	/* A node waits for an ACK that may carry a downlink. */
+	request_ends_after_full_queue(start_data_ack,
+				      ls_resp_window_ms(g_ctx, 1, LS_MAX_PAYLOAD_SIZE));
+}
+
 /* The radio is started or stopped only when that changes something. */
 ZTEST(requests, test_rx_set_only_on_change)
 {
