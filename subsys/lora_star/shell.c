@@ -33,7 +33,6 @@
 #include <zephyr/sys/util.h>
 
 #include <lora_star/lora_star.h>
-#include <lora_star/mac.h>
 #include <lora_star/coord.h>
 #include <lora_star/join.h>
 #ifdef CONFIG_LORA_STAR_PAIRING
@@ -974,7 +973,7 @@ static int raw_tx_sync_fn(struct ls_ctx *ctx, void *arg)
 	struct ls_status st;
 	int ret;
 
-	/* Would end the response window the request is listening in. */
+	/* The radio would be deaf for a while in the response window. */
 	ret = ls_get_status(ctx, &st);
 	if (ret < 0) {
 		return ret;

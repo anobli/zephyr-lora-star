@@ -13,7 +13,6 @@
 #include <zephyr/logging/log.h>
 
 #include <lora_star/lora_star.h>
-#include <lora_star/mac.h>
 #include <lora_star/coord.h>
 #include <lora_star/join.h>
 #ifdef CONFIG_LORA_STAR_NODE
@@ -146,6 +145,8 @@ struct ls_ctx *ls_init(const struct device *lora_dev)
 	ls_set_role(ctx, LS_DEFAULT_ROLE);
 	ctx->fcnt = 0;
 	ctx->always_on_rx = false;
+	ctx->_rx_on = false;
+	ctx->_rx_listen = false;
 	memset(ctx->network_key, 0, sizeof(ctx->network_key));
 	memset(ctx->_handlers, 0, sizeof(ctx->_handlers));
 
@@ -262,7 +263,6 @@ int ls_init_coord(struct ls_ctx *ctx)
 #endif
 
 	ls_set_role(ctx, LS_ROLE_COORDINATOR);
-	ctx->always_on_rx = true;
 
 	ret = ls_coord_table_init(ctx);
 	if (ret < 0) {
@@ -276,9 +276,7 @@ int ls_init_coord(struct ls_ctx *ctx)
 		return ret;
 	}
 
-	ls_mac_recv(ctx);
-
-	return 0;
+	return ls_set_rx_always_on(ctx, true);
 }
 #endif
 
@@ -486,16 +484,12 @@ static void ls_request_finish(struct ls_ctx *ctx, struct ls_request *rq, int ret
 {
 	ls_send_cb done_cb = rq->tx.tx.done_cb;
 	void *user_data = rq->tx.tx.user_data;
-	bool listening = rq->state == REQ_WAIT_RESP;
 
 	k_timer_stop(&ack_timer);
 	k_timer_stop(&backoff_timer);
 	rq->state = REQ_IDLE;
 	rq->gen++;
-
-	if (listening && !ctx->always_on_rx) {
-		ls_mac_rx_stop(ctx);
-	}
+	ctx->_rx_listen = false;
 
 	/* Last: the callback may start or cancel requests. */
 	if (done_cb) {
@@ -508,18 +502,13 @@ static void ls_request_send_attempt(struct ls_ctx *ctx, struct ls_request *rq)
 {
 	int ret;
 
-	if (!ctx->always_on_rx) {
-		ls_mac_rx_stop(ctx);
-	}
+	/* Before: the radio receives again as soon as the frame is sent. */
+	ctx->_rx_listen = true;
 
 	ret = ls_transmit(ctx, &rq->tx);
 	if (ret < 0) {
 		ls_request_finish(ctx, rq, ret);
 		return;
-	}
-
-	if (!ctx->always_on_rx) {
-		ls_mac_recv(ctx);
 	}
 
 	rq->state = REQ_WAIT_RESP;
@@ -559,16 +548,7 @@ static void ls_handle_tx(struct ls_ctx *ctx, struct ls_request *rq, const struct
 		return;
 	}
 
-	if (!ctx->always_on_rx) {
-		ls_mac_rx_stop(ctx);
-	}
-
 	ret = ls_transmit(ctx, ev);
-
-	/* Sent during a response window: keep listening for the response. */
-	if (rq->state == REQ_WAIT_RESP && !ctx->always_on_rx) {
-		ls_mac_recv(ctx);
-	}
 	if (ev->tx.done_cb) {
 		ev->tx.done_cb(ret, ev->tx.user_data);
 	}
@@ -694,10 +674,7 @@ static void ls_handle_timeout(struct ls_ctx *ctx, struct ls_request *rq, uint32_
 	rq->retries_left--;
 	rq->state = REQ_BACKOFF;
 	LS_STAT_INC(ctx, tx_retries);
-
-	if (!ctx->always_on_rx) {
-		ls_mac_rx_stop(ctx);
-	}
+	ctx->_rx_listen = false;
 
 	sys_rand_get(&jitter, sizeof(jitter));
 	ls_req_timer_start(&backoff_timer, rq,
@@ -765,6 +742,9 @@ static void ls_thread_fn(void *p1, void *p2, void *p3)
 		}
 
 		ls_run_deferred(ctx, rq);
+
+		/* One place decides whether the radio receives. */
+		(void)ls_mac_rx_update(ctx);
 	}
 }
 
@@ -1023,15 +1003,8 @@ static int ls_rx_always_on_sync_fn(struct ls_ctx *ctx, void *arg)
 	}
 
 	ctx->always_on_rx = on;
-	if (on) {
-		return ls_mac_recv(ctx);
-	}
-
-	/* A request waiting for its response still needs to listen. */
-	if (ls_req.state != REQ_WAIT_RESP) {
-		return ls_mac_rx_stop(ctx);
-	}
-	return 0;
+	/* A request waiting for its response still listens. */
+	return ls_mac_rx_update(ctx);
 }
 
 int ls_set_rx_always_on(struct ls_ctx *ctx, bool on)

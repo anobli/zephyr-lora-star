@@ -7,8 +7,6 @@
 
 #include <zephyr/kernel.h>
 
-#include <lora_star/mac.h>
-
 #include "crypto.h"
 #include "event.h"
 #include "frame_internal.h"
@@ -21,6 +19,70 @@ LOG_MODULE_REGISTER(ls_mac, CONFIG_LORA_STAR_LOG_LEVEL);
 int ls_mac_init(struct ls_ctx *ctx)
 {
 	return ls_radio_init(ctx->radio_dev);
+}
+
+static void ls_mac_recv_cb(const struct device *dev, uint8_t *data, uint16_t size, int16_t rssi,
+			   int8_t snr, void *user_data);
+
+/*
+ * Start or stop receiving, unless the radio already does.  The radio
+ * refuses to be reconfigured, or started again, while it receives (SX12xx:
+ * -EBUSY), so the state is tracked here.  A failed stop still counts as
+ * stopped: there is nothing more to try.
+ */
+static int ls_mac_rx_set(struct ls_ctx *ctx, bool on)
+{
+	int ret;
+
+	if (ctx->_rx_on == on) {
+		return 0;
+	}
+
+	if (on) {
+		ret = ls_radio_rx_start(ctx->radio_dev, ls_mac_recv_cb, ctx);
+		if (ret == 0) {
+			ctx->_rx_on = true;
+		}
+		return ret;
+	}
+
+	ctx->_rx_on = false;
+	return ls_radio_rx_stop(ctx->radio_dev);
+}
+
+int ls_mac_rx_update(struct ls_ctx *ctx)
+{
+	bool on = ctx->always_on_rx || ctx->_rx_listen;
+	int ret = ls_mac_rx_set(ctx, on);
+
+	if (ret < 0) {
+		LOG_WRN("Cannot %s receiving: %d", on ? "start" : "stop", ret);
+	}
+	return ret;
+}
+
+/* Transmit with RX stopped, then receive again if wanted. */
+static int ls_mac_radio_tx(struct ls_ctx *ctx, uint8_t *buf, size_t len)
+{
+	int ret;
+
+	/*
+	 * Stopped even if believed stopped: frees the radio should something
+	 * else have left it receiving.  An error just means it was not.
+	 */
+	ctx->_rx_on = false;
+	(void)ls_radio_rx_stop(ctx->radio_dev);
+
+	ret = ls_radio_tx(ctx->radio_dev, buf, len);
+	if (ret < 0) {
+		LS_STAT_INC(ctx, tx_errors);
+	} else {
+		LS_STAT_INC(ctx, tx_frames);
+	}
+
+	(void)ls_mac_rx_update(ctx);
+
+	return ret;
 }
 
 int ls_mac_send(struct ls_ctx *ctx, struct ls_frame *frame, const uint8_t *key)
@@ -71,30 +133,12 @@ int ls_mac_send(struct ls_ctx *ctx, struct ls_frame *frame, const uint8_t *key)
 		}
 	}
 
-	if (ctx->always_on_rx) {
-		LOG_DBG("Stopping radio RX operations");
-		ls_radio_rx_stop(ctx->radio_dev);
-	}
-
-	ret = ls_radio_tx(ctx->radio_dev, frame->buf, LS_FRAME_SIZE(frame->payload_len));
-	if (ret < 0) {
-		LS_STAT_INC(ctx, tx_errors);
-	} else {
-		LS_STAT_INC(ctx, tx_frames);
-	}
-
-	if (ctx->always_on_rx) {
-		LOG_DBG("Resuming radio RX operations");
-		ls_mac_recv(ctx);
-	}
-
-	return ret;
+	return ls_mac_radio_tx(ctx, frame->buf, LS_FRAME_SIZE(frame->payload_len));
 }
 
 int ls_mac_send_raw(struct ls_ctx *ctx, const uint8_t *data, size_t len)
 {
 	uint8_t buf[UINT8_MAX];
-	int ret;
 
 	if (ctx == NULL || ctx->radio_dev == NULL) {
 		return -ENODEV;
@@ -109,21 +153,7 @@ int ls_mac_send_raw(struct ls_ctx *ctx, const uint8_t *data, size_t len)
 	/* The radio API takes a non-const buffer. */
 	memcpy(buf, data, len);
 
-	/* Stopped even when not always on: a debug frame may be sent at any time. */
-	ls_radio_rx_stop(ctx->radio_dev);
-
-	ret = ls_radio_tx(ctx->radio_dev, buf, len);
-	if (ret < 0) {
-		LS_STAT_INC(ctx, tx_errors);
-	} else {
-		LS_STAT_INC(ctx, tx_frames);
-	}
-
-	if (ctx->always_on_rx) {
-		ls_mac_recv(ctx);
-	}
-
-	return ret;
+	return ls_mac_radio_tx(ctx, buf, len);
 }
 
 /* Receive monitor: sees every frame the radio delivers, before any check. */
@@ -226,7 +256,7 @@ int ls_mac_recv(struct ls_ctx *ctx)
 		return -ENODEV;
 	}
 
-	return ls_radio_rx_start(ctx->radio_dev, ls_mac_recv_cb, ctx);
+	return ls_mac_rx_set(ctx, true);
 }
 
 int ls_mac_rx_stop(struct ls_ctx *ctx)
@@ -235,7 +265,7 @@ int ls_mac_rx_stop(struct ls_ctx *ctx)
 		return -ENODEV;
 	}
 
-	return ls_radio_rx_stop(ctx->radio_dev);
+	return ls_mac_rx_set(ctx, false);
 }
 
 uint32_t ls_mac_airtime_ms(struct ls_ctx *ctx, size_t frame_len)

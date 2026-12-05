@@ -12,7 +12,6 @@
 #include "ls_fake_radio.h"
 
 #include <lora_star/lora_star.h>
-#include <lora_star/mac.h>
 #include <lora_star/frame.h>
 #include <lora_star/coord.h>
 
@@ -116,9 +115,22 @@ static void fake_node_session(void)
  * Suite setup (runs once per suite, g_ctx is a singleton)
  */
 
+static int send_ack_fn(struct ls_ctx *ctx, void *arg)
+{
+	return ls_send_ack(ctx, (uint16_t)POINTER_TO_UINT(arg));
+}
+
+/* ls_send_ack() runs in the LoRa Star thread. */
+static int send_ack(uint16_t dst)
+{
+	return ls_call_sync(g_ctx, send_ack_fn, UINT_TO_POINTER(dst));
+}
+
 static void *suite_setup(void)
 {
 	if (!g_ctx) {
+		/* Hooks first: the stack may arm RX right away. */
+		ls_fake_radio_reset();
 		g_ctx = ls_init(ls_fake_radio_dev());
 		zassert_not_null(g_ctx, "ls_init failed");
 	}
@@ -518,7 +530,7 @@ ZTEST(lora_star_send, test_send_ack_ok)
 {
 	int ret;
 
-	ret = ls_send_ack(g_ctx, LS_COORD_ADDR);
+	ret = send_ack(LS_COORD_ADDR);
 
 	zassert_equal(ret, 0);
 }
@@ -528,7 +540,7 @@ ZTEST(lora_star_send, test_send_ack_frame_type_and_size)
 	const uint8_t *sent;
 	uint32_t sent_len;
 
-	ls_send_ack(g_ctx, LS_COORD_ADDR);
+	send_ack(LS_COORD_ADDR);
 	sent = ls_fake_radio_get_tx(&sent_len);
 
 	zassert_equal(sent_len, LS_FRAME_SIZE(0), "ACK frame size must be LS_FRAME_SIZE(0), got %u",
@@ -552,7 +564,7 @@ ZTEST(lora_star_send, test_send_data_node_to_other_node)
 	static const uint8_t payload[] = {0x01};
 
 	zassert_equal(ls_send_data(g_ctx, 0x0005, payload, sizeof(payload)), -ENOTCONN);
-	zassert_equal(ls_send_ack(g_ctx, 0x0005), -ENOTCONN);
+	zassert_equal(send_ack(0x0005), -ENOTCONN);
 	zassert_is_null(ls_fake_radio_get_tx(NULL), "nothing must be sent");
 }
 
@@ -637,8 +649,8 @@ ZTEST(lora_star_send, test_send_data_ack_success)
 			K_PRIO_PREEMPT(CONFIG_LORA_STAR_THREAD_PRIORITY), 0, K_NO_WAIT);
 
 	/*
-	 * Yield to let the helper thread run ls_send_data_ack through its
-	 * internal ls_mac_recv() call, placing it into the RX-wait state.
+	 * Yield to let the helper thread send with ls_send_data_ack and open
+	 * its response window.
 	 */
 	k_msleep(50);
 
@@ -769,7 +781,7 @@ ZTEST(lora_star_downlink, test_ack_carries_queued_downlink)
 	zassert_ok(ls_coord_send(g_ctx, DL_NODE_ADDR, data, sizeof(data), dl_done_cb, NULL));
 	zassert_equal(g_dl_done_calls, 0, "done_cb must wait for the ACK");
 
-	zassert_ok(ls_send_ack(g_ctx, DL_NODE_ADDR));
+	zassert_ok(send_ack(DL_NODE_ADDR));
 
 	get_sent_frame(&frame, test_network_key);
 	zassert_equal(ls_frame_get_type(&frame), LS_TYPE_ACK);
@@ -782,7 +794,7 @@ ZTEST(lora_star_downlink, test_ack_carries_queued_downlink)
 
 	/* Delivered once: the next ACK is a plain one. */
 	ls_fake_radio_reset();
-	zassert_ok(ls_send_ack(g_ctx, DL_NODE_ADDR));
+	zassert_ok(send_ack(DL_NODE_ADDR));
 	get_sent_frame(&frame, test_network_key);
 	zassert_false(ls_frame_get_flags(&frame) & LS_FLAG_ACK_PENDING);
 	zassert_equal(frame.payload_len, 0);
@@ -797,7 +809,7 @@ ZTEST(lora_star_downlink, test_ack_without_session_keeps_downlink)
 	static const uint8_t data[] = {0x77};
 
 	zassert_ok(ls_coord_send(g_ctx, DL_NODE_ADDR, data, sizeof(data), dl_done_cb, NULL));
-	zassert_equal(ls_send_ack(g_ctx, 0x0777), -ENOTCONN);
+	zassert_equal(send_ack(0x0777), -ENOTCONN);
 	zassert_equal(g_dl_done_calls, 0);
 	zassert_equal(ls_coord_send(g_ctx, DL_NODE_ADDR, data, sizeof(data), NULL, NULL), -EBUSY,
 		      "the downlink must still be queued");
@@ -887,7 +899,7 @@ ZTEST(lora_star_downlink, test_unaddressed_node_is_not_coordinator)
 	zassert_ok(ls_frame_encrypt(&frame, test_network_key));
 	zassert_ok(ls_frame_sign(&frame, test_network_key));
 	ls_fake_radio_set_rx(frame.buf, LS_FRAME_SIZE(sizeof(data)), -50, 5);
-	ls_mac_recv(g_ctx);
+	zassert_ok(ls_set_rx_always_on(g_ctx, true));
 	ls_fake_radio_trigger_rx();
 
 	zassert_equal(k_sem_take(&g_cb_sem, K_MSEC(200)), -EAGAIN,
@@ -971,8 +983,8 @@ static void status_before(void *fixture)
 {
 	ARG_UNUSED(fixture);
 	ls_fake_radio_reset();
-	ls_mac_recv(g_ctx);
-	g_ctx->always_on_rx = false;
+	/* Frames are injected at any time. */
+	zassert_ok(ls_set_rx_always_on(g_ctx, true));
 	k_mutex_lock(&g_ctx->_handlers_lock, K_FOREVER);
 	memset(g_ctx->_handlers, 0, sizeof(g_ctx->_handlers));
 	k_mutex_unlock(&g_ctx->_handlers_lock);
@@ -1237,7 +1249,6 @@ ZTEST(lora_star_status, test_session_unknown_reply)
 
 	/* Within the cooldown: no second notice. */
 	ls_fake_radio_reset();
-	ls_mac_recv(g_ctx);
 	st_inject_data(addr, 2, test_network_key);
 	zassert_is_null(ls_fake_radio_get_tx(NULL), "notice not rate-limited");
 }

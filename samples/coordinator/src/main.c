@@ -8,7 +8,6 @@
 #include <zephyr/logging/log.h>
 
 #include <lora_star/lora_star.h>
-#include <lora_star/mac.h>
 #include <lora_star/coord.h>
 #include <lora_star/pairing.h>
 #include <lora_star/pairing_button.h>
@@ -105,10 +104,8 @@ int main(void)
 	ls_pairing_button_set_cb(on_pairing_done, NULL);
 #endif
 
+	/* ls_init_coord() left the radio listening for uplinks. */
 	ls_register_data_cb(ctx, LS_BCAST_ADDR, on_data, NULL);
-
-	/* Start listening for uplinks. */
-	ls_mac_recv(ctx);
 
 	LOG_INF("Coordinator ready");
 	return 0;

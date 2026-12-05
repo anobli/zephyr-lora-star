@@ -12,7 +12,6 @@
 #include <zephyr/sys/byteorder.h>
 
 #include <lora_star/lora_star.h>
-#include <lora_star/mac.h>
 #include <lora_star/coord.h>
 #include <lora_star/join.h>
 

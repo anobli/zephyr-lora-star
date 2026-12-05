@@ -75,6 +75,8 @@ static void *shell_setup(void)
 	zassert_true(shell_ready(sh), "dummy shell backend not ready");
 
 	if (!g_ctx) {
+		/* Hooks first: the stack may arm RX right away. */
+		ls_fake_radio_reset();
 		g_ctx = ls_init(ls_fake_radio_dev());
 		zassert_not_null(g_ctx, "ls_init failed");
 		zassert_ok(ls_init_coord(g_ctx));

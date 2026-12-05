@@ -24,6 +24,7 @@
 
 #pragma once
 
+#include <stdbool.h>
 #include <stdint.h>
 #include <zephyr/device.h>
 #include <zephyr/drivers/lora.h>
@@ -39,8 +40,9 @@ const struct device *ls_fake_radio_dev(void);
 /**
  * @brief Install the capture hooks and clear all captured / staged state.
  *
- * Drops the sent-frame capture, the staged RX frame and the registered
- * lora_recv_async() callback. Does not reset the FFF call counters; the
+ * Drops the sent-frame capture and the staged RX frame.  Keeps the
+ * lora_recv_async() callback: the stack tracks whether the radio receives,
+ * and would not arm it again.  Does not reset the FFF call counters; the
  * upstream ZTEST rule does that before every test.
  */
 void ls_fake_radio_reset(void);
@@ -70,3 +72,10 @@ void ls_fake_radio_trigger_rx(void);
  *         ls_fake_radio_reset().
  */
 const uint8_t *ls_fake_radio_get_tx(uint32_t *len_out);
+
+/**
+ * @brief Check whether the radio receives.
+ *
+ * @return true if a lora_recv_async() callback is set.
+ */
+bool ls_fake_radio_rx_armed(void);

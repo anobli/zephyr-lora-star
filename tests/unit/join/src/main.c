@@ -12,7 +12,6 @@
 #include <zephyr/sys/byteorder.h>
 
 #include <lora_star/lora_star.h>
-#include <lora_star/mac.h>
 #include <lora_star/frame.h>
 #include <lora_star/coord.h>
 #include <lora_star/join.h>
@@ -146,6 +145,8 @@ static void *join_suite_setup(void)
 		return NULL;
 	}
 
+	/* Hooks first: the stack may arm RX right away. */
+	ls_fake_radio_reset();
 	g_ctx = ls_init(ls_fake_radio_dev());
 	zassert_not_null(g_ctx, "ls_init failed");
 
@@ -163,7 +164,7 @@ static void join_before(void *fixture)
 	ARG_UNUSED(fixture);
 
 	ls_fake_radio_reset();
-	ls_mac_recv(g_ctx);
+	zassert_ok(ls_set_rx_always_on(g_ctx, true));
 }
 
 ZTEST(lora_star_join_coord, test_join_bad_mic_rejected)
@@ -262,14 +263,8 @@ ZTEST(lora_star_join_coord, test_join_known_device_reuses_addr)
 	addr_after_first = node->short_addr;
 	memcpy(session_key_after_first, node->session.key, LS_NETWORK_KEY_SIZE);
 
-	/*
-	 * Second join, same DevEUI, fresh nonce: same address, new session
-	 * key. ls_fake_radio_reset() clears the fake driver's registered RX
-	 * callback along with the recorded sent-frame state, so RX must be
-	 * re-armed — same as join_before() does at the start of every test.
-	 */
+	/* Second join, same DevEUI, fresh nonce: same address, new session key. */
 	ls_fake_radio_reset();
-	ls_mac_recv(g_ctx);
 	build_join_req(rq_buf, sizeof(rq_buf), dev_eui, nonce2, test_network_key);
 	ls_fake_radio_set_rx(rq_buf, sizeof(rq_buf), -40, 5);
 	ls_fake_radio_trigger_rx();
@@ -328,7 +323,6 @@ ZTEST(lora_star_join_coord, test_join_notifies_node_join)
 
 	/* Unregistered: the next join is not reported. */
 	ls_fake_radio_reset();
-	ls_mac_recv(g_ctx);
 	nonce[0]++;
 	build_join_req(rq_buf, sizeof(rq_buf), dev_eui, nonce, test_network_key);
 	ls_fake_radio_set_rx(rq_buf, sizeof(rq_buf), -40, 5);
@@ -391,9 +385,8 @@ static void node_join_after(void *fixture)
 		g_fillers[i] = NULL;
 	}
 	g_ctx->role = LS_ROLE_COORDINATOR;
-	g_ctx->always_on_rx = true;
 	ls_set_own_addr(g_ctx, LS_COORD_ADDR);
-	ls_mac_recv(g_ctx);
+	zassert_ok(ls_set_rx_always_on(g_ctx, true));
 }
 
 /* The node nonce of the JOIN_REQ just sent. */

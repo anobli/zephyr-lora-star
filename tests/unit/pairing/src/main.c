@@ -13,7 +13,6 @@
 #include "ls_fake_radio.h"
 
 #include <lora_star/lora_star.h>
-#include <lora_star/mac.h>
 #include <lora_star/frame.h>
 #include <lora_star/coord.h>
 #include <lora_star/pairing.h>
@@ -260,6 +259,8 @@ static void *pairing_suite_setup(void)
 {
 	int ret;
 
+	/* Hooks first: the stack may arm RX right away. */
+	ls_fake_radio_reset();
 	g_ctx = ls_init(ls_fake_radio_dev());
 	zassert_not_null(g_ctx, "ls_init failed");
 	ret = ls_init_coord(g_ctx);
@@ -284,7 +285,7 @@ static void coord_before(void *fixture)
 	g_ctx->role = LS_ROLE_COORDINATOR;
 
 	ls_fake_radio_reset();
-	ls_mac_recv(g_ctx);
+	zassert_ok(ls_set_rx_always_on(g_ctx, true));
 
 	ret = ls_pairing_coord_start(&g_pair_ctx, test_pairing_cb, NULL);
 	zassert_equal(ret, 0, "ls_pairing_coord_start failed: %d", ret);

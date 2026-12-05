@@ -46,7 +46,6 @@
 #include <zephyr/drivers/gpio.h>
 #include <zephyr/logging/log.h>
 #include <lora_star/lora_star.h>
-#include <lora_star/mac.h>
 #include <lora_star/coord.h>
 #include <lora_star/pairing.h>
 #include <lora_star/pairing_button.h>
@@ -298,6 +297,8 @@ static int node_on_recv(struct ls_ctx *ctx, struct ls_frame *frame, void *user_d
 
 static int node_init(const struct device *lora_dev)
 {
+	int ret;
+
 	g_ctx = ls_init(lora_dev);
 	if (!g_ctx) {
 		LOG_ERR("ls_init failed");
@@ -321,15 +322,16 @@ static int node_init(const struct device *lora_dev)
 
 	/*
 	 * The node stays in continuous RX so it can receive coordinator
-	 * downlinks at any time.  ls_mac_send() (called by ls_send_ack())
-	 * automatically stops and restarts RX around each transmission
-	 * because always_on_rx is true.
+	 * downlinks at any time.  RX is stopped and restarted around each
+	 * transmission (e.g. by ls_send_ack()).
 	 */
-	g_ctx->always_on_rx = true;
 	ls_register_data_cb(g_ctx, LS_BCAST_ADDR, node_on_recv, NULL);
-	ls_mac_recv(g_ctx);
+	ret = ls_set_rx_always_on(g_ctx, true);
+	if (ret < 0) {
+		LOG_ERR("ls_set_rx_always_on failed: %d", ret);
+	}
 
-	return 0;
+	return ret;
 }
 
 #endif /* CONFIG_LORA_STAR_LINK_TEST_NODE */

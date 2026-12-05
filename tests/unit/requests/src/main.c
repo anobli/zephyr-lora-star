@@ -19,6 +19,7 @@
 #include <lora_star/lora_star.h>
 #include <lora_star/frame.h>
 
+#include "crypto.h"
 #include "event.h"
 #include "frame_internal.h"
 #include "lora_star_internal.h"
@@ -68,12 +69,14 @@ static int start_join_req(void)
 
 static unsigned int sends;
 static struct ls_frame last_sent;
+static bool rx_armed_at_tx;
 
 /* Counts the transmissions, and keeps the last frame. */
 static int send_count(const struct device *dev, uint8_t *data, uint32_t len)
 {
 	ARG_UNUSED(dev);
 	sends++;
+	rx_armed_at_tx = ls_fake_radio_rx_armed();
 	ls_frame_init(&last_sent);
 	memcpy(last_sent.buf, data, MIN(len, sizeof(last_sent.buf)));
 	return 0;
@@ -88,6 +91,8 @@ static int send_fail_second(const struct device *dev, uint8_t *data, uint32_t le
 
 static void *requests_setup(void)
 {
+	/* Hooks first: the stack may arm RX right away. */
+	ls_fake_radio_reset();
 	g_ctx = ls_init(ls_fake_radio_dev());
 	zassert_not_null(g_ctx);
 	return NULL;
@@ -111,7 +116,8 @@ static void requests_before(void *fixture)
 	g_ctx->role = LS_ROLE_NODE;
 	ls_set_own_addr(g_ctx, 0x0001);
 	ls_set_network_key(g_ctx, test_key);
-	g_ctx->always_on_rx = false;
+	zassert_ok(ls_set_rx_always_on(g_ctx, false));
+	zassert_false(ls_fake_radio_rx_armed());
 	g_ctx->_session.active = true;
 	g_ctx->_session.rx_fcnt = 0;
 	memcpy(g_ctx->_session.key, test_key, LS_NETWORK_KEY_SIZE);
@@ -119,6 +125,24 @@ static void requests_before(void *fixture)
 	ls_reset_stats(g_ctx);
 	done_ret = 1;
 	atomic_clear(&done_calls);
+}
+
+static int noop_fn(struct ls_ctx *ctx, void *arg)
+{
+	ARG_UNUSED(ctx);
+	ARG_UNUSED(arg);
+	return 0;
+}
+
+/*
+ * The thread updates the radio after the event that ended a test's request,
+ * maybe after the test returned: let it, while the fake radio still sees it
+ * (the next test's FFF reset removes the fake's hooks).
+ */
+static void requests_after(void *fixture)
+{
+	ARG_UNUSED(fixture);
+	zassert_ok(ls_call_sync(g_ctx, noop_fn, NULL));
 }
 
 /* Every attempt is a new frame: a new FCNT, so the coordinator accepts it. */
@@ -178,4 +202,89 @@ ZTEST(requests, test_send_error_on_retry)
 	zassert_equal(atomic_get(&done_calls), 1);
 }
 
-ZTEST_SUITE(requests, NULL, requests_setup, requests_before, NULL, NULL);
+/* A node receives only while it waits for a response. */
+ZTEST(requests, test_rx_only_in_window)
+{
+	static const uint8_t data[] = {0x01};
+	struct ls_frame ack;
+
+	zassert_ok(ls_send_data_ack_async(g_ctx, LS_COORD_ADDR, data, sizeof(data), done_cb, NULL));
+	k_msleep(10);
+	zassert_equal(sends, 1);
+	zassert_false(rx_armed_at_tx, "RX stopped to transmit");
+	zassert_true(ls_fake_radio_rx_armed(), "RX on in the response window");
+
+	ls_frame_build(&ack, LS_TYPE_ACK, LS_COORD_ADDR, 0x0001, 0);
+	ls_frame_set_fcnt(&ack, 1);
+	zassert_ok(ls_frame_encrypt(&ack, test_key));
+	zassert_ok(ls_frame_sign(&ack, test_key));
+	ls_fake_radio_set_rx(ack.buf, LS_FRAME_SIZE(0), -50, 5);
+	ls_fake_radio_trigger_rx();
+	k_msleep(10);
+
+	zassert_equal(atomic_get(&done_calls), 1);
+	zassert_equal(done_ret, 0);
+	zassert_false(ls_fake_radio_rx_armed(), "RX off once acknowledged");
+}
+
+ZTEST(requests, test_rx_off_in_backoff_and_after_timeout)
+{
+	zassert_ok(start_join_req());
+	k_msleep(10);
+	zassert_true(ls_fake_radio_rx_armed(), "RX on in the response window");
+
+	/* The window ended: waiting to send it again. */
+	k_msleep(WINDOW_MS + CONFIG_LORA_STAR_TX_RETRY_BACKOFF_MS / 2 - 10);
+	zassert_equal(sends, 1);
+	zassert_false(ls_fake_radio_rx_armed(), "RX off during the backoff");
+
+	k_msleep(3 * (WINDOW_MS + BACKOFF_MAX_MS));
+	zassert_equal(atomic_get(&done_calls), 1);
+	zassert_equal(done_ret, -ETIMEDOUT);
+	zassert_false(ls_fake_radio_rx_armed(), "RX off after the timeout");
+}
+
+static int send_ack_fn(struct ls_ctx *ctx, void *arg)
+{
+	ARG_UNUSED(arg);
+	return ls_send_ack(ctx, LS_COORD_ADDR);
+}
+
+/* A frame sent in a response window: the request keeps listening. */
+ZTEST(requests, test_tx_in_window_keeps_listening)
+{
+	zassert_ok(start_join_req());
+	k_msleep(10);
+	zassert_true(ls_fake_radio_rx_armed());
+
+	zassert_ok(ls_call_sync(g_ctx, send_ack_fn, NULL));
+	zassert_equal(sends, 2);
+	zassert_false(rx_armed_at_tx, "RX stopped to transmit");
+	zassert_true(ls_fake_radio_rx_armed(), "still waiting for the response");
+
+	zassert_ok(ls_call_sync(g_ctx, cancel_sync_fn, NULL));
+	k_msleep(10);
+	zassert_false(ls_fake_radio_rx_armed(), "RX off once the request ended");
+}
+
+/* The radio is started or stopped only when that changes something. */
+ZTEST(requests, test_rx_set_only_on_change)
+{
+	uint32_t calls;
+
+	zassert_ok(ls_set_rx_always_on(g_ctx, true));
+	zassert_true(ls_fake_radio_rx_armed());
+	calls = fake_lora_recv_async_fake.call_count;
+
+	zassert_ok(ls_call_sync(g_ctx, noop_fn, NULL));
+	zassert_ok(ls_set_rx_always_on(g_ctx, true), "already on");
+	k_msleep(10);
+	zassert_equal(fake_lora_recv_async_fake.call_count, calls, "radio armed again");
+
+	zassert_ok(ls_set_rx_always_on(g_ctx, false));
+	zassert_false(ls_fake_radio_rx_armed());
+	zassert_ok(ls_set_rx_always_on(g_ctx, false), "already off");
+	zassert_equal(fake_lora_recv_async_fake.call_count, calls + 1);
+}
+
+ZTEST_SUITE(requests, NULL, requests_setup, requests_before, requests_after, NULL);

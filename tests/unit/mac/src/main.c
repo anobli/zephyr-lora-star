@@ -7,7 +7,6 @@
 #include <string.h>
 #include <zephyr/drivers/lora.h>
 #include "ls_fake_radio.h"
-#include <lora_star/mac.h>
 
 #include "event.h"
 #include "mac.h"

@@ -186,10 +186,9 @@ struct ls_ctx {
 	/**
 	 * Keep the radio in continuous receive mode.
 	 *
-	 * When true, ls_mac_send() stops RX before every transmission and
-	 * restarts it immediately after.  Set by the coordinator role during
-	 * @ref ls_init_coord(); leave false for nodes that manage their own
-	 * RX windows via @ref ls_send_data_ack().
+	 * When false, the radio receives only while a request waits for its
+	 * response.  Set by @ref ls_init_coord(); change it with
+	 * @ref ls_set_rx_always_on().
 	 */
 	bool always_on_rx;
 
@@ -208,6 +207,10 @@ struct ls_ctx {
 	atomic_t _stats[LS_STATS_COUNT];
 	/** Node: its session with the coordinator. */
 	struct ls_session _session;
+	/** The radio receives (see ls_mac_rx_update()). */
+	bool _rx_on;
+	/** A request waits for its response: receive. */
+	bool _rx_listen;
 	/** @endcond */
 };
 
@@ -220,8 +223,9 @@ struct ls_ctx {
  * holds a network key then starts the join handshake automatically, which
  * gets it an address and a fresh session — see lora_star/join.h; its outcome
  * is reported as @ref LS_NOTIFY_JOIN.  A node's address is never persisted:
- * it comes from the coordinator on every join.  Async RX is not started here; call @ref
- * ls_mac_recv() when you are ready to receive.
+ * it comes from the coordinator on every join.  The radio receives only
+ * during response windows; call @ref ls_set_rx_always_on() to receive at
+ * any time.
  *
  * @param lora_dev  LoRa radio device (e.g. @c DEVICE_DT_GET(DT_ALIAS(lora0))).
  * @return Pointer to the static @ref ls_ctx instance, or NULL if @p lora_dev
@@ -584,6 +588,7 @@ void ls_unregister_frame_cb(struct ls_ctx *ctx, struct ls_frame_handler *handler
  * Used by the coordinator (or a peer) to acknowledge a DATA frame that was
  * sent with @ref LS_FLAG_ACK_REQ.  The MAC layer stamps SRC and FCNT and
  * authenticates the frame with AES-CMAC using @p dst's current session key.
+ * Call from the LoRa Star thread (e.g. a frame handler).
  *
  * @param ctx  LoRa Star context.
  * @param dst  Destination short address (usually the node that sent the DATA).

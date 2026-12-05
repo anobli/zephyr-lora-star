@@ -82,7 +82,10 @@ void ls_fake_radio_reset(void)
 {
 	memset(&staged_rx, 0, sizeof(staged_rx));
 	memset(&captured_tx, 0, sizeof(captured_tx));
-	memset(&armed_rx, 0, sizeof(armed_rx));
+	/*
+	 * armed_rx is kept: the stack knows whether it receives, and does not
+	 * arm the radio again when it believes it already does.
+	 */
 
 	fake_lora_send_fake.custom_fake = send_capture;
 	fake_lora_recv_async_fake.custom_fake = recv_async_capture;
@@ -116,4 +119,9 @@ const uint8_t *ls_fake_radio_get_tx(uint32_t *len_out)
 		*len_out = captured_tx.valid ? captured_tx.len : 0;
 	}
 	return captured_tx.valid ? captured_tx.data : NULL;
+}
+
+bool ls_fake_radio_rx_armed(void)
+{
+	return armed_rx.cb != NULL;
 }

@@ -11,7 +11,7 @@
 #ifndef LS_MAC_H
 #define LS_MAC_H
 
-#include <lora_star/mac.h>
+#include <lora_star/lora_star.h>
 
 /**
  * @brief Initialise the MAC layer.
@@ -46,8 +46,8 @@ int ls_mac_init(struct ls_ctx *ctx);
  *   signs the frame with AES-CMAC using @p key. No payload encryption.
  *
  * The SRC field is never modified; the caller must set it before this call.
- * When @p ctx->always_on_rx is true, async RX is stopped before transmission
- * and resumed immediately after.
+ * Receiving is stopped for the transmission, and resumed after it if
+ * wanted (see @ref ls_mac_rx_update()).  Call from the LoRa Star thread.
  *
  * @param ctx   LoRa Star context.
  * @param frame Frame to transmit.  Modified in place (FCNT, crypto).
@@ -57,9 +57,43 @@ int ls_mac_init(struct ls_ctx *ctx);
 int ls_mac_send(struct ls_ctx *ctx, struct ls_frame *frame, const uint8_t *key);
 
 /**
+ * @brief Receive, or not, as the stack wants it now.
+ *
+ * Receives while @p ctx->always_on_rx is set or a request waits for its
+ * response.  Does nothing if the radio already does what is wanted.  Call
+ * from the LoRa Star thread, which does it after every event.
+ *
+ * @param ctx  LoRa Star context.
+ * @return 0 on success, negative errno from the radio.
+ */
+int ls_mac_rx_update(struct ls_ctx *ctx);
+
+/**
+ * @brief Start asynchronous frame reception.
+ *
+ * Configures the radio for async RX.  Each received frame of a valid size is
+ * pushed as-is into @p ctx->_msgq.  The LoRa Star thread then authenticates,
+ * decrypts and replay-checks DATA and ACK frames against the sender's
+ * session.  A frame with no session is dropped; if this is the coordinator
+ * and the sender is a known node, a rate-limited SESSION_UNKNOWN notice is
+ * sent back (see lora_star/join.h).  PAIR/JOIN/SESSION_UNKNOWN/
+ * COORD_HELLO frames are left to their handlers, which verify their own MIC.
+ *
+ * Does nothing if already receiving.  Low level: the LoRa Star thread
+ * stops receiving again after its next event unless it wants to receive
+ * (see @ref ls_mac_rx_update()).  Applications use
+ * @ref ls_set_rx_always_on() instead.  Call from the LoRa Star thread.
+ *
+ * @param ctx  LoRa Star context.
+ * @return 0 on success, negative errno on failure.
+ */
+int ls_mac_recv(struct ls_ctx *ctx);
+
+/**
  * @brief Stop asynchronous frame reception.
  *
- * Cancels any pending async RX.  Safe to call when RX is not running.
+ * Does nothing if not receiving.  As for @ref ls_mac_recv(), the LoRa Star
+ * thread decides again after its next event.  Call from the LoRa Star thread.
  *
  * @param ctx  LoRa Star context.
  * @return 0 on success, negative errno on failure.
@@ -80,8 +114,9 @@ uint32_t ls_mac_airtime_ms(struct ls_ctx *ctx, size_t frame_len);
  *
  * @p data goes on the air unchanged: it is a whole frame, header and MIC
  * included.  Receiving is stopped for the
- * transmission and resumed after it if @p ctx->always_on_rx is set.
- * Call from the LoRa Star thread, with no request waiting for its response.
+ * transmission and resumed after it if wanted (see @ref ls_mac_rx_update()).
+ * Call from the LoRa Star thread.  While a request waits for its response,
+ * the radio misses what arrives during the transmission.
  *
  * @param ctx   LoRa Star context.
  * @param data  Bytes to send.

@@ -14,7 +14,6 @@
 #include <zephyr/random/random.h>
 
 #include <lora_star/lora_star.h>
-#include <lora_star/mac.h>
 #include <lora_star/join.h>
 #include <lora_star/pairing.h>
 

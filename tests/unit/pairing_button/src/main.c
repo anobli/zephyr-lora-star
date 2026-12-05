@@ -15,7 +15,6 @@
 #include "ls_fake_radio.h"
 
 #include <lora_star/lora_star.h>
-#include <lora_star/mac.h>
 #include <lora_star/frame.h>
 #include <lora_star/coord.h>
 #include <lora_star/pairing.h>
@@ -148,6 +147,8 @@ static struct ls_ctx *g_ctx;
 
 static void *pairing_button_suite_setup(void)
 {
+	/* Hooks first: the stack may arm RX right away. */
+	ls_fake_radio_reset();
 	g_ctx = ls_init(ls_fake_radio_dev());
 	zassert_not_null(g_ctx, "ls_init failed");
 	zassert_ok(ls_init_coord(g_ctx));
@@ -159,8 +160,8 @@ static void pairing_button_before(void *fixture)
 {
 	ARG_UNUSED(fixture);
 
+	/* The coordinator receives since ls_init_coord(). */
 	ls_fake_radio_reset();
-	ls_mac_recv(g_ctx);
 }
 
 ZTEST(lora_star_pairing_button, test_press_opens_pairing_window)
