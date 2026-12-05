@@ -398,11 +398,14 @@ struct ls_frame_handler *ls_register_data_cb(struct ls_ctx *ctx, uint16_t dst, l
 
 void ls_unregister_frame_cb(struct ls_ctx *ctx, struct ls_frame_handler *handler)
 {
-	ARG_UNUSED(ctx);
-
-	if (handler) {
-		handler->cb = NULL;
+	if (ctx == NULL || handler == NULL) {
+		return;
 	}
+
+	/* Held by the dispatch while it runs the callbacks: wait for it. */
+	k_mutex_lock(&ctx->_handlers_lock, K_FOREVER);
+	handler->cb = NULL;
+	k_mutex_unlock(&ctx->_handlers_lock);
 }
 
 /* An ACK carrying a downlink queued with ls_coord_send(). */

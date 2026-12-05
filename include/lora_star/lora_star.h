@@ -577,6 +577,11 @@ struct ls_frame_handler *ls_register_data_cb(struct ls_ctx *ctx, uint16_t dst, l
  * Removes the handler previously returned by @ref ls_register_frame_cb().
  * Passing a NULL or already-removed handler is safe and has no effect.
  *
+ * Waits for a callback that is running to return: once this returns, the
+ * callback is not called again, and its user data can be freed.  So it
+ * must not be called with a lock held that a frame callback takes.  A
+ * callback may unregister itself.  Not from an ISR.
+ *
  * @param ctx      LoRa Star context.
  * @param handler  Pointer returned by @ref ls_register_frame_cb().
  */
@@ -770,6 +775,10 @@ void ls_notify_register(struct ls_ctx *ctx, struct ls_notify_listener *listener)
 
 /**
  * @brief Stop receiving stack notifications.
+ *
+ * Waits for a running listener to return, like
+ * @ref ls_unregister_frame_cb(): not with a lock held that a listener
+ * takes.  A listener may unregister itself, but no other listener.
  *
  * @param ctx       LoRa Star context.
  * @param listener  A registered listener; ignored if not registered.
