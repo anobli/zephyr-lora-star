@@ -143,9 +143,7 @@ struct ls_ctx *ls_init(const struct device *lora_dev)
 	memset(ctx->network_key, 0, sizeof(ctx->network_key));
 	memset(ctx->_handlers, 0, sizeof(ctx->_handlers));
 
-	ctx->_session_rx_fcnt = 0;
-	ctx->_session_active = false;
-	memset(ctx->_session_key, 0, sizeof(ctx->_session_key));
+	memset(&ctx->_session, 0, sizeof(ctx->_session));
 	k_mutex_init(&ctx->_handlers_lock);
 	sys_slist_init(&ctx->_listeners);
 	k_mutex_init(&ctx->_listeners_lock);
@@ -278,29 +276,6 @@ int ls_init_coord(struct ls_ctx *ctx)
 }
 #endif
 
-#ifdef CONFIG_LORA_STAR_NODE
-static bool ls_node_replay_check(struct ls_ctx *ctx, uint16_t src, uint32_t fcnt)
-{
-	if (!ls_is_session_active(ctx) || src != LS_COORD_ADDR || fcnt <= ctx->_session_rx_fcnt) {
-		return false;
-	}
-
-	ctx->_session_rx_fcnt = fcnt;
-	return true;
-}
-#else /* !CONFIG_LORA_STAR_NODE */
-/* Node role not built — never called by ls_replay_check(), but keeps that
- * dispatch free of #ifdef.
- */
-static bool ls_node_replay_check(struct ls_ctx *ctx, uint16_t src, uint32_t fcnt)
-{
-	ARG_UNUSED(ctx);
-	ARG_UNUSED(src);
-	ARG_UNUSED(fcnt);
-	return true;
-}
-#endif
-
 bool ls_is_network_key_set(const struct ls_ctx *ctx)
 {
 	static const uint8_t zero[LS_NETWORK_KEY_SIZE] = {0};
@@ -318,7 +293,7 @@ bool ls_is_session_active(const struct ls_ctx *ctx)
 		return false;
 	}
 
-	return ctx->_session_active;
+	return ctx->_session.active;
 }
 
 void ls_set_network_key(struct ls_ctx *ctx, const uint8_t key[LS_NETWORK_KEY_SIZE])
@@ -569,19 +544,16 @@ static void ls_handle_tx(struct ls_ctx *ctx, struct ls_pending *ps, const struct
 }
 
 /*
- * Dispatches to the role-specific anti-replay check.  Assumes at least one of
- * CONFIG_LORA_STAR_COORDINATOR / CONFIG_LORA_STAR_NODE is enabled; unenforced,
- * but a build with neither has no role to run anyway.
+ * The active session with peer, or NULL: on the coordinator, that node's;
+ * on a node, its session with the coordinator (the only peer it talks to).
  */
-static bool ls_replay_check(struct ls_ctx *ctx, uint16_t src, uint32_t fcnt)
+static struct ls_session *ls_session_get(struct ls_ctx *ctx, uint16_t peer)
 {
 	if (ls_is_coordinator(ctx)) {
-		return ls_coord_replay_check(ctx, src, fcnt);
+		return ls_coord_session(peer);
 	}
-	return ls_node_replay_check(ctx, src, fcnt);
+	return (peer == LS_COORD_ADDR && ls_is_session_active(ctx)) ? &ctx->_session : NULL;
 }
-
-static const uint8_t *ls_resolve_rx_key(struct ls_ctx *ctx, uint16_t src);
 
 /*
  * Authenticate, decrypt and replay-check a received DATA/ACK frame.  Done
@@ -591,9 +563,10 @@ static const uint8_t *ls_resolve_rx_key(struct ls_ctx *ctx, uint16_t src);
 static bool ls_rx_accept(struct ls_ctx *ctx, struct ls_frame *frame)
 {
 	uint16_t src = ls_frame_get_src(frame);
-	const uint8_t *key = ls_resolve_rx_key(ctx, src);
+	uint32_t fcnt = ls_frame_get_fcnt(frame);
+	struct ls_session *session = ls_session_get(ctx, src);
 
-	if (!key) {
+	if (!session) {
 		LOG_WRN("No active session for 0x%04x, dropping frame", src);
 		LS_STAT_INC(ctx, rx_no_session);
 		/*
@@ -610,24 +583,24 @@ static bool ls_rx_accept(struct ls_ctx *ctx, struct ls_frame *frame)
 		return false;
 	}
 
-	if (ls_frame_check_signature(frame, key) < 0) {
+	if (ls_frame_check_signature(frame, session->key) < 0) {
 		LOG_WRN("MIC check failed, dropping frame");
 		LS_STAT_INC(ctx, rx_mic_errors);
 		return false;
 	}
-	if (ls_frame_decrypt(frame, key) < 0) {
+	if (ls_frame_decrypt(frame, session->key) < 0) {
 		LOG_WRN("Decryption failed, dropping frame");
 		LS_STAT_INC(ctx, rx_mic_errors);
 		return false;
 	}
 
 	/* After the MIC check: it advances the peer's counter. */
-	if (!ls_replay_check(ctx, src, ls_frame_get_fcnt(frame))) {
-		LOG_WRN("Replayed frame from 0x%04x (fcnt=%u), dropping", src,
-			ls_frame_get_fcnt(frame));
+	if (fcnt <= session->rx_fcnt) {
+		LOG_WRN("Replayed frame from 0x%04x (fcnt=%u), dropping", src, fcnt);
 		LS_STAT_INC(ctx, rx_replays);
 		return false;
 	}
+	session->rx_fcnt = fcnt;
 
 	return true;
 }
@@ -836,7 +809,7 @@ static void ls_status_fill(struct ls_ctx *ctx, struct ls_status *status)
 				continue;
 			}
 			status->nodes++;
-			if (coord->nodes[i].session_active) {
+			if (coord->nodes[i].session.active) {
 				status->sessions++;
 			}
 		}
@@ -913,9 +886,7 @@ static void ls_drop_sessions(struct ls_ctx *ctx, bool forget_addr)
 		return;
 	}
 
-	ctx->_session_active = false;
-	ctx->_session_rx_fcnt = 0;
-	memset(ctx->_session_key, 0, sizeof(ctx->_session_key));
+	memset(&ctx->_session, 0, sizeof(ctx->_session));
 	if (forget_addr) {
 		ls_set_own_addr(ctx, LS_ADDR_UNASSIGNED);
 	}
@@ -1105,34 +1076,12 @@ BUILD_ASSERT(sizeof(struct ls_stats) == LS_STATS_COUNT * sizeof(uint32_t),
  * Public send API
  */
 
-/*
- * Resolves the key to use for an outgoing DATA/ACK frame addressed to dst:
- * the node's own session key when sending to the coordinator, or that
- * node's session key when the coordinator is sending. NULL if dst has no
- * active session yet. Mirrors ls_replay_check()'s role-based dispatch.
- */
+/* Key for an outgoing DATA/ACK frame to dst, NULL if there is no session. */
 static const uint8_t *ls_resolve_tx_key(struct ls_ctx *ctx, uint16_t dst)
 {
-	if (ls_is_coordinator(ctx)) {
-		return ls_coord_get_session_key(dst);
-	}
-	return ls_is_session_active(ctx) ? ctx->_session_key : NULL;
-}
+	struct ls_session *session = ls_session_get(ctx, dst);
 
-/*
- * Resolves the key to use for verifying/decrypting a received DATA/ACK
- * frame claiming to be from src: the node's own session key when src is
- * the coordinator, or that node's session key when this is the coordinator
- * receiving from src. NULL if src has no active session — replay-proofing
- * a stale or forged session comes from there being no valid key to
- * authenticate against, not from a saved counter.
- */
-static const uint8_t *ls_resolve_rx_key(struct ls_ctx *ctx, uint16_t src)
-{
-	if (ls_is_coordinator(ctx)) {
-		return ls_coord_get_session_key(src);
-	}
-	return (src == LS_COORD_ADDR && ls_is_session_active(ctx)) ? ctx->_session_key : NULL;
+	return session ? session->key : NULL;
 }
 
 int ls_send_ack(struct ls_ctx *ctx, uint16_t dst)

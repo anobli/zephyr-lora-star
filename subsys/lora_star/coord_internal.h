@@ -79,32 +79,15 @@ int ls_coord_remove_node(struct ls_ctx *ctx, uint16_t short_addr);
 int ls_coord_table_init(struct ls_ctx *ctx);
 
 /**
- * @brief Anti-replay check for a coordinator uplink (DATA/ACK from a node).
+ * @brief Look up a node's session.
  *
- * Compares @p fcnt against @p src's in-RAM @c session_fcnt_last (reset to 0
- * every time @ref ls_coord_set_session() installs a fresh session key for
- * that node) and rejects unknown senders and non-increasing frame counters.
- * Nothing is persisted — a captured frame from a previous session fails MIC
- * verification under the node's new session key before this check ever
- * runs, so freshness comes from key rotation, not a saved checkpoint.
- * Called from the shared RX path in @c lora_star.c for every accepted
- * DATA/ACK frame when @c CONFIG_LORA_STAR_COORDINATOR is enabled.
- *
- * @param ctx   LoRa Star context.
- * @param src   Source address the frame claims to be from.
- * @param fcnt  Frame counter carried by the frame.
- * @return true to accept the frame, false to drop it as a replay.
- */
-bool ls_coord_replay_check(struct ls_ctx *ctx, uint16_t src, uint32_t fcnt);
-
-/**
- * @brief Look up a node's current session key.
+ * Call from the LoRa Star thread.
  *
  * @param short_addr  Node short address.
- * @return Pointer to the node's session key, or NULL if the address is
- *         unknown or has no active session (see @ref ls_coord_set_session()).
+ * @return The node's session, or NULL if the address is unknown or has no
+ *         active session (see @ref ls_coord_set_session()).
  */
-const uint8_t *ls_coord_get_session_key(uint16_t short_addr);
+struct ls_session *ls_coord_session(uint16_t short_addr);
 
 /**
  * @brief Install a freshly established session for a node.
@@ -132,12 +115,13 @@ void ls_coord_clear_sessions(void);
 /**
  * @brief Rate-gate a SESSION_UNKNOWN notice for a node.
  *
- * Called from the LoRa Star thread's RX path (ls_rx_accept() in lora_star.c) when a DATA/ACK frame
- * claiming to be from @p short_addr cannot be verified (no active session). Returns true at most
- * once per @c CONFIG_LORA_STAR_SESSION_UNKNOWN_COOLDOWN_MS for a given, already-known node, and
- * updates that node's timestamp as a side effect when it does. Always false for an address with no
- * table entry, so this can't be used to make the coordinator respond to arbitrary spoofed
- * addresses.
+ * Called from the LoRa Star thread's RX path (ls_rx_accept() in lora_star.c)
+ * when a DATA/ACK frame claiming to be from @p short_addr cannot be
+ * verified (no active session).  Returns true at most once per
+ * @c CONFIG_LORA_STAR_SESSION_UNKNOWN_COOLDOWN_MS for a given, already-known
+ * node, and updates that node's timestamp as a side effect when it does. Always false for an
+ * address with no table entry, so this can't be used to make the coordinator respond to arbitrary
+ * spoofed addresses.
  *
  * @param short_addr  Address the unverifiable frame claims to be from.
  * @return true if a SESSION_UNKNOWN notice should be sent now, false otherwise.
@@ -159,21 +143,10 @@ bool ls_coord_take_downlink(uint16_t short_addr, uint8_t *buf, size_t *len, ls_s
 
 #else /* !CONFIG_LORA_STAR_COORDINATOR */
 
-/* Coordinator role not built — never called by ls_replay_check(), but keeps
- * that dispatch free of #ifdef.
+/* Coordinator role not built — never called by the session lookup, but
+ * keeps it free of #ifdef.
  */
-static inline bool ls_coord_replay_check(struct ls_ctx *ctx, uint16_t src, uint32_t fcnt)
-{
-	ARG_UNUSED(ctx);
-	ARG_UNUSED(src);
-	ARG_UNUSED(fcnt);
-	return true;
-}
-
-/* Coordinator role not built — never called by the RX key resolution, but
- * keeps that dispatch free of #ifdef.
- */
-static inline const uint8_t *ls_coord_get_session_key(uint16_t short_addr)
+static inline struct ls_session *ls_coord_session(uint16_t short_addr)
 {
 	ARG_UNUSED(short_addr);
 	return NULL;

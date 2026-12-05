@@ -265,11 +265,11 @@ static int ls_join_accept_cb(struct ls_ctx *ctx, struct ls_frame *frame, void *u
 
 	short_addr = sys_get_le16(ra->short_addr);
 
-	memcpy(ctx->_session_key, session_key, LS_NETWORK_KEY_SIZE);
+	memcpy(ctx->_session.key, session_key, LS_NETWORK_KEY_SIZE);
 	memset(session_key, 0, sizeof(session_key));
-	ctx->_session_active = true;
+	ctx->_session.rx_fcnt = 0;
+	ctx->_session.active = true;
 	ctx->fcnt = 0;
-	ctx->_session_rx_fcnt = 0;
 
 	/* RAM only: the coordinator assigns it again on every join. */
 	ls_set_own_addr(ctx, short_addr);

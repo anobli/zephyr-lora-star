@@ -174,26 +174,11 @@ int ls_coord_add_node_auto(struct ls_ctx *ctx, const uint8_t dev_eui[LS_DEV_EUI_
 	return ls_coord_store_node(ctx, dev_eui, short_addr);
 }
 
-bool ls_coord_replay_check(struct ls_ctx *ctx, uint16_t src, uint32_t fcnt)
-{
-	struct coord_node *node;
-
-	ARG_UNUSED(ctx);
-
-	node = ls_coord_find_node(src);
-	if (node == NULL || !node->session_active || fcnt <= node->session_fcnt_last) {
-		return false;
-	}
-
-	node->session_fcnt_last = fcnt;
-	return true;
-}
-
-const uint8_t *ls_coord_get_session_key(uint16_t short_addr)
+struct ls_session *ls_coord_session(uint16_t short_addr)
 {
 	struct coord_node *node = ls_coord_find_node(short_addr);
 
-	return (node && node->session_active) ? node->session_key : NULL;
+	return (node && node->session.active) ? &node->session : NULL;
 }
 
 void ls_coord_set_session(uint16_t short_addr, const uint8_t session_key[LS_NETWORK_KEY_SIZE])
@@ -204,9 +189,9 @@ void ls_coord_set_session(uint16_t short_addr, const uint8_t session_key[LS_NETW
 		return;
 	}
 
-	memcpy(node->session_key, session_key, LS_NETWORK_KEY_SIZE);
-	node->session_fcnt_last = 0;
-	node->session_active = true;
+	memcpy(node->session.key, session_key, LS_NETWORK_KEY_SIZE);
+	node->session.rx_fcnt = 0;
+	node->session.active = true;
 }
 
 void ls_coord_clear_sessions(void)
@@ -214,9 +199,7 @@ void ls_coord_clear_sessions(void)
 	struct ls_coord_ctx *coord = ls_coord_get();
 
 	for (int i = 0; i < CONFIG_LORA_STAR_MAX_NODES; i++) {
-		memset(coord->nodes[i].session_key, 0, LS_NETWORK_KEY_SIZE);
-		coord->nodes[i].session_fcnt_last = 0;
-		coord->nodes[i].session_active = false;
+		memset(&coord->nodes[i].session, 0, sizeof(coord->nodes[i].session));
 	}
 }
 

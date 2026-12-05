@@ -549,7 +549,7 @@ static int nodes_sync_fn(struct ls_ctx *ctx, void *arg)
 			continue;
 		}
 		node_rows[n].addr = coord->nodes[i].short_addr;
-		node_rows[n].session = coord->nodes[i].session_active;
+		node_rows[n].session = coord->nodes[i].session.active;
 		memcpy(node_rows[n].eui, coord->nodes[i].rec.dev_eui, LS_DEV_EUI_SIZE);
 		n++;
 	}

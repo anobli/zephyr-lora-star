@@ -211,7 +211,7 @@ ZTEST(lora_star_join_coord, test_join_new_device_registers)
 
 	node = ls_coord_find_node_by_eui(dev_eui);
 	zassert_not_null(node, "a new DevEUI must be registered in the node table");
-	zassert_true(node->session_active, "node must have an active session after join");
+	zassert_true(node->session.active, "node must have an active session after join");
 
 	/* Verify the reply is authentic by deriving the session key ourselves. */
 	ls_frame_init(&accept_frame);
@@ -229,7 +229,7 @@ ZTEST(lora_star_join_coord, test_join_new_device_registers)
 	derive_session_key(dev_eui, nonce, ra->coord_nonce, session_key);
 	ret = ls_frame_check_signature(&accept_frame, session_key);
 	zassert_equal(ret, 0, "JOIN_ACCEPT MIC must verify against the derived session key");
-	zassert_mem_equal(session_key, node->session_key, LS_NETWORK_KEY_SIZE,
+	zassert_mem_equal(session_key, node->session.key, LS_NETWORK_KEY_SIZE,
 			  "derived session key must match what the coordinator installed");
 }
 
@@ -254,7 +254,7 @@ ZTEST(lora_star_join_coord, test_join_known_device_reuses_addr)
 	node = ls_coord_find_node_by_eui(dev_eui);
 	zassert_not_null(node);
 	addr_after_first = node->short_addr;
-	memcpy(session_key_after_first, node->session_key, LS_NETWORK_KEY_SIZE);
+	memcpy(session_key_after_first, node->session.key, LS_NETWORK_KEY_SIZE);
 
 	/*
 	 * Second join, same DevEUI, fresh nonce: same address, new session
@@ -274,7 +274,7 @@ ZTEST(lora_star_join_coord, test_join_known_device_reuses_addr)
 	zassert_not_null(node);
 	zassert_equal(node->short_addr, addr_after_first,
 		      "re-joining the same DevEUI must keep its existing address");
-	zassert_true(memcmp(node->session_key, session_key_after_first, LS_NETWORK_KEY_SIZE) != 0,
+	zassert_true(memcmp(node->session.key, session_key_after_first, LS_NETWORK_KEY_SIZE) != 0,
 		     "each join must derive a fresh session key, even for the same node");
 }
 

@@ -104,6 +104,14 @@ static void push_frame(struct ls_ctx *ctx, uint8_t type, uint16_t src, uint16_t 
 	zassert_equal(ret, 0, "k_msgq_put failed: %d", ret);
 }
 
+/* Give this device (acting as a node) a session with the coordinator. */
+static void fake_node_session(void)
+{
+	g_ctx->_session.active = true;
+	g_ctx->_session.rx_fcnt = 0;
+	memcpy(g_ctx->_session.key, test_network_key, LS_NETWORK_KEY_SIZE);
+}
+
 /*
  * Suite setup (runs once per suite, g_ctx is a singleton)
  */
@@ -488,11 +496,9 @@ static void send_before(void *fixture)
 	 * run the join handshake first. Reusing test_network_key's bytes as
 	 * the session key too means test_send_data_ack_success's frame, built
 	 * and signed with g_ctx->network_key, verifies correctly against
-	 * whatever ls_resolve_rx_key() resolves to on receive.
+	 * whatever the session lookup resolves to on receive.
 	 */
-	g_ctx->_session_active = true;
-	g_ctx->_session_rx_fcnt = 0;
-	memcpy(g_ctx->_session_key, test_network_key, LS_NETWORK_KEY_SIZE);
+	fake_node_session();
 
 	/* clear any registered handlers */
 	k_mutex_lock(&g_ctx->_handlers_lock, K_FOREVER);
@@ -530,6 +536,16 @@ ZTEST(lora_star_send, test_send_data_ok)
 	ret = ls_send_data(g_ctx, LS_COORD_ADDR, payload, sizeof(payload));
 
 	zassert_equal(ret, 0);
+}
+
+/* A node only has a session with the coordinator. */
+ZTEST(lora_star_send, test_send_data_node_to_other_node)
+{
+	static const uint8_t payload[] = {0x01};
+
+	zassert_equal(ls_send_data(g_ctx, 0x0005, payload, sizeof(payload)), -ENOTCONN);
+	zassert_equal(ls_send_ack(g_ctx, 0x0005), -ENOTCONN);
+	zassert_is_null(ls_fake_radio_get_tx(NULL), "nothing must be sent");
 }
 
 ZTEST(lora_star_send, test_send_data_frame_type_and_size)
@@ -801,9 +817,7 @@ ZTEST(lora_star_downlink, test_node_delivers_ack_downlink_to_data_cb)
 	/* Act as node 0x0001 with a session to the coordinator. */
 	g_ctx->role = LS_ROLE_NODE;
 	ls_set_own_addr(g_ctx, 0x0001);
-	g_ctx->_session_active = true;
-	g_ctx->_session_rx_fcnt = 0;
-	memcpy(g_ctx->_session_key, test_network_key, LS_NETWORK_KEY_SIZE);
+	fake_node_session();
 	k_mutex_lock(&g_ctx->_handlers_lock, K_FOREVER);
 	memset(g_ctx->_handlers, 0, sizeof(g_ctx->_handlers));
 	k_mutex_unlock(&g_ctx->_handlers_lock);
@@ -847,7 +861,7 @@ ZTEST(lora_star_downlink, test_unaddressed_node_is_not_coordinator)
 
 	g_ctx->role = LS_ROLE_NODE;
 	ls_set_own_addr(g_ctx, LS_ADDR_UNASSIGNED);
-	g_ctx->_session_active = false;
+	g_ctx->_session.active = false;
 	zassert_false(ls_is_coordinator(g_ctx));
 
 	k_mutex_lock(&g_ctx->_handlers_lock, K_FOREVER);
@@ -922,9 +936,7 @@ static void st_become_node(void)
 	g_ctx->role = LS_ROLE_NODE;
 	ls_set_own_addr(g_ctx, 0x0001);
 	ls_set_network_key(g_ctx, test_network_key);
-	g_ctx->_session_active = true;
-	g_ctx->_session_rx_fcnt = 0;
-	memcpy(g_ctx->_session_key, test_network_key, LS_NETWORK_KEY_SIZE);
+	fake_node_session();
 }
 
 /* Inject a DATA frame from src to the coordinator, signed and encrypted with key. */
@@ -999,7 +1011,7 @@ ZTEST(lora_star_status, test_status_node)
 	zassert_equal(status.nodes, 0, "a node reports no node table");
 	zassert_equal(status.sessions, 0);
 
-	g_ctx->_session_active = false;
+	g_ctx->_session.active = false;
 	ls_set_own_addr(g_ctx, LS_ADDR_UNASSIGNED);
 	zassert_ok(ls_get_status(g_ctx, &status));
 	zassert_false(status.session_active);
@@ -1160,6 +1172,32 @@ ZTEST(lora_star_status, test_rx_checked_against_session_at_processing)
 	/* The new session's counter was not advanced by the dropped frame. */
 	st_inject_data(ST_NODE_ADDR, 1, new_key);
 	zassert_equal(atomic_get(&st_data_calls), 1);
+}
+
+/* The coordinator keeps one replay counter per node. */
+ZTEST(lora_star_status, test_replay_counters_per_node)
+{
+	static const uint8_t eui[LS_DEV_EUI_SIZE] = {0x5A, 0x0F, 0x02, 0x03,
+						     0x04, 0x05, 0x06, 0x07};
+	const uint16_t other = 0x000F;
+	struct ls_stats stats;
+
+	g_ctx->role = LS_ROLE_COORDINATOR;
+	ls_set_own_addr(g_ctx, LS_COORD_ADDR);
+	zassert_equal(ls_coord_add_node(g_ctx, st_node_eui, ST_NODE_ADDR, NULL), ST_NODE_ADDR);
+	zassert_equal(ls_coord_add_node(g_ctx, eui, other, NULL), other);
+	ls_coord_set_session(ST_NODE_ADDR, test_network_key);
+	ls_coord_set_session(other, test_network_key);
+	atomic_clear(&st_data_calls);
+	zassert_not_null(ls_register_data_cb(g_ctx, LS_BCAST_ADDR, count_data_cb, NULL));
+
+	st_inject_data(ST_NODE_ADDR, 5, test_network_key);
+	st_inject_data(other, 5, test_network_key); /* same FCNT, other node */
+	st_inject_data(other, 3, test_network_key); /* below that node's own */
+
+	ls_get_stats(g_ctx, &stats);
+	zassert_equal(atomic_get(&st_data_calls), 2);
+	zassert_equal(stats.rx_replays, 1, "got %u", stats.rx_replays);
 }
 
 /* A known node without a session is told to join, at most once per cooldown. */
@@ -1356,7 +1394,7 @@ ZTEST(lora_star_keys, test_session_clear_coordinator)
 	zassert_ok(ls_get_status(g_ctx, &after));
 	zassert_equal(after.sessions, 0);
 	zassert_equal(after.nodes, before.nodes, "nodes are kept");
-	zassert_is_null(ls_coord_get_session_key(KEYS_NODE_ADDR));
+	zassert_is_null(ls_coord_session(KEYS_NODE_ADDR));
 }
 
 ZTEST(lora_star_keys, test_boot_role)

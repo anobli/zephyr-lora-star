@@ -46,8 +46,8 @@ int ls_mac_send(struct ls_ctx *ctx, struct ls_frame *frame, const uint8_t *key)
 	    type == LS_TYPE_JOIN_ACCEPT) {
 		/*
 		 * Pre-increment: FCNT values start at 1, never 0, so the first
-		 * frame of a fresh session (session_fcnt_last = 0) is always
-		 * accepted by the strict "fcnt > session_fcnt_last" check.
+		 * frame of a fresh session (rx_fcnt = 0) is always
+		 * accepted by the strict "fcnt > rx_fcnt" check.
 		 */
 		ls_frame_set_fcnt(frame, ++ctx->fcnt);
 	}
