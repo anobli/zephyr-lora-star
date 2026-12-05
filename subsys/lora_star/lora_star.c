@@ -1123,10 +1123,7 @@ int ls_send_ack(struct ls_ctx *ctx, uint16_t dst)
 	return ret;
 }
 
-/*
- * Synchronous-wait helper used by the blocking send variants.
- * Must NOT be called from the LoRa Star thread itself.
- */
+/* Synchronous-wait helper used by the blocking send variants. */
 struct ls_sync_wait {
 	struct k_sem sem;
 	int ret;
@@ -1149,10 +1146,30 @@ static int ls_sync_send(int enqueue_ret, struct ls_sync_wait *w)
 	return w->ret;
 }
 
+/*
+ * Whether this context may wait for a send: checked before anything is
+ * queued, whose completion would write to the caller's stack.
+ */
+static int ls_sync_send_check(void)
+{
+	if (k_is_in_isr()) {
+		return -EWOULDBLOCK;
+	}
+	/* The frame is sent by the thread that would wait for it. */
+	if (k_current_get() == ls_tid) {
+		return -EDEADLK;
+	}
+	return 0;
+}
+
 int ls_send_data(struct ls_ctx *ctx, uint16_t dst, const uint8_t *data, size_t len)
 {
 	struct ls_sync_wait w;
+	int ret = ls_sync_send_check();
 
+	if (ret < 0) {
+		return ret;
+	}
 	k_sem_init(&w.sem, 0, 1);
 	return ls_sync_send(ls_send_data_async(ctx, dst, data, len, ls_sync_done_cb, &w), &w);
 }
@@ -1160,7 +1177,11 @@ int ls_send_data(struct ls_ctx *ctx, uint16_t dst, const uint8_t *data, size_t l
 int ls_send_data_ack(struct ls_ctx *ctx, uint16_t dst, const uint8_t *data, size_t len)
 {
 	struct ls_sync_wait w;
+	int ret = ls_sync_send_check();
 
+	if (ret < 0) {
+		return ret;
+	}
 	k_sem_init(&w.sem, 0, 1);
 	return ls_sync_send(ls_send_data_ack_async(ctx, dst, data, len, ls_sync_done_cb, &w), &w);
 }

@@ -616,7 +616,9 @@ int ls_send_ack(struct ls_ctx *ctx, uint16_t dst);
  * @param dst   Destination short address.
  * @param data  Application payload buffer.
  * @param len   Payload length in bytes.
- * @return 0 on success, negative errno on failure.
+ * @return 0 on success, -EDEADLK from the LoRa Star thread (e.g. a frame
+ *         callback: use @ref ls_send_data_async()), -EWOULDBLOCK from an
+ *         ISR, negative errno on other failures.
  */
 int ls_send_data(struct ls_ctx *ctx, uint16_t dst, const uint8_t *data, size_t len);
 
@@ -639,6 +641,8 @@ int ls_send_data(struct ls_ctx *ctx, uint16_t dst, const uint8_t *data, size_t l
  * @param data  Application payload buffer.
  * @param len   Payload length in bytes.
  * @return 0 on ACK received, -ETIMEDOUT if all retries are exhausted,
+ *         -EDEADLK from the LoRa Star thread (e.g. a frame callback: use
+ *         @ref ls_send_data_ack_async()), -EWOULDBLOCK from an ISR,
  *         negative errno on other failures.
  */
 int ls_send_data_ack(struct ls_ctx *ctx, uint16_t dst, const uint8_t *data, size_t len);
