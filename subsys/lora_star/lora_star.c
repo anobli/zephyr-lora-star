@@ -90,6 +90,17 @@ static struct ls_request ls_req;
 static struct ls_event ls_deferred[LS_DEFERRED_MAX];
 static size_t ls_deferred_count;
 
+/* While the event queue is full, how often an expired timer tries again. */
+#define REQ_TIMER_REPOST_MS 1
+
+/*
+ * The expiry must reach the thread, or the request never ends: while the
+ * queue is full (the thread busy, frames arriving), start the timer again
+ * shortly, with the same generation. Stopping or restarting the timer for
+ * the request (ls_request_finish(), next attempt) ends this. Assumes a single CPU:
+ * this callback cannot restart the timer between the thread's set and
+ * start of the generation in ls_req_timer_start().
+ */
 static void ls_req_timer_cb(struct k_timer *timer)
 {
 	struct ls_event ev = {
@@ -97,7 +108,9 @@ static void ls_req_timer_cb(struct k_timer *timer)
 		.timer.gen = POINTER_TO_UINT(k_timer_user_data_get(timer)),
 	};
 
-	k_msgq_put(&ls_ctx_instance._msgq, &ev, K_NO_WAIT);
+	if (k_msgq_put(&ls_ctx_instance._msgq, &ev, K_NO_WAIT) < 0) {
+		k_timer_start(timer, K_MSEC(REQ_TIMER_REPOST_MS), K_NO_WAIT);
+	}
 }
 
 /* Start a timer for the current attempt of rq. */
