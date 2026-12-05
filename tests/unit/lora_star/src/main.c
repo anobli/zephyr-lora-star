@@ -275,6 +275,109 @@ ZTEST(lora_star_callbacks, test_unregister_null_safe)
 	/* no crash or assertion — test passes if we reach here */
 }
 
+static K_SEM_DEFINE(cb_entered, 0, 1);
+static K_SEM_DEFINE(cb_release, 0, 1);
+static K_SEM_DEFINE(unregistered, 0, 1);
+static bool cb_saw_freed;
+
+/* Stays in the callback until cb_release is given. */
+static int blocking_cb(struct ls_ctx *ctx, struct ls_frame *frame, void *user_data)
+{
+	ARG_UNUSED(ctx);
+	ARG_UNUSED(frame);
+	k_sem_give(&cb_entered);
+	k_sem_take(&cb_release, K_FOREVER);
+	/* The registrant may free user_data once unregistered. */
+	cb_saw_freed = *(uint32_t *)user_data != 0xC0FFEE;
+	return 0;
+}
+
+static struct ls_frame_handler *unregister_hdl;
+
+static void unregister_thread_fn(void *p1, void *p2, void *p3)
+{
+	ARG_UNUSED(p2);
+	ARG_UNUSED(p3);
+	ls_unregister_frame_cb(p1, unregister_hdl);
+	k_sem_give(&unregistered);
+}
+
+static K_THREAD_STACK_DEFINE(unregister_stack, 2048);
+static struct k_thread unregister_thread;
+
+/*
+ * Unregistered while it runs: ls_unregister_frame_cb() returns once the
+ * callback has returned, so the caller can then free what user_data
+ * points to.
+ */
+ZTEST(lora_star_callbacks, test_unregister_waits_for_running_cb)
+{
+	struct ls_frame_filter filter = {
+		.type = LS_TYPE_PAIR_REQ,
+		.src = LS_BCAST_ADDR,
+		.dst = LS_BCAST_ADDR,
+	};
+	static uint32_t owned = 0xC0FFEE;
+	bool early;
+
+	k_sem_reset(&cb_entered);
+	cb_saw_freed = false;
+	k_sem_reset(&cb_release);
+	k_sem_reset(&unregistered);
+	unregister_hdl = ls_register_frame_cb(g_ctx, &filter, blocking_cb, &owned);
+	zassert_not_null(unregister_hdl);
+
+	push_frame(g_ctx, LS_TYPE_PAIR_REQ, 0x0001, LS_COORD_ADDR);
+	zassert_ok(k_sem_take(&cb_entered, K_MSEC(500)));
+
+	k_thread_create(&unregister_thread, unregister_stack,
+			K_THREAD_STACK_SIZEOF(unregister_stack), unregister_thread_fn, g_ctx, NULL,
+			NULL, K_PRIO_PREEMPT(1), 0, K_NO_WAIT);
+	early = k_sem_take(&unregistered, K_MSEC(100)) == 0;
+	if (early) {
+		/* What the caller may do once unregistered. */
+		owned = 0;
+	}
+
+	k_sem_give(&cb_release);
+	zassert_ok(k_thread_join(&unregister_thread, K_MSEC(500)), "unregister blocked");
+	/* Let the callback return before the next test. */
+	k_msleep(10);
+	owned = 0xC0FFEE;
+
+	zassert_false(early, "unregistered while the callback still runs");
+	zassert_false(cb_saw_freed, "user_data used after unregister");
+}
+
+/* A callback may unregister itself (from the LoRa Star thread). */
+static struct ls_frame_handler *self_hdl;
+
+static int self_unregister_cb(struct ls_ctx *ctx, struct ls_frame *frame, void *user_data)
+{
+	ARG_UNUSED(frame);
+	ARG_UNUSED(user_data);
+	ls_unregister_frame_cb(ctx, self_hdl);
+	k_sem_give(&g_cb_sem);
+	return 0;
+}
+
+ZTEST(lora_star_callbacks, test_unregister_from_own_cb)
+{
+	struct ls_frame_filter filter = {
+		.type = LS_TYPE_PAIR_REQ,
+		.src = LS_BCAST_ADDR,
+		.dst = LS_BCAST_ADDR,
+	};
+
+	self_hdl = ls_register_frame_cb(g_ctx, &filter, self_unregister_cb, NULL);
+	zassert_not_null(self_hdl);
+
+	push_frame(g_ctx, LS_TYPE_PAIR_REQ, 0x0001, LS_COORD_ADDR);
+	zassert_ok(k_sem_take(&g_cb_sem, K_MSEC(500)));
+	push_frame(g_ctx, LS_TYPE_PAIR_REQ, 0x0001, LS_COORD_ADDR);
+	zassert_equal(k_sem_take(&g_cb_sem, K_MSEC(200)), -EAGAIN, "called after unregister");
+}
+
 ZTEST(lora_star_callbacks, test_register_data_cb_filter)
 {
 	struct ls_frame_handler *hdl;
