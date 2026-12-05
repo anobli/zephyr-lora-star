@@ -48,11 +48,12 @@ void ls_set_own_addr(struct ls_ctx *ctx, uint16_t addr);
  *
  * - DATA / ACK: stamps FCNT from @p ctx->fcnt (pre-increment, so the first
  *   value sent is 1), AES-128-CTR encrypts the payload, then AES-CMAC signs
- *   the frame.  Pass NULL for @p key to sign/encrypt with @p dst's current
- *   session key, resolved automatically (the node's own session key when
- *   sending to the coordinator, or the addressed node's session key when
- *   the coordinator is sending) — fails with -ENOTCONN if no session is
- *   active yet for that peer.
+ *   the frame.  Pass NULL for @p key to sign/encrypt with @p dst's session
+ *   key (the node's session with the coordinator, or the coordinator's
+ *   session with the addressed node), looked up when the frame is sent:
+ *   for a request, at each attempt, so one queued before a join is sent
+ *   with the new session.  Fails with -ENOTCONN if there is no session
+ *   when called, or (through @p done_cb) when the frame is sent.
  *
  * - PAIR_ACCEPT / JOIN_ACCEPT: stamps FCNT from @p ctx->fcnt
  *   (pre-increment), then AES-CMAC signs the frame with @p key, which must
@@ -73,8 +74,8 @@ void ls_set_own_addr(struct ls_ctx *ctx, uint16_t addr);
  * @param flags       Frame flags byte (combination of LS_FLAG_* constants).
  * @param payload     Payload buffer, or NULL when @p payload_len is 0.
  * @param payload_len Payload length in bytes (0 to @ref LS_MAX_PAYLOAD_SIZE).
- * @param key         Signing/encryption key.  NULL resolves @p dst's session
- *                    key automatically (valid only for DATA and ACK); must
+ * @param key         Signing/encryption key.  NULL uses @p dst's session
+ *                    key, looked up when sent (valid only for DATA and ACK); must
  *                    be non-NULL for PAIR/JOIN frames.
  * @param want_resp   When true, arm the retry timer and wait for a response.
  *                    One such request is in flight at a time: one started
@@ -85,7 +86,9 @@ void ls_set_own_addr(struct ls_ctx *ctx, uint16_t addr);
  * @param timeout_ms  Response window in ms; 0 auto-computes from airtime.
  * @param done_cb     Invoked on completion: 0 on success, -ETIMEDOUT when all
  *                    retries are exhausted, -EBUSY when too many requests
- *                    wait, negative errno on hard failure.  May be NULL.
+ *                    wait, -ENOTCONN when @p key is NULL and the session
+ *                    was dropped meanwhile, negative errno on hard failure.
+ *                    May be NULL.
  * @param user_data   Forwarded to @p done_cb.
  * @return 0 if the event was enqueued, -ENOMEM if the TX queue is full,
  *         -ENOTCONN if @p key is NULL and @p dst has no active session,
@@ -98,6 +101,19 @@ int ls_send_async(struct ls_ctx *ctx, enum ls_frame_type type, uint16_t src, uin
 
 /** Time left to the peer to process a frame before it answers, in ms. */
 #define LS_DATA_ACK_PROC_GUARD_MS 1000U
+
+/**
+ * @brief Response window of a request (one attempt).
+ *
+ * Airtime of the request and of its response, plus guards for the peer's
+ * turnaround and processing.
+ *
+ * @param ctx       LoRa Star context.
+ * @param sent_len  Payload length of the request.
+ * @param resp_len  Payload length of the response, at most.
+ * @return Window, in milliseconds.
+ */
+uint32_t ls_resp_window_ms(struct ls_ctx *ctx, size_t sent_len, size_t resp_len);
 
 /**
  * @brief Hook the shell up to a freshly initialised stack.

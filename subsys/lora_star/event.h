@@ -57,8 +57,13 @@ struct ls_event {
 		struct {
 			/** Pre-built frame; FCNT and MIC are stamped by the MAC at send time. */
 			struct ls_frame frame;
-			/** Signing/encryption key, pre-resolved at enqueue time. */
+			/** Signing/encryption key, unless @c use_session. */
 			uint8_t key[LS_NETWORK_KEY_SIZE];
+			/**
+			 * Use the destination's session key, looked up when
+			 * the frame is sent (each attempt of a request).
+			 */
+			bool use_session;
 			/** When true, arm the retry timer and wait for a response. */
 			bool want_resp;
 			/** Frame type of the expected response (LS_TYPE_*). */
@@ -76,6 +81,12 @@ struct ls_event {
 			ls_send_cb done_cb;
 			void *user_data;
 		} tx;
+
+		/** LS_EVENT_TIMEOUT, LS_EVENT_RETRY: a timer ended. */
+		struct {
+			/** Attempt the timer was started for (@c ls_request::gen). */
+			uint32_t gen;
+		} timer;
 
 		/** LS_EVENT_CALL: function to run, and its argument. */
 		struct {

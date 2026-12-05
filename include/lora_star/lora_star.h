@@ -609,9 +609,10 @@ int ls_send_data(struct ls_ctx *ctx, uint16_t dst, const uint8_t *data, size_t l
 /**
  * @brief Send a DATA frame and wait for an ACK.
  *
- * Blocking: opens an RX window after each attempt and waits for an ACK.
- * The window duration is computed from the on-air time of the DATA frame,
- * the on-air time of the expected ACK, and @c CONFIG_LORA_STAR_ACK_GUARD_MS.
+ * Blocking: after each attempt, waits for the ACK during a response window.
+ * The window is the airtime of the DATA frame, plus that of the longest ACK
+ * (which carries a downlink), plus @c CONFIG_LORA_STAR_ACK_GUARD_MS and 1 s
+ * for the peer to process the frame.
  * Retries up to @c CONFIG_LORA_STAR_TX_MAX_RETRIES times with
  * @c CONFIG_LORA_STAR_TX_RETRY_BACKOFF_MS base backoff plus random jitter.
  *

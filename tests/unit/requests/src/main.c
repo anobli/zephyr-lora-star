@@ -1,0 +1,172 @@
+/*
+ * Copyright (c) 2026 Alexandre Bailon <abailon@baylibre.com>
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+/*
+ * Requests that wait for a response, with retransmissions
+ * (CONFIG_LORA_STAR_TX_MAX_RETRIES=2 in this image).
+ */
+
+#include <errno.h>
+#include <string.h>
+
+#include <zephyr/kernel.h>
+#include <zephyr/ztest.h>
+#include <zephyr/drivers/lora.h>
+#include "ls_fake_radio.h"
+
+#include <lora_star/lora_star.h>
+#include <lora_star/frame.h>
+
+#include "event.h"
+#include "frame_internal.h"
+#include "lora_star_internal.h"
+
+BUILD_ASSERT(CONFIG_LORA_STAR_TX_MAX_RETRIES == 2);
+BUILD_ASSERT(CONFIG_LORA_STAR_TX_RETRY_BACKOFF_MS == 20);
+
+#define WINDOW_MS      50
+/* Longest backoff: base + jitter below base. */
+#define BACKOFF_MAX_MS (2 * CONFIG_LORA_STAR_TX_RETRY_BACKOFF_MS)
+
+static struct ls_ctx *g_ctx;
+
+static const uint8_t test_key[LS_NETWORK_KEY_SIZE] = {
+	0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08,
+	0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10,
+};
+
+static int done_ret;
+static atomic_t done_calls;
+
+static void done_cb(int ret, void *user_data)
+{
+	ARG_UNUSED(user_data);
+	done_ret = ret;
+	atomic_inc(&done_calls);
+}
+
+/* A JOIN_REQ waiting WINDOW_MS for a JOIN_ACCEPT that never comes. */
+static int start_join_req(void)
+{
+	static const uint8_t payload = 0x42;
+
+	return ls_send_async(g_ctx, LS_TYPE_JOIN_REQ, LS_BCAST_ADDR, LS_BCAST_ADDR, 0, &payload, 1,
+			     test_key, true, LS_TYPE_JOIN_ACCEPT, LS_COORD_ADDR, WINDOW_MS, done_cb,
+			     NULL);
+}
+
+static unsigned int sends;
+static struct ls_frame last_sent;
+
+/* Counts the transmissions, and keeps the last frame. */
+static int send_count(const struct device *dev, uint8_t *data, uint32_t len)
+{
+	ARG_UNUSED(dev);
+	sends++;
+	ls_frame_init(&last_sent);
+	memcpy(last_sent.buf, data, MIN(len, sizeof(last_sent.buf)));
+	return 0;
+}
+
+/* Fails from the second transmission on. */
+static int send_fail_second(const struct device *dev, uint8_t *data, uint32_t len)
+{
+	send_count(dev, data, len);
+	return sends >= 2 ? -EIO : 0;
+}
+
+static void *requests_setup(void)
+{
+	g_ctx = ls_init(ls_fake_radio_dev());
+	zassert_not_null(g_ctx);
+	return NULL;
+}
+
+static void requests_before(void *fixture)
+{
+	struct ls_status st;
+
+	ARG_UNUSED(fixture);
+
+	/* The previous test's request must be over. */
+	zassert_ok(ls_get_status(g_ctx, &st));
+	zassert_false(st.busy);
+
+	ls_fake_radio_reset();
+	sends = 0;
+	fake_lora_send_fake.custom_fake = send_count;
+
+	/* A node with a session with the coordinator. */
+	g_ctx->role = LS_ROLE_NODE;
+	ls_set_own_addr(g_ctx, 0x0001);
+	ls_set_network_key(g_ctx, test_key);
+	g_ctx->always_on_rx = false;
+	g_ctx->_session.active = true;
+	g_ctx->_session.rx_fcnt = 0;
+	memcpy(g_ctx->_session.key, test_key, LS_NETWORK_KEY_SIZE);
+
+	ls_reset_stats(g_ctx);
+	done_ret = 1;
+	atomic_clear(&done_calls);
+}
+
+/* Every attempt is a new frame: a new FCNT, so the coordinator accepts it. */
+ZTEST(requests, test_retries_then_timeout)
+{
+	static const uint8_t data[] = {0x01};
+	struct ls_stats stats;
+	uint32_t fcnt0 = g_ctx->fcnt;
+
+	zassert_equal(ls_send_data_ack(g_ctx, LS_COORD_ADDR, data, sizeof(data)), -ETIMEDOUT);
+
+	zassert_equal(sends, 1 + CONFIG_LORA_STAR_TX_MAX_RETRIES, "got %u", sends);
+	ls_get_stats(g_ctx, &stats);
+	zassert_equal(stats.tx_retries, CONFIG_LORA_STAR_TX_MAX_RETRIES);
+	zassert_equal(stats.tx_timeouts, 1);
+
+	zassert_equal(g_ctx->fcnt, fcnt0 + 1 + CONFIG_LORA_STAR_TX_MAX_RETRIES);
+	zassert_equal(ls_frame_get_fcnt(&last_sent), g_ctx->fcnt, "last attempt, last FCNT");
+}
+
+static int cancel_sync_fn(struct ls_ctx *ctx, void *arg)
+{
+	ARG_UNUSED(arg);
+	return ls_cancel_request(ctx, done_cb, NULL);
+}
+
+ZTEST(requests, test_cancel_during_backoff)
+{
+	zassert_ok(start_join_req());
+
+	/* The window ended: waiting to send it again. */
+	k_msleep(WINDOW_MS + CONFIG_LORA_STAR_TX_RETRY_BACKOFF_MS / 2);
+	zassert_equal(sends, 1);
+	zassert_ok(ls_call_sync(g_ctx, cancel_sync_fn, NULL));
+	zassert_equal(done_ret, -ECANCELED);
+
+	k_msleep(3 * (WINDOW_MS + BACKOFF_MAX_MS));
+	zassert_equal(sends, 1, "a cancelled request is not sent again");
+	zassert_equal(atomic_get(&done_calls), 1);
+}
+
+ZTEST(requests, test_send_error_on_retry)
+{
+	struct ls_status st;
+
+	fake_lora_send_fake.custom_fake = send_fail_second;
+	zassert_ok(start_join_req());
+
+	k_msleep(WINDOW_MS + BACKOFF_MAX_MS + 10);
+	zassert_equal(atomic_get(&done_calls), 1, "the failed attempt ends the request");
+	zassert_equal(done_ret, -EIO);
+	zassert_ok(ls_get_status(g_ctx, &st));
+	zassert_false(st.busy);
+
+	k_msleep(2 * (WINDOW_MS + BACKOFF_MAX_MS));
+	zassert_equal(sends, 2, "no attempt after the failed one");
+	zassert_equal(atomic_get(&done_calls), 1);
+}
+
+ZTEST_SUITE(requests, NULL, requests_setup, requests_before, NULL, NULL);

@@ -1535,4 +1535,57 @@ ZTEST(lora_star_requests, test_cancel_waiting_request)
 	zassert_equal(last_sent_payload(), 2, "the cancelled request is never sent");
 }
 
+/* Holds the LoRa Star thread until req_release is given. */
+static struct k_sem req_release;
+
+static void req_block_fn(struct ls_ctx *ctx, void *arg)
+{
+	ARG_UNUSED(ctx);
+	ARG_UNUSED(arg);
+	k_sem_take(&req_release, K_FOREVER);
+}
+
+/*
+ * The response arrives just before the window ends, but is processed after:
+ * the window's timeout is then queued behind it.  It must not end the next
+ * request, which starts as soon as the first one completes.
+ */
+ZTEST(lora_star_requests, test_stale_timeout_ignored)
+{
+	static const uint8_t data[] = {0x01};
+	uint32_t window = ls_resp_window_ms(g_ctx, sizeof(data), LS_MAX_PAYLOAD_SIZE);
+	struct ls_frame ack;
+
+	/* A node with a session with the coordinator. */
+	g_ctx->role = LS_ROLE_NODE;
+	ls_set_own_addr(g_ctx, 0x0001);
+	fake_node_session();
+	k_sem_init(&req_release, 0, 1);
+
+	zassert_ok(ls_send_data_ack_async(g_ctx, LS_COORD_ADDR, data, sizeof(data), req_done_cb,
+					  INT_TO_POINTER(0)));
+	zassert_ok(req_start(1)); /* waits for the first one */
+
+	k_msleep(window - 20);
+	zassert_ok(ls_post_call(g_ctx, req_block_fn, NULL));
+
+	ls_frame_build(&ack, LS_TYPE_ACK, LS_COORD_ADDR, 0x0001, 0);
+	ls_frame_set_fcnt(&ack, 1);
+	zassert_ok(ls_frame_encrypt(&ack, test_network_key));
+	zassert_ok(ls_frame_sign(&ack, test_network_key));
+	ls_fake_radio_set_rx(ack.buf, LS_FRAME_SIZE(0), -50, 5);
+	ls_fake_radio_trigger_rx();
+
+	k_msleep(40); /* the window ends: its timeout is queued */
+	k_sem_give(&req_release);
+	k_msleep(REQ_WINDOW_MS / 2);
+
+	zassert_equal(atomic_get(&req_done), 1, "the second request ended early");
+	zassert_equal(req_result[0], 0, "the response was in time");
+
+	k_msleep(2 * REQ_WINDOW_MS);
+	zassert_equal(atomic_get(&req_done), 2);
+	zassert_equal(req_result[1], -ETIMEDOUT);
+}
+
 ZTEST_SUITE(lora_star_requests, NULL, suite_setup, requests_before, NULL, NULL);

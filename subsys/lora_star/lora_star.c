@@ -50,45 +50,40 @@ static struct ls_ctx ls_ctx_instance;
 /* Storage of the event queue, ls_ctx::_msgq. */
 static char __aligned(4) ls_msgq_buf[CONFIG_LORA_STAR_MSGQ_DEPTH * sizeof(struct ls_event)];
 
+/* End of a response window, and end of the backoff before a retry. */
 static struct k_timer ack_timer;
 static struct k_timer backoff_timer;
 
-static void ls_ack_timer_cb(struct k_timer *timer)
-{
-	struct ls_event ev = {.type = LS_EVENT_TIMEOUT};
-
-	ARG_UNUSED(timer);
-	k_msgq_put(&ls_ctx_instance._msgq, &ev, K_NO_WAIT);
-}
-
-static void ls_backoff_timer_cb(struct k_timer *timer)
-{
-	struct ls_event ev = {.type = LS_EVENT_RETRY};
-
-	ARG_UNUSED(timer);
-	k_msgq_put(&ls_ctx_instance._msgq, &ev, K_NO_WAIT);
-}
-
-/*
- * In-thread state tracking one in-flight TX that is waiting for a response.
- * Only one such TX can be pending at a time; the thread serialises all sends.
- */
-struct ls_pending {
-	/** Waiting for the response to saved_tx. */
-	bool active;
-	/** Between two attempts: saved_tx is sent again when the backoff ends. */
-	bool retry_pending;
-	enum ls_frame_type resp_type;
-	uint16_t resp_src;
-	int retries;
-	uint32_t timeout_ms;
-	/** End of the current response window (k_uptime_get()). */
-	int64_t deadline;
-	struct ls_event saved_tx;
+enum req_state {
+	/** No request in flight. */
+	REQ_IDLE,
+	/** Waiting for the response to the last attempt. */
+	REQ_WAIT_RESP,
+	/** Between two attempts: the request is sent again when the backoff ends. */
+	REQ_BACKOFF,
 };
 
-/* The in-flight request, owned by the LoRa Star thread. */
-static struct ls_pending ls_pending_state;
+/*
+ * The request in flight: a frame sent with want_resp, waiting for its
+ * response.  Only one at a time; the LoRa Star thread owns it.
+ */
+struct ls_request {
+	enum req_state state;
+	int retries_left;
+	/** Response window of each attempt. */
+	uint32_t window_ms;
+	/** End of the current response window (k_uptime_get()). */
+	int64_t deadline;
+	/**
+	 * Changes with every attempt and when the request ends: a timer event
+	 * queued for an earlier attempt or request is recognised and ignored.
+	 */
+	uint32_t gen;
+	/** The request, as queued: its frame is sent again on each attempt. */
+	struct ls_event tx;
+};
+
+static struct ls_request ls_req;
 
 /*
  * Requests that want a response, waiting for the one in flight to end, in
@@ -98,9 +93,22 @@ static struct ls_pending ls_pending_state;
 static struct ls_event ls_deferred[LS_DEFERRED_MAX];
 static size_t ls_deferred_count;
 
-static bool ls_request_in_progress(const struct ls_pending *ps)
+static void ls_req_timer_cb(struct k_timer *timer)
 {
-	return ps->active || ps->retry_pending;
+	struct ls_event ev = {
+		.type = timer == &ack_timer ? LS_EVENT_TIMEOUT : LS_EVENT_RETRY,
+		.timer.gen = POINTER_TO_UINT(k_timer_user_data_get(timer)),
+	};
+
+	k_msgq_put(&ls_ctx_instance._msgq, &ev, K_NO_WAIT);
+}
+
+/* Start a timer for the current attempt of rq. */
+static void ls_req_timer_start(struct k_timer *timer, const struct ls_request *rq,
+			       k_timeout_t duration)
+{
+	k_timer_user_data_set(timer, UINT_TO_POINTER(rq->gen));
+	k_timer_start(timer, duration, K_NO_WAIT);
 }
 
 static void ls_thread_fn(void *p1, void *p2, void *p3);
@@ -443,10 +451,98 @@ static bool ls_dispatch_frame(struct ls_ctx *ctx, struct ls_frame *frame)
  * Thread event handlers
  */
 
-static void ls_arm_timer(struct ls_pending *ps)
+uint32_t ls_resp_window_ms(struct ls_ctx *ctx, size_t sent_len, size_t resp_len)
 {
-	ps->deadline = k_uptime_get() + ps->timeout_ms;
-	k_timer_start(&ack_timer, K_MSEC(ps->timeout_ms), K_NO_WAIT);
+	return ls_mac_airtime_ms(ctx, LS_FRAME_SIZE(sent_len)) +
+	       ls_mac_airtime_ms(ctx, LS_FRAME_SIZE(resp_len)) + CONFIG_LORA_STAR_ACK_GUARD_MS +
+	       LS_DATA_ACK_PROC_GUARD_MS;
+}
+
+static struct ls_session *ls_session_get(struct ls_ctx *ctx, uint16_t peer);
+
+/*
+ * Send the frame of a TX event, signed (and encrypted) with its key: the
+ * one given, or, resolved now, its destination's session key.
+ */
+static int ls_transmit(struct ls_ctx *ctx, const struct ls_event *ev)
+{
+	/* A copy: ls_mac_send() stamps it, and a request is sent again. */
+	struct ls_frame frame = ev->tx.frame;
+	const uint8_t *key = ev->tx.key;
+
+	if (ev->tx.use_session) {
+		struct ls_session *session = ls_session_get(ctx, ls_frame_get_dst(&frame));
+
+		if (!session) {
+			return -ENOTCONN;
+		}
+		key = session->key;
+	}
+
+	return ls_mac_send(ctx, &frame, key);
+}
+
+/* End the request in flight and report ret to its sender. */
+static void ls_request_finish(struct ls_ctx *ctx, struct ls_request *rq, int ret)
+{
+	ls_send_cb done_cb = rq->tx.tx.done_cb;
+	void *user_data = rq->tx.tx.user_data;
+	bool listening = rq->state == REQ_WAIT_RESP;
+
+	k_timer_stop(&ack_timer);
+	k_timer_stop(&backoff_timer);
+	rq->state = REQ_IDLE;
+	rq->gen++;
+
+	if (listening && !ctx->always_on_rx) {
+		ls_mac_rx_stop(ctx);
+	}
+
+	/* Last: the callback may start or cancel requests. */
+	if (done_cb) {
+		done_cb(ret, user_data);
+	}
+}
+
+/* Send the request (again) and wait for its response. */
+static void ls_request_send_attempt(struct ls_ctx *ctx, struct ls_request *rq)
+{
+	int ret;
+
+	if (!ctx->always_on_rx) {
+		ls_mac_rx_stop(ctx);
+	}
+
+	ret = ls_transmit(ctx, &rq->tx);
+	if (ret < 0) {
+		ls_request_finish(ctx, rq, ret);
+		return;
+	}
+
+	if (!ctx->always_on_rx) {
+		ls_mac_recv(ctx);
+	}
+
+	rq->state = REQ_WAIT_RESP;
+	rq->gen++;
+	rq->deadline = k_uptime_get() + rq->window_ms;
+	ls_req_timer_start(&ack_timer, rq, K_MSEC(rq->window_ms));
+}
+
+static void ls_request_start(struct ls_ctx *ctx, struct ls_request *rq, const struct ls_event *ev)
+{
+	rq->tx = *ev;
+	rq->retries_left = CONFIG_LORA_STAR_TX_MAX_RETRIES;
+	/*
+	 * An ACK from the coordinator may carry a downlink (ls_coord_send()),
+	 * so a node waits long enough to receive the largest one.
+	 */
+	rq->window_ms =
+		ev->tx.timeout_ms
+			? ev->tx.timeout_ms
+			: ls_resp_window_ms(ctx, ev->tx.frame.payload_len,
+					    ls_is_coordinator(ctx) ? 0 : LS_MAX_PAYLOAD_SIZE);
+	ls_request_send_attempt(ctx, rq);
 }
 
 /*
@@ -456,44 +552,26 @@ static void ls_arm_timer(struct ls_pending *ps)
  * delay the timeout.  If the window ended meanwhile, its timeout is already
  * queued.
  */
-static void ls_resume_timer(struct ls_pending *ps)
+static void ls_resume_timer(struct ls_request *rq)
 {
-	int64_t left = ps->deadline - k_uptime_get();
+	int64_t left = rq->deadline - k_uptime_get();
 
 	if (k_timer_status_get(&ack_timer) > 0) {
 		return;
 	}
 
-	k_timer_start(&ack_timer, K_MSEC(MAX(left, 0)), K_NO_WAIT);
+	ls_req_timer_start(&ack_timer, rq, K_MSEC(MAX(left, 0)));
 }
 
-static void ls_pending_clear(struct ls_ctx *ctx, struct ls_pending *ps, int ret)
+static void ls_handle_tx(struct ls_ctx *ctx, struct ls_request *rq, const struct ls_event *ev)
 {
-	ls_send_cb done_cb;
-	void *user_data;
-
-	done_cb = ps->saved_tx.tx.done_cb;
-	user_data = ps->saved_tx.tx.user_data;
-	ps->active = false;
-
-	if (!ctx->always_on_rx) {
-		ls_mac_rx_stop(ctx);
-	}
-
-	if (done_cb) {
-		done_cb(ret, user_data);
-	}
-}
-
-static void ls_handle_tx(struct ls_ctx *ctx, struct ls_pending *ps, const struct ls_event *ev)
-{
-	/* Copy so ls_mac_send() can modify in place without corrupting saved_tx for retries. */
-	struct ls_frame frame = ev->tx.frame;
 	int ret;
 
-	if (ev->tx.want_resp && ls_request_in_progress(ps)) {
-		/* Sent by ls_run_deferred() once the request in flight ends. */
-		if (ls_deferred_count < LS_DEFERRED_MAX) {
+	if (ev->tx.want_resp) {
+		if (rq->state == REQ_IDLE) {
+			ls_request_start(ctx, rq, ev);
+		} else if (ls_deferred_count < LS_DEFERRED_MAX) {
+			/* Sent by ls_run_deferred() once the request in flight ends. */
 			ls_deferred[ls_deferred_count++] = *ev;
 		} else if (ev->tx.done_cb) {
 			ev->tx.done_cb(-EBUSY, ev->tx.user_data);
@@ -505,42 +583,15 @@ static void ls_handle_tx(struct ls_ctx *ctx, struct ls_pending *ps, const struct
 		ls_mac_rx_stop(ctx);
 	}
 
-	ret = ls_mac_send(ctx, &frame, ev->tx.key);
+	ret = ls_transmit(ctx, ev);
 
-	if (ret < 0 || !ev->tx.want_resp) {
-		/* Sent during a response window: keep listening for the response. */
-		if (ps->active && !ctx->always_on_rx) {
-			ls_mac_recv(ctx);
-		}
-		if (ev->tx.done_cb) {
-			ev->tx.done_cb(ret, ev->tx.user_data);
-		}
-		return;
-	}
-
-	if (!ctx->always_on_rx) {
+	/* Sent during a response window: keep listening for the response. */
+	if (rq->state == REQ_WAIT_RESP && !ctx->always_on_rx) {
 		ls_mac_recv(ctx);
 	}
-
-	ps->active = true;
-	ps->resp_type = ev->tx.resp_type;
-	ps->resp_src = ev->tx.resp_src;
-	ps->retries = CONFIG_LORA_STAR_TX_MAX_RETRIES;
-	/*
-	 * An ACK from the coordinator may carry a downlink (ls_coord_send()),
-	 * so a node waits long enough to receive the largest one.
-	 */
-	ps->timeout_ms =
-		ev->tx.timeout_ms
-			? ev->tx.timeout_ms
-			: (ls_mac_airtime_ms(ctx, LS_FRAME_SIZE(ev->tx.frame.payload_len)) +
-			   ls_mac_airtime_ms(ctx, LS_FRAME_SIZE(ls_is_coordinator(ctx)
-									? 0
-									: LS_MAX_PAYLOAD_SIZE)) +
-			   CONFIG_LORA_STAR_ACK_GUARD_MS + LS_DATA_ACK_PROC_GUARD_MS);
-	ps->saved_tx = *ev;
-
-	ls_arm_timer(ps);
+	if (ev->tx.done_cb) {
+		ev->tx.done_cb(ret, ev->tx.user_data);
+	}
 }
 
 /*
@@ -605,12 +656,12 @@ static bool ls_rx_accept(struct ls_ctx *ctx, struct ls_frame *frame)
 	return true;
 }
 
-static void ls_handle_rx(struct ls_ctx *ctx, struct ls_pending *ps, struct ls_event *ev)
+static void ls_handle_rx(struct ls_ctx *ctx, struct ls_request *rq, struct ls_event *ev)
 {
 	struct ls_frame *frame = &ev->rx;
 	enum ls_frame_type frame_type = ls_frame_get_type(frame);
 	uint16_t frame_src = ls_frame_get_src(frame);
-	uint8_t saved_frame_type = ls_frame_get_type(&ps->saved_tx.tx.frame);
+	uint8_t req_type = ls_frame_get_type(&rq->tx.tx.frame);
 	bool matched = false;
 	bool consumed;
 
@@ -619,8 +670,8 @@ static void ls_handle_rx(struct ls_ctx *ctx, struct ls_pending *ps, struct ls_ev
 		return;
 	}
 
-	if (ps->active && frame_type == ps->resp_type &&
-	    (ps->resp_src == LS_BCAST_ADDR || frame_src == ps->resp_src)) {
+	if (rq->state == REQ_WAIT_RESP && frame_type == rq->tx.tx.resp_type &&
+	    (rq->tx.tx.resp_src == LS_BCAST_ADDR || frame_src == rq->tx.tx.resp_src)) {
 		k_timer_stop(&ack_timer);
 		matched = true;
 	}
@@ -637,85 +688,78 @@ static void ls_handle_rx(struct ls_ctx *ctx, struct ls_pending *ps, struct ls_ev
 	 * handler verifies the pairing MIC; if it returns 0 (not consumed) the
 	 * frame was rejected and we keep waiting.
 	 */
-	if (saved_frame_type == LS_TYPE_DATA || saved_frame_type == LS_TYPE_ACK || consumed) {
-		ls_pending_clear(ctx, ps, 0);
+	if (req_type == LS_TYPE_DATA || req_type == LS_TYPE_ACK || consumed) {
+		ls_request_finish(ctx, rq, 0);
 	} else {
 		/* Not consumed — MIC mismatch or wrong network; keep waiting. */
-		ls_resume_timer(ps);
+		ls_resume_timer(rq);
 	}
 }
 
-static void ls_handle_timeout(struct ls_ctx *ctx, struct ls_pending *ps)
+static void ls_handle_timeout(struct ls_ctx *ctx, struct ls_request *rq, uint32_t gen)
 {
 	uint32_t jitter;
 
-	if (!ps->active) {
+	/* For an earlier attempt, or a request that ended meanwhile. */
+	if (rq->state != REQ_WAIT_RESP || gen != rq->gen) {
 		return;
 	}
 
-	if (ps->retries > 0) {
-		ps->retries--;
-		ps->active = false;
-		LS_STAT_INC(ctx, tx_retries);
-
-		if (!ctx->always_on_rx) {
-			ls_mac_rx_stop(ctx);
-		}
-
-		sys_rand_get(&jitter, sizeof(jitter));
-		ps->retry_pending = true;
-		k_timer_start(&backoff_timer,
-			      K_MSEC(CONFIG_LORA_STAR_TX_RETRY_BACKOFF_MS +
-				     (jitter % CONFIG_LORA_STAR_TX_RETRY_BACKOFF_MS)),
-			      K_NO_WAIT);
+	if (rq->retries_left == 0) {
+		LS_STAT_INC(ctx, tx_timeouts);
+		ls_request_finish(ctx, rq, -ETIMEDOUT);
 		return;
 	}
 
-	LS_STAT_INC(ctx, tx_timeouts);
-	ls_pending_clear(ctx, ps, -ETIMEDOUT);
+	rq->retries_left--;
+	rq->state = REQ_BACKOFF;
+	LS_STAT_INC(ctx, tx_retries);
+
+	if (!ctx->always_on_rx) {
+		ls_mac_rx_stop(ctx);
+	}
+
+	sys_rand_get(&jitter, sizeof(jitter));
+	ls_req_timer_start(&backoff_timer, rq,
+			   K_MSEC(CONFIG_LORA_STAR_TX_RETRY_BACKOFF_MS +
+				  (jitter % CONFIG_LORA_STAR_TX_RETRY_BACKOFF_MS)));
 }
 
-static void ls_handle_retry(struct ls_ctx *ctx, struct ls_pending *ps)
+static void ls_handle_retry(struct ls_ctx *ctx, struct ls_request *rq, uint32_t gen)
 {
-	int remaining = ps->retries;
-
 	/* Cancelled during the backoff (ls_cancel_request()). */
-	if (!ps->retry_pending) {
+	if (rq->state != REQ_BACKOFF || gen != rq->gen) {
 		return;
 	}
-	ps->retry_pending = false;
 
-	ls_handle_tx(ctx, ps, &ps->saved_tx);
-	if (ps->active) {
-		ps->retries = remaining;
-	}
+	ls_request_send_attempt(ctx, rq);
 }
 
 /* Send the requests that waited, once nothing is in flight. */
-static void ls_run_deferred(struct ls_ctx *ctx, struct ls_pending *ps)
+static void ls_run_deferred(struct ls_ctx *ctx, struct ls_request *rq)
 {
 	struct ls_event ev;
 
-	while (!ls_request_in_progress(ps) && ls_deferred_count > 0) {
+	while (rq->state == REQ_IDLE && ls_deferred_count > 0) {
 		ev = ls_deferred[0];
 		ls_deferred_count--;
 		memmove(&ls_deferred[0], &ls_deferred[1],
 			ls_deferred_count * sizeof(ls_deferred[0]));
-		ls_handle_tx(ctx, ps, &ev);
+		ls_request_start(ctx, rq, &ev);
 	}
 }
 
 static void ls_thread_fn(void *p1, void *p2, void *p3)
 {
 	struct ls_ctx *ctx = p1;
-	struct ls_pending *pending = &ls_pending_state;
+	struct ls_request *rq = &ls_req;
 	struct ls_event ev;
 
 	ARG_UNUSED(p2);
 	ARG_UNUSED(p3);
 
-	k_timer_init(&ack_timer, ls_ack_timer_cb, NULL);
-	k_timer_init(&backoff_timer, ls_backoff_timer_cb, NULL);
+	k_timer_init(&ack_timer, ls_req_timer_cb, NULL);
+	k_timer_init(&backoff_timer, ls_req_timer_cb, NULL);
 
 	LOG_INF("LoRa Star thread started");
 
@@ -724,29 +768,29 @@ static void ls_thread_fn(void *p1, void *p2, void *p3)
 
 		switch (ev.type) {
 		case LS_EVENT_TX:
-			ls_handle_tx(ctx, pending, &ev);
+			ls_handle_tx(ctx, rq, &ev);
 			break;
 		case LS_EVENT_RX:
-			ls_handle_rx(ctx, pending, &ev);
+			ls_handle_rx(ctx, rq, &ev);
 			break;
 		case LS_EVENT_TIMEOUT:
-			ls_handle_timeout(ctx, pending);
+			ls_handle_timeout(ctx, rq, ev.timer.gen);
 			break;
 		case LS_EVENT_RETRY:
-			ls_handle_retry(ctx, pending);
+			ls_handle_retry(ctx, rq, ev.timer.gen);
 			break;
 		case LS_EVENT_CALL:
 			ev.call.fn(ctx, ev.call.arg);
 			break;
 		}
 
-		ls_run_deferred(ctx, pending);
+		ls_run_deferred(ctx, rq);
 	}
 }
 
 int ls_cancel_request(struct ls_ctx *ctx, ls_send_cb done_cb, void *user_data)
 {
-	struct ls_pending *ps = &ls_pending_state;
+	struct ls_request *rq = &ls_req;
 
 	/* Not sent yet? */
 	for (size_t i = 0; i < ls_deferred_count; i++) {
@@ -763,15 +807,12 @@ int ls_cancel_request(struct ls_ctx *ctx, ls_send_cb done_cb, void *user_data)
 		return 0;
 	}
 
-	if (!ls_request_in_progress(ps) || ps->saved_tx.tx.done_cb != done_cb ||
-	    ps->saved_tx.tx.user_data != user_data) {
+	if (rq->state == REQ_IDLE || rq->tx.tx.done_cb != done_cb ||
+	    rq->tx.tx.user_data != user_data) {
 		return -ENOENT;
 	}
 
-	k_timer_stop(&ack_timer);
-	k_timer_stop(&backoff_timer);
-	ps->retry_pending = false;
-	ls_pending_clear(ctx, ps, -ECANCELED);
+	ls_request_finish(ctx, rq, -ECANCELED);
 	return 0;
 }
 
@@ -798,7 +839,7 @@ static void ls_status_fill(struct ls_ctx *ctx, struct ls_status *status)
 	status->network_key_set = ls_is_network_key_set(ctx);
 	status->session_active = ls_is_session_active(ctx);
 	status->fcnt = ctx->fcnt;
-	status->busy = ls_request_in_progress(&ls_pending_state) || ls_deferred_count > 0;
+	status->busy = ls_req.state != REQ_IDLE || ls_deferred_count > 0;
 
 #ifdef CONFIG_LORA_STAR_COORDINATOR
 	if (ls_is_coordinator(ctx)) {
@@ -1007,7 +1048,7 @@ static int ls_rx_always_on_sync_fn(struct ls_ctx *ctx, void *arg)
 	}
 
 	/* A request waiting for its response still needs to listen. */
-	if (!ls_pending_state.active) {
+	if (ls_req.state != REQ_WAIT_RESP) {
 		return ls_mac_rx_stop(ctx);
 	}
 	return 0;
@@ -1076,14 +1117,6 @@ BUILD_ASSERT(sizeof(struct ls_stats) == LS_STATS_COUNT * sizeof(uint32_t),
  * Public send API
  */
 
-/* Key for an outgoing DATA/ACK frame to dst, NULL if there is no session. */
-static const uint8_t *ls_resolve_tx_key(struct ls_ctx *ctx, uint16_t dst)
-{
-	struct ls_session *session = ls_session_get(ctx, dst);
-
-	return session ? session->key : NULL;
-}
-
 int ls_send_ack(struct ls_ctx *ctx, uint16_t dst)
 {
 	uint8_t downlink[LS_MAX_PAYLOAD_SIZE];
@@ -1092,11 +1125,11 @@ int ls_send_ack(struct ls_ctx *ctx, uint16_t dst)
 	void *downlink_cb_ud = NULL;
 	bool has_downlink = false;
 	struct ls_frame frame;
-	const uint8_t *key;
+	struct ls_session *session;
 	int ret;
 
-	key = ls_resolve_tx_key(ctx, dst);
-	if (!key) {
+	session = ls_session_get(ctx, dst);
+	if (!session) {
 		return -ENOTCONN;
 	}
 
@@ -1112,7 +1145,7 @@ int ls_send_ack(struct ls_ctx *ctx, uint16_t dst)
 		(void)ls_frame_set_payload(&frame, downlink, downlink_len);
 	}
 
-	ret = ls_mac_send(ctx, &frame, key);
+	ret = ls_mac_send(ctx, &frame, session->key);
 
 	if (has_downlink && downlink_cb) {
 		downlink_cb(ret, downlink_cb_ud);
@@ -1175,11 +1208,13 @@ int ls_send_async(struct ls_ctx *ctx, enum ls_frame_type type, uint16_t src, uin
 		return -EINVAL;
 	}
 
-	if (!key) {
-		key = ls_resolve_tx_key(ctx, dst);
-		if (!key) {
-			return -ENOTCONN;
-		}
+	/*
+	 * Without a key, the frame is sent with dst's session key, looked up
+	 * when it is sent (it may change meanwhile, with a join); refused
+	 * here already if there is no session now.
+	 */
+	if (!key && !ls_session_get(ctx, dst)) {
+		return -ENOTCONN;
 	}
 
 	ev.type = LS_EVENT_TX;
@@ -1190,7 +1225,10 @@ int ls_send_async(struct ls_ctx *ctx, enum ls_frame_type type, uint16_t src, uin
 			return ret;
 		}
 	}
-	memcpy(ev.tx.key, key, LS_NETWORK_KEY_SIZE);
+	ev.tx.use_session = key == NULL;
+	if (key) {
+		memcpy(ev.tx.key, key, LS_NETWORK_KEY_SIZE);
+	}
 	ev.tx.want_resp = want_resp;
 	ev.tx.resp_type = resp_type;
 	ev.tx.resp_src = resp_src;

@@ -263,10 +263,9 @@ static int cmd_info(const struct shell *sh, size_t argc, char **argv)
 	shell_print(sh, "tx_max_retries: %d", CONFIG_LORA_STAR_TX_MAX_RETRIES);
 	shell_print(sh, "tx_retry_backoff_ms: %d", CONFIG_LORA_STAR_TX_RETRY_BACKOFF_MS);
 	shell_print(sh, "ack_guard_ms: %d", CONFIG_LORA_STAR_ACK_GUARD_MS);
-	/* How long a node waits for an ACK, at most (see ls_handle_tx()). */
+	/* The longest response window of a DATA request. */
 	shell_print(sh, "ack_window_ms: %u",
-		    2 * ls_mac_airtime_ms(ctx, LS_MAX_FRAME_SIZE) + CONFIG_LORA_STAR_ACK_GUARD_MS +
-			    LS_DATA_ACK_PROC_GUARD_MS);
+		    ls_resp_window_ms(ctx, LS_MAX_PAYLOAD_SIZE, LS_MAX_PAYLOAD_SIZE));
 	shell_print(sh, "debug: %s", yes_no(IS_ENABLED(CONFIG_LORA_STAR_SHELL_DEBUG)));
 #ifdef CONFIG_LORA_STAR_PAIRING
 	shell_print(sh, "pairing_window_s: %d", CONFIG_LORA_STAR_PAIRING_WINDOW_S);
