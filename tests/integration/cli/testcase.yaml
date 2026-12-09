@@ -9,6 +9,9 @@ common:
   integration_platforms:
     - native_sim
   timeout: 900
+  # Test profile: SF7 keeps response windows short.
+  extra_configs:
+    - CONFIG_LORA_STAR_MODEM_SF=7
   harness: pytest
 tests:
   lora_star.integration.cli:

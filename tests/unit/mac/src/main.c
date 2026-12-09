@@ -10,6 +10,7 @@
 
 #include "event.h"
 #include "mac.h"
+#include "radio.h"
 
 static uint8_t test_buf[64] = {
 	0x12,
@@ -210,13 +211,8 @@ ZTEST(lora_star_mac, test_ls_mac_rx_stop)
 
 ZTEST(lora_star_mac, test_ls_mac_airtime_ms)
 {
-	uint32_t airtime;
-
-	fake_lora_airtime_fake.return_val = 100;
-	airtime = ls_mac_airtime_ms(&ctx, 64);
-
-	zassert_equal(airtime, 100);
-	zassert_equal(fake_lora_airtime_fake.arg1_val, 64);
+	zassert_equal(ls_mac_airtime_ms(&ctx, 64), ls_radio_airtime_ms(ctx.radio_dev, 64));
+	zassert_true(ls_mac_airtime_ms(&ctx, 64) > 0);
 }
 
 ZTEST_SUITE(lora_star_mac, NULL, NULL, mac_before, NULL, NULL);

@@ -8,8 +8,8 @@
  * @brief LoRa Star radio transport API.
  *
  * Thin wrapper around the Zephyr LoRa driver API, applying the fixed LoRa
- * Star modem configuration (frequency, SF7, BW125, CR4/5) on every TX/RX
- * switch.
+ * Star modem configuration (frequency, SF12, BW125, CR4/8 or 4/5) on every
+ * TX/RX switch.
  */
 
 #ifndef LS_RADIO_H
@@ -19,6 +19,23 @@
 #include <stddef.h>
 #include <zephyr/device.h>
 #include <zephyr/drivers/lora.h>
+
+/** Coding rate of LoRa Star's own frames (Kconfig), as 4/x: 5 or 8. */
+#if defined(CONFIG_LORA_STAR_CODING_RATE_4_5)
+#define LS_CODING_RATE 5
+#else
+#define LS_CODING_RATE 8
+#endif
+
+/**
+ * Coding rate assumed for a peer's frames when sizing a response window:
+ * the slowest, so that a peer built with the other coding rate (LoRa
+ * explicit-header frames carry it, and are decoded either way) still fits.
+ */
+#define LS_PEER_CODING_RATE 8
+
+/** Preamble length, in symbols. */
+#define LS_PREAMBLE_LEN 12
 
 /**
  * @brief Initialise the radio for transmission.
@@ -68,14 +85,26 @@ int ls_radio_rx_start(const struct device *lora_dev, lora_recv_cb rx_cb, void *u
 int ls_radio_rx_stop(const struct device *lora_dev);
 
 /**
- * @brief Compute the on-air time for a frame of the given length.
+ * @brief Time on air of a frame this device sends.
  *
- * Uses the fixed modem configuration (SF7, BW125, CR4/5, preamble=8).
+ * Computed from the modem configuration (CONFIG_LORA_STAR_MODEM_SF,
+ * BW125, the configured coding rate, preamble LS_PREAMBLE_LEN).
  *
- * @param lora_dev  LoRa radio device.
+ * @param lora_dev  LoRa radio device (unused).
  * @param frame_len Total frame length in bytes as passed to the radio.
  * @return Time on air in milliseconds, rounded up.
  */
 uint32_t ls_radio_airtime_ms(const struct device *lora_dev, size_t frame_len);
+
+/**
+ * @brief Longest time on air of a frame a peer sends.
+ *
+ * As ls_radio_airtime_ms(), at the slowest coding rate, 4/8: the peer may be
+ * built with another one than this device.
+ *
+ * @param frame_len Total frame length in bytes.
+ * @return Time on air in milliseconds, rounded up.
+ */
+uint32_t ls_radio_peer_airtime_ms(size_t frame_len);
 
 #endif /* LS_RADIO_H */

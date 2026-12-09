@@ -26,6 +26,7 @@
 #include "join_internal.h"
 #include "lora_star_internal.h"
 #include "mac.h"
+#include "radio.h"
 #include "storage.h"
 
 LOG_MODULE_REGISTER(lora_star, CONFIG_LORA_STAR_LOG_LEVEL);
@@ -466,8 +467,9 @@ static int ls_dispatch_frame(struct ls_ctx *ctx, struct ls_frame *frame)
 
 uint32_t ls_resp_window_ms(struct ls_ctx *ctx, size_t sent_len, size_t resp_len)
 {
+	/* The response at the peer's slowest coding rate: it may differ. */
 	return ls_mac_airtime_ms(ctx, LS_FRAME_SIZE(sent_len)) +
-	       ls_mac_airtime_ms(ctx, LS_FRAME_SIZE(resp_len)) + CONFIG_LORA_STAR_ACK_GUARD_MS +
+	       ls_radio_peer_airtime_ms(LS_FRAME_SIZE(resp_len)) + CONFIG_LORA_STAR_ACK_GUARD_MS +
 	       LS_DATA_ACK_PROC_GUARD_MS;
 }
 

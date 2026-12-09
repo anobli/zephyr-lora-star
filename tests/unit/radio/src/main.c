@@ -6,6 +6,7 @@
 #include <zephyr/ztest.h>
 #include <zephyr/drivers/lora.h>
 #include "ls_fake_radio.h"
+#include "airtime.h"
 #include "radio.h"
 
 static void radio_before(void *fixture)
@@ -73,6 +74,21 @@ ZTEST(lora_star_radio, test_ls_radio_tx_configures_tx_mode)
 	ls_radio_tx(dev, data, sizeof(data));
 
 	zassert_true(fake_lora_config_fake.arg1_val->tx);
+}
+
+/* The modem settings of LoRa Star, the spreading factor as configured. */
+ZTEST(lora_star_radio, test_ls_radio_modem_settings)
+{
+	const struct device *dev = ls_fake_radio_dev();
+	uint8_t data[] = {0x01};
+	const struct lora_modem_config *cfg;
+
+	zassert_ok(ls_radio_tx(dev, data, sizeof(data)));
+	cfg = fake_lora_config_fake.arg1_val;
+	zassert_equal(cfg->datarate, CONFIG_LORA_STAR_MODEM_SF);
+	zassert_equal(cfg->bandwidth, BW_125_KHZ);
+	zassert_equal(cfg->coding_rate, LS_CODING_RATE == 8 ? CR_4_8 : CR_4_5);
+	zassert_equal(cfg->preamble_len, LS_PREAMBLE_LEN);
 }
 
 ZTEST(lora_star_radio, test_ls_radio_tx_propagates_config_error)
@@ -190,17 +206,16 @@ ZTEST(lora_star_radio, test_ls_radio_rx_stop)
  * ls_radio_airtime_ms
  */
 
+/* Computed from the modem settings: the driver is not asked. */
 ZTEST(lora_star_radio, test_ls_radio_airtime_ms)
 {
-	const struct device *dev;
-	uint32_t airtime;
+	const struct device *dev = ls_fake_radio_dev();
 
-	dev = ls_fake_radio_dev();
 	fake_lora_airtime_fake.return_val = 42;
-	airtime = ls_radio_airtime_ms(dev, 128);
-
-	zassert_equal(airtime, 42);
-	zassert_equal(fake_lora_airtime_fake.arg1_val, 128);
+	zassert_equal(ls_radio_airtime_ms(dev, 128),
+		      ls_airtime_ms(128, CONFIG_LORA_STAR_MODEM_SF, 125, LS_CODING_RATE,
+				    LS_PREAMBLE_LEN));
+	zassert_equal(fake_lora_airtime_fake.call_count, 0);
 }
 
 ZTEST_SUITE(lora_star_radio, NULL, NULL, radio_before, NULL, NULL);

@@ -185,13 +185,45 @@ config LORA_STAR_TX_RETRY_BACKOFF_MS
 	int "Base backoff between retries (ms); uniform jitter [0,base) added"
 	default 500
 
+menu "Modem"
+
 config LORA_STAR_FREQUENCY
 	int "LoRa carrier frequency (Hz)"
 	default 868100000
 
+config LORA_STAR_MODEM_SF
+	int "Spreading factor (lower it for tests only)"
+	range 7 12
+	default 12
+	help
+	  SF12, the longest range, is what LoRa Star is designed for: keep it
+	  in products. Tests on a simulated radio lower it so that response
+	  windows, which follow the time on air, stay short.
+
+choice LORA_STAR_CODING_RATE
+	prompt "Coding rate"
+	default LORA_STAR_CODING_RATE_4_8
+	help
+	  The coding rate of the frames this device sends. A receiver decodes
+	  either (LoRa explicit header), so both ends may differ: response
+	  windows assume 4/8 for the peer.
+
+config LORA_STAR_CODING_RATE_4_8
+	bool "4/8: most error correction (default)"
+
+config LORA_STAR_CODING_RATE_4_5
+	bool "4/5: about 20-35% less time on air, less robust"
+	help
+	  To be validated in the field before use: frames are shorter on air
+	  (more of the duty-cycle budget left) but survive less interference.
+
+endchoice
+
 config LORA_STAR_TX_POWER_DBM
 	int "LoRa TX power (dBm)"
 	default 14
+
+endmenu # Modem
 
 config LORA_STAR_MSGQ_DEPTH
 	int "Unified event queue depth"

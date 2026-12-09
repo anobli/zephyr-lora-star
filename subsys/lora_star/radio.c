@@ -4,6 +4,7 @@
  */
 
 #include <errno.h>
+#include "airtime.h"
 #include "radio.h"
 
 #include <zephyr/logging/log.h>
@@ -12,9 +13,9 @@ LOG_MODULE_REGISTER(ls_radio, CONFIG_LORA_STAR_LOG_LEVEL);
 static struct lora_modem_config radio_rx_cfg = {
 	.frequency = CONFIG_LORA_STAR_FREQUENCY,
 	.bandwidth = BW_125_KHZ,
-	.datarate = SF_12,
-	.coding_rate = CR_4_8,
-	.preamble_len = 12,
+	.datarate = CONFIG_LORA_STAR_MODEM_SF,
+	.coding_rate = LS_CODING_RATE - 4,
+	.preamble_len = LS_PREAMBLE_LEN,
 	.tx_power = CONFIG_LORA_STAR_TX_POWER_DBM,
 	.tx = false,
 };
@@ -22,9 +23,9 @@ static struct lora_modem_config radio_rx_cfg = {
 static struct lora_modem_config radio_tx_cfg = {
 	.frequency = CONFIG_LORA_STAR_FREQUENCY,
 	.bandwidth = BW_125_KHZ,
-	.datarate = SF_12,
-	.coding_rate = CR_4_8,
-	.preamble_len = 12,
+	.datarate = CONFIG_LORA_STAR_MODEM_SF,
+	.coding_rate = LS_CODING_RATE - 4,
+	.preamble_len = LS_PREAMBLE_LEN,
 	.tx_power = CONFIG_LORA_STAR_TX_POWER_DBM,
 	.tx = true,
 };
@@ -85,5 +86,13 @@ int ls_radio_rx_stop(const struct device *lora_dev)
 
 uint32_t ls_radio_airtime_ms(const struct device *lora_dev, size_t frame_len)
 {
-	return lora_airtime(lora_dev, (uint32_t)frame_len);
+	ARG_UNUSED(lora_dev);
+	return ls_airtime_ms(frame_len, CONFIG_LORA_STAR_MODEM_SF, 125, LS_CODING_RATE,
+			     LS_PREAMBLE_LEN);
+}
+
+uint32_t ls_radio_peer_airtime_ms(size_t frame_len)
+{
+	return ls_airtime_ms(frame_len, CONFIG_LORA_STAR_MODEM_SF, 125, LS_PEER_CODING_RATE,
+			     LS_PREAMBLE_LEN);
 }

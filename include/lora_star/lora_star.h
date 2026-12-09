@@ -605,11 +605,11 @@ int ls_send_ack(struct ls_ctx *ctx, uint16_t dst);
 /**
  * @brief Send a DATA frame without waiting for an acknowledgement.
  *
- * Blocking: returns once the frame has been transmitted.  The MAC layer stamps
- * SRC and FCNT, encrypts the payload with AES-CTR, and appends a CMAC MIC.
+ * Blocking: returns once the frame has been transmitted.  The frame is
+ * sent from this device's address, encrypted and signed with the session key.
  *
- * @warning Blocks for the full radio transmission time (tens to hundreds of
- * milliseconds).  Do not call from the system workqueue, a k_work handler, or
+ * @warning Blocks for the whole transmission: up to 7.6 s for the longest
+ * frame at SF12 and coding rate 4/8.  Do not call from the system workqueue, a k_work handler, or
  * an ISR.  Use @ref ls_send_data_async() instead.
  *
  * @param ctx   LoRa Star context.
@@ -632,8 +632,9 @@ int ls_send_data(struct ls_ctx *ctx, uint16_t dst, const uint8_t *data, size_t l
  * Retries up to @c CONFIG_LORA_STAR_TX_MAX_RETRIES times with
  * @c CONFIG_LORA_STAR_TX_RETRY_BACKOFF_MS base backoff plus random jitter.
  *
- * @warning Can block for multiple seconds across retries.  Do not call from
- * the system workqueue, a k_work handler, or an ISR.  Use
+ * @warning Can block for more than a minute across the retries: at SF12, one
+ * attempt with a long frame takes over 20 s.  Do not call from the system
+ * workqueue, a k_work handler, or an ISR.  Use
  * @ref ls_send_data_ack_async() instead.
  *
  * @param ctx   LoRa Star context.
