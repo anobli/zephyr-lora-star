@@ -37,11 +37,25 @@ static struct {
 	void *user_data;
 } armed_rx;
 
+static struct lora_modem_config last_cfg[2]; /* [tx] */
+static uint32_t tx_frequency;
+
+/* Records the configuration; returns what a test set as return_val. */
+static int config_capture(const struct device *dev, const struct lora_modem_config *config)
+{
+	ARG_UNUSED(dev);
+	if (config != NULL) {
+		last_cfg[config->tx ? 1 : 0] = *config;
+	}
+	return fake_lora_config_fake.return_val;
+}
+
 static int send_capture(const struct device *dev, uint8_t *data, uint32_t len)
 {
 	uint32_t n = MIN(len, BUF_SIZE);
 
 	ARG_UNUSED(dev);
+	tx_frequency = last_cfg[1].frequency;
 	memcpy(captured_tx.data, data, n);
 	captured_tx.len = n;
 	captured_tx.valid = true;
@@ -87,8 +101,22 @@ void ls_fake_radio_reset(void)
 	 * arm the radio again when it believes it already does.
 	 */
 
+	memset(last_cfg, 0, sizeof(last_cfg));
+	tx_frequency = 0;
+
+	fake_lora_config_fake.custom_fake = config_capture;
 	fake_lora_send_fake.custom_fake = send_capture;
 	fake_lora_recv_async_fake.custom_fake = recv_async_capture;
+}
+
+struct lora_modem_config ls_fake_radio_last_config(bool tx)
+{
+	return last_cfg[tx ? 1 : 0];
+}
+
+uint32_t ls_fake_radio_tx_frequency(void)
+{
+	return tx_frequency;
 }
 
 void ls_fake_radio_set_rx(const uint8_t *data, uint8_t len, int16_t rssi, int8_t snr)

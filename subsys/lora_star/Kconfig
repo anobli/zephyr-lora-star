@@ -187,9 +187,65 @@ config LORA_STAR_TX_RETRY_BACKOFF_MS
 
 menu "Modem"
 
-config LORA_STAR_FREQUENCY
-	int "LoRa carrier frequency (Hz)"
+choice LORA_STAR_UPLINK_BAND
+	prompt "Uplink sub-band: nodes send, the coordinator listens"
+	default LORA_STAR_UPLINK_BAND_G1
+	help
+	  EU868 sub-band, with its duty cycle and the frequency used in it.
+	  Every device of a network needs the same choice.
+
+config LORA_STAR_UPLINK_BAND_G1
+	bool "868.0-868.6 MHz, 1 % (868.1 MHz)"
+
+config LORA_STAR_UPLINK_BAND_G3
+	bool "869.4-869.65 MHz, 10 % (869.525 MHz)"
+
+config LORA_STAR_UPLINK_BAND_OTHER
+	bool "Other frequency"
+	help
+	  Set LORA_STAR_UPLINK_FREQUENCY by hand: another channel of a
+	  sub-band above, to keep two networks apart for instance.  Outside
+	  of them, the stack counts a 1 % duty cycle: check that the
+	  frequency allows it.  The build refuses the 0.1 % sub-bands
+	  (863-865 MHz and 868.7-869.2 MHz).
+
+endchoice
+
+config LORA_STAR_UPLINK_FREQUENCY
+	int "Uplink frequency (Hz)" if LORA_STAR_UPLINK_BAND_OTHER
+	default 869525000 if LORA_STAR_UPLINK_BAND_G3
 	default 868100000
+
+choice LORA_STAR_DOWNLINK_BAND
+	prompt "Downlink sub-band: the coordinator sends, nodes listen"
+	default LORA_STAR_DOWNLINK_BAND_G3
+	help
+	  EU868 sub-band, with its duty cycle and the frequency used in it.
+	  The coordinator answers every node: the 10 % sub-band gives it ten
+	  times the airtime of one node.
+	  Every device of a network needs the same choice.
+
+config LORA_STAR_DOWNLINK_BAND_G1
+	bool "868.0-868.6 MHz, 1 % (868.1 MHz)"
+
+config LORA_STAR_DOWNLINK_BAND_G3
+	bool "869.4-869.65 MHz, 10 % (869.525 MHz)"
+
+config LORA_STAR_DOWNLINK_BAND_OTHER
+	bool "Other frequency"
+	help
+	  Set LORA_STAR_DOWNLINK_FREQUENCY by hand: another channel of a
+	  sub-band above, to keep two networks apart for instance.  Outside
+	  of them, the stack counts a 1 % duty cycle: check that the
+	  frequency allows it.  The build refuses the 0.1 % sub-bands
+	  (863-865 MHz and 868.7-869.2 MHz).
+
+endchoice
+
+config LORA_STAR_DOWNLINK_FREQUENCY
+	int "Downlink frequency (Hz)" if LORA_STAR_DOWNLINK_BAND_OTHER
+	default 868100000 if LORA_STAR_DOWNLINK_BAND_G1
+	default 869525000
 
 config LORA_STAR_MODEM_SF
 	int "Spreading factor (lower it for tests only)"

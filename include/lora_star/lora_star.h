@@ -209,6 +209,8 @@ struct ls_ctx {
 	struct ls_session _session;
 	/** The radio receives (see ls_mac_rx_update()). */
 	bool _rx_on;
+	/** The radio receives as a coordinator (on the uplink frequency). */
+	bool _rx_coord;
 	/** A request waits for its response: receive. */
 	bool _rx_listen;
 	/** @endcond */

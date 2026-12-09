@@ -8,10 +8,20 @@
 #include "radio.h"
 
 #include <zephyr/logging/log.h>
+#include <zephyr/toolchain.h>
 LOG_MODULE_REGISTER(ls_radio, CONFIG_LORA_STAR_LOG_LEVEL);
 
+/* EU868 sub-bands limited to 0.1 %: 863-865 MHz and 868.7-869.2 MHz. */
+#define LS_IN_0_1_PERCENT_BAND(hz)                                                                 \
+	(((hz) >= 863000000 && (hz) < 865000000) || ((hz) >= 868700000 && (hz) <= 869200000))
+
+BUILD_ASSERT(!LS_IN_0_1_PERCENT_BAND(CONFIG_LORA_STAR_UPLINK_FREQUENCY),
+	     "Uplink frequency in a 0.1 % sub-band: not supported");
+BUILD_ASSERT(!LS_IN_0_1_PERCENT_BAND(CONFIG_LORA_STAR_DOWNLINK_FREQUENCY),
+	     "Downlink frequency in a 0.1 % sub-band: not supported");
+
 static struct lora_modem_config radio_rx_cfg = {
-	.frequency = CONFIG_LORA_STAR_FREQUENCY,
+	.frequency = CONFIG_LORA_STAR_DOWNLINK_FREQUENCY,
 	.bandwidth = BW_125_KHZ,
 	.datarate = CONFIG_LORA_STAR_MODEM_SF,
 	.coding_rate = LS_CODING_RATE - 4,
@@ -21,7 +31,7 @@ static struct lora_modem_config radio_rx_cfg = {
 };
 
 static struct lora_modem_config radio_tx_cfg = {
-	.frequency = CONFIG_LORA_STAR_FREQUENCY,
+	.frequency = CONFIG_LORA_STAR_UPLINK_FREQUENCY,
 	.bandwidth = BW_125_KHZ,
 	.datarate = CONFIG_LORA_STAR_MODEM_SF,
 	.coding_rate = LS_CODING_RATE - 4,
@@ -29,6 +39,18 @@ static struct lora_modem_config radio_tx_cfg = {
 	.tx_power = CONFIG_LORA_STAR_TX_POWER_DBM,
 	.tx = true,
 };
+
+/*
+ * By role: a node sends on the uplink frequency and listens on the
+ * downlink one; a coordinator the other way round. A node by default.
+ */
+void ls_radio_set_coordinator(bool coordinator)
+{
+	radio_tx_cfg.frequency = coordinator ? CONFIG_LORA_STAR_DOWNLINK_FREQUENCY
+					     : CONFIG_LORA_STAR_UPLINK_FREQUENCY;
+	radio_rx_cfg.frequency = coordinator ? CONFIG_LORA_STAR_UPLINK_FREQUENCY
+					     : CONFIG_LORA_STAR_DOWNLINK_FREQUENCY;
+}
 
 int ls_radio_init(const struct device *lora_dev)
 {

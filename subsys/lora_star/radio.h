@@ -85,6 +85,17 @@ int ls_radio_rx_start(const struct device *lora_dev, lora_recv_cb rx_cb, void *u
 int ls_radio_rx_stop(const struct device *lora_dev);
 
 /**
+ * @brief Select the frequencies of a role, for the next TX and RX start.
+ *
+ * A node sends on CONFIG_LORA_STAR_UPLINK_FREQUENCY and receives on
+ * CONFIG_LORA_STAR_DOWNLINK_FREQUENCY; a coordinator the other way round.
+ * Before the first call, the frequencies are those of a node.
+ *
+ * @param coordinator  True for a coordinator, false for a node.
+ */
+void ls_radio_set_coordinator(bool coordinator);
+
+/**
  * @brief Time on air of a frame this device sends.
  *
  * Computed from the modem configuration (CONFIG_LORA_STAR_MODEM_SF,

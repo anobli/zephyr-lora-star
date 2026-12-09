@@ -34,14 +34,17 @@ static int ls_mac_rx_set(struct ls_ctx *ctx, bool on)
 {
 	int ret;
 
-	if (ctx->_rx_on == on) {
+	/* Receiving, but for another role (frequency): start again. */
+	if (ctx->_rx_on == on && (!on || ctx->_rx_coord == ls_is_coordinator(ctx))) {
 		return 0;
 	}
 
 	if (on) {
+		ls_radio_set_coordinator(ls_is_coordinator(ctx));
 		ret = ls_radio_rx_start(ctx->radio_dev, ls_mac_recv_cb, ctx);
 		if (ret == 0) {
 			ctx->_rx_on = true;
+			ctx->_rx_coord = ls_is_coordinator(ctx);
 		}
 		return ret;
 	}
@@ -73,6 +76,7 @@ static int ls_mac_radio_tx(struct ls_ctx *ctx, uint8_t *buf, size_t len)
 	ctx->_rx_on = false;
 	(void)ls_radio_rx_stop(ctx->radio_dev);
 
+	ls_radio_set_coordinator(ls_is_coordinator(ctx));
 	ret = ls_radio_tx(ctx->radio_dev, buf, len);
 	if (ret < 0) {
 		LS_STAT_INC(ctx, tx_errors);

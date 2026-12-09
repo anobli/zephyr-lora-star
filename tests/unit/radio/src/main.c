@@ -91,6 +91,20 @@ ZTEST(lora_star_radio, test_ls_radio_modem_settings)
 	zassert_equal(cfg->preamble_len, LS_PREAMBLE_LEN);
 }
 
+ZTEST(lora_star_radio, test_ls_radio_role_frequencies)
+{
+	const struct device *dev = ls_fake_radio_dev();
+	uint8_t data[] = {0x01};
+
+	ls_radio_set_coordinator(true);
+	zassert_ok(ls_radio_tx(dev, data, sizeof(data)));
+	zassert_equal(ls_fake_radio_tx_frequency(), CONFIG_LORA_STAR_DOWNLINK_FREQUENCY);
+
+	ls_radio_set_coordinator(false);
+	zassert_ok(ls_radio_tx(dev, data, sizeof(data)));
+	zassert_equal(ls_fake_radio_tx_frequency(), CONFIG_LORA_STAR_UPLINK_FREQUENCY);
+}
+
 ZTEST(lora_star_radio, test_ls_radio_tx_propagates_config_error)
 {
 	const struct device *dev;

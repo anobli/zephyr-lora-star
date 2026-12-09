@@ -209,6 +209,57 @@ ZTEST(lora_star_mac, test_ls_mac_rx_stop)
  * ls_mac_airtime_ms
  */
 
+/*
+ * Frequencies by role: a node sends on the uplink frequency and listens on
+ * the downlink one, a coordinator the other way round.
+ */
+static void check_frequencies(enum ls_role role, uint32_t tx, uint32_t rx)
+{
+	static const uint8_t key[LS_NETWORK_KEY_SIZE] = {0x01};
+	struct ls_frame frame = {.payload_len = 0};
+
+	ctx.role = role;
+	zassert_ok(ls_mac_send(&ctx, &frame, key));
+	zassert_equal(ls_fake_radio_tx_frequency(), tx, "sent on %u", ls_fake_radio_tx_frequency());
+
+	ctx.always_on_rx = true;
+	zassert_ok(ls_mac_rx_update(&ctx));
+	zassert_true(ls_fake_radio_rx_armed());
+	zassert_equal(ls_fake_radio_last_config(false).frequency, rx, "received on %u",
+		      ls_fake_radio_last_config(false).frequency);
+}
+
+ZTEST(lora_star_mac, test_node_frequencies)
+{
+	check_frequencies(LS_ROLE_NODE, CONFIG_LORA_STAR_UPLINK_FREQUENCY,
+			  CONFIG_LORA_STAR_DOWNLINK_FREQUENCY);
+}
+
+ZTEST(lora_star_mac, test_coordinator_frequencies)
+{
+	check_frequencies(LS_ROLE_COORDINATOR, CONFIG_LORA_STAR_DOWNLINK_FREQUENCY,
+			  CONFIG_LORA_STAR_UPLINK_FREQUENCY);
+}
+
+/* Receiving as a node, then a coordinator (dual role): RX starts again on its frequency. */
+ZTEST(lora_star_mac, test_role_change_restarts_rx)
+{
+	uint32_t starts;
+
+	ctx.role = LS_ROLE_NODE;
+	ctx.always_on_rx = true;
+	zassert_ok(ls_mac_rx_update(&ctx));
+	starts = fake_lora_recv_async_fake.call_count;
+	zassert_ok(ls_mac_rx_update(&ctx));
+	zassert_equal(fake_lora_recv_async_fake.call_count, starts, "restarted for nothing");
+
+	ctx.role = LS_ROLE_COORDINATOR;
+	zassert_ok(ls_mac_rx_update(&ctx));
+	zassert_true(ls_fake_radio_rx_armed());
+	zassert_equal(ls_fake_radio_last_config(false).frequency,
+		      CONFIG_LORA_STAR_UPLINK_FREQUENCY);
+}
+
 ZTEST(lora_star_mac, test_ls_mac_airtime_ms)
 {
 	zassert_equal(ls_mac_airtime_ms(&ctx, 64), ls_radio_airtime_ms(ctx.radio_dev, 64));

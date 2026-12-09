@@ -79,3 +79,18 @@ const uint8_t *ls_fake_radio_get_tx(uint32_t *len_out);
  * @return true if a lora_recv_async() callback is set.
  */
 bool ls_fake_radio_rx_armed(void);
+
+/**
+ * @brief Get the last configuration given to lora_config().
+ *
+ * @param tx  true for the last one for sending, false for receiving.
+ * @return A copy; all zero if none since ls_fake_radio_reset().
+ */
+struct lora_modem_config ls_fake_radio_last_config(bool tx);
+
+/**
+ * @brief Get the frequency of the last frame sent.
+ *
+ * @return The frequency in Hz, 0 if none since ls_fake_radio_reset().
+ */
+uint32_t ls_fake_radio_tx_frequency(void);

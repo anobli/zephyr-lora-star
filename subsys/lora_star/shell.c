@@ -255,7 +255,8 @@ static int cmd_info(const struct shell *sh, size_t argc, char **argv)
 											      : "",
 		IS_ENABLED(CONFIG_LORA_STAR_NODE) ? "node" : "");
 	shell_print(sh, "pairing: %s", yes_no(IS_ENABLED(CONFIG_LORA_STAR_PAIRING)));
-	shell_print(sh, "frequency: %u", CONFIG_LORA_STAR_FREQUENCY);
+	shell_print(sh, "uplink_frequency: %u", CONFIG_LORA_STAR_UPLINK_FREQUENCY);
+	shell_print(sh, "downlink_frequency: %u", CONFIG_LORA_STAR_DOWNLINK_FREQUENCY);
 	shell_print(sh, "tx_power: %d", CONFIG_LORA_STAR_TX_POWER_DBM);
 	shell_print(sh, "max_payload: %u", LS_MAX_PAYLOAD_SIZE);
 	shell_print(sh, "max_frame_airtime_ms: %u", ls_mac_airtime_ms(ctx, LS_MAX_FRAME_SIZE));
