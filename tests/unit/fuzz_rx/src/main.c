@@ -21,6 +21,7 @@
 
 #include <zephyr/kernel.h>
 #include <zephyr/random/random.h>
+#include <zephyr/sys/byteorder.h>
 #include <zephyr/ztest.h>
 #include "ls_fake_radio.h"
 
@@ -121,13 +122,45 @@ static uint16_t rnd_addr(uint16_t likely)
 #define RADIO_MAX_LEN 255
 
 /*
+ * The peer's next counter: mostly the next one, else a replay, a gap
+ * (frames lost), or any value. Never far ahead, or every later frame
+ * would be a replay.
+ */
+static uint32_t gen_fcnt(void)
+{
+	switch (rnd_below(10)) {
+	case 0:
+		return rnd_below(peer_fcnt + 1);
+	case 1:
+		peer_fcnt += 1 + rnd_below(100);
+		return peer_fcnt;
+	case 2:
+		return chance(10) ? rnd() : peer_fcnt + rnd_below(1000);
+	default:
+		return ++peer_fcnt;
+	}
+}
+
+/*
  * A frame as a peer of the device under test would send it, or a damaged
  * one, in out[RADIO_MAX_LEN]. Returns its length.
  */
+static atomic_t dispatched;
+static atomic_t delivered;
+
+/* Highest counter the device under test accepted from its peer, as far as
+ * the generator can tell (an upper bound: frames dropped for a full queue
+ * are not accepted).
+ */
+static uint32_t accepted_fcnt;
+/* Unchanged, valid DATA frames to the device: they must be delivered. */
+static uint32_t must_deliver;
+
 static size_t gen_frame(uint8_t *out, uint16_t peer, uint16_t own)
 {
 	struct ls_frame frame;
 	struct ls_frame *f = &frame;
+	bool intact = false;
 	static const uint8_t types[] = {
 		LS_TYPE_PAIR_REQ,
 		LS_TYPE_PAIR_ACCEPT,
@@ -146,7 +179,7 @@ static size_t gen_frame(uint8_t *out, uint16_t peer, uint16_t own)
 	size_t len;
 
 	ls_frame_build(f, type, chance(80) ? peer : rnd_addr(peer), rnd_addr(own), flags);
-	ls_frame_set_fcnt(f, chance(80) ? ++peer_fcnt : rnd());
+	ls_frame_set_fcnt(f, gen_fcnt());
 	rnd_fill(payload, plen);
 	zassert_ok(ls_frame_set_payload(f, payload, plen));
 
@@ -191,7 +224,21 @@ static size_t gen_frame(uint8_t *out, uint16_t peer, uint16_t own)
 		f->buf[rnd_below(LS_OVERHEAD_SIZE - LS_MIC_SIZE)] = rnd();
 		break;
 	default: /* as sent */
+		intact = true;
 		break;
+	}
+
+	/*
+	 * A DATA or ACK frame its peer could have sent, unchanged, moves the
+	 * peer's counter on (sent to this device or not); DATA to this device
+	 * is delivered.
+	 */
+	if (intact && key == session_key && (type == LS_TYPE_DATA || type == LS_TYPE_ACK) &&
+	    ls_frame_get_src(f) == peer && ls_frame_get_fcnt(f) > accepted_fcnt) {
+		accepted_fcnt = ls_frame_get_fcnt(f);
+		if (type == LS_TYPE_DATA && ls_frame_get_dst(f) == own) {
+			must_deliver++;
+		}
 	}
 
 	rnd_fill(out, RADIO_MAX_LEN);
@@ -216,6 +263,7 @@ static int noop_sync(struct ls_ctx *ctx, void *arg)
 static void fuzz(uint16_t peer, uint16_t own)
 {
 	struct ls_stats st;
+	uint32_t processed, counted;
 	uint8_t frame[RADIO_MAX_LEN];
 	uint32_t seed = CONFIG_TEST_FUZZ_SEED;
 
@@ -226,6 +274,10 @@ static void fuzz(uint16_t peer, uint16_t own)
 	TC_PRINT("seed %u, %u frames\n", seed, CONFIG_TEST_FUZZ_ITERATIONS);
 
 	ls_reset_stats(g_ctx);
+	atomic_clear(&dispatched);
+	atomic_clear(&delivered);
+	accepted_fcnt = 0;
+	must_deliver = 0;
 	for (int i = 0; i < CONFIG_TEST_FUZZ_ITERATIONS; i++) {
 		size_t len = gen_frame(frame, peer, own);
 
@@ -252,13 +304,64 @@ static void fuzz(uint16_t peer, uint16_t own)
 	zassert_ok(ls_call_sync(g_ctx, noop_sync, NULL));
 	(void)ls_pairing_cancel();
 
+	/* Then a burst faster than the thread: the queue overflows. */
+	for (int i = 0; i < 4 * CONFIG_LORA_STAR_MSGQ_DEPTH; i++) {
+		size_t len = gen_frame(frame, peer, own);
+
+		ls_fake_radio_set_rx(frame, len, -40, 5);
+		ls_fake_radio_trigger_rx();
+	}
+	zassert_ok(ls_call_sync(g_ctx, noop_sync, NULL));
+
 	ls_get_stats(g_ctx, &st);
-	TC_PRINT("rx %u malformed %u queue_full %u no_session %u mic %u replay %u tx %u\n",
+	TC_PRINT("rx %u malformed %u queue_full %u no_session %u mic %u replay %u "
+		 "dispatched %ld delivered %ld/%u tx %u\n",
 		 st.rx_frames, st.rx_malformed, st.rx_queue_full, st.rx_no_session,
-		 st.rx_mic_errors, st.rx_replays, st.tx_frames);
-	zassert_equal(st.rx_frames + st.rx_malformed, CONFIG_TEST_FUZZ_ITERATIONS,
-		      "frames not accounted for (seed %u)", seed);
-	zassert_true(st.rx_queue_full <= st.rx_frames);
+		 st.rx_mic_errors, st.rx_replays, atomic_get(&dispatched), atomic_get(&delivered),
+		 must_deliver, st.tx_frames);
+	zassert_equal(st.rx_frames + st.rx_malformed,
+		      CONFIG_TEST_FUZZ_ITERATIONS + 4 * CONFIG_LORA_STAR_MSGQ_DEPTH,
+		      "frames not received (seed %u)", seed);
+	zassert_true(st.rx_queue_full > 0, "the burst never filled the queue");
+	/* Each frame the thread got was rejected, or handed to the handlers. */
+	processed = st.rx_frames - st.rx_queue_full;
+	counted = atomic_get(&dispatched) + st.rx_no_session + st.rx_mic_errors + st.rx_replays;
+	/* The recovery handler of a node comes first: what it fails on stops there. */
+	if (!ls_is_coordinator(g_ctx)) {
+		counted += st.rx_handler_errors;
+	}
+	TC_PRINT("processed %u counted %u\n", processed, counted);
+	zassert_equal(counted, processed, "frames lost in the thread (seed %u)", seed);
+	/* Valid DATA is delivered, unless dropped for a full queue. */
+	zassert_true(atomic_get(&delivered) + st.rx_queue_full >= must_deliver,
+		     "%ld of %u valid DATA frames delivered (seed %u)", atomic_get(&delivered),
+		     must_deliver, seed);
+	zassert_true(must_deliver > 0, "no valid DATA generated (seed %u)", seed);
+}
+
+/* Frames the thread handed to the handlers, and DATA delivered to this device. */
+static const struct ls_frame_filter any_frame = {
+	.type = LS_TYPE_NONE,
+	.src = LS_BCAST_ADDR,
+	.dst = LS_BCAST_ADDR,
+};
+
+static int count_dispatched(struct ls_ctx *ctx, struct ls_frame *frame, void *user_data)
+{
+	ARG_UNUSED(ctx);
+	ARG_UNUSED(frame);
+	ARG_UNUSED(user_data);
+	atomic_inc(&dispatched);
+	return 0;
+}
+
+static int count_delivered(struct ls_ctx *ctx, struct ls_frame *frame, void *user_data)
+{
+	ARG_UNUSED(user_data);
+	if (ls_frame_get_type(frame) == LS_TYPE_DATA && ls_frame_get_dst(frame) == ctx->own_addr) {
+		atomic_inc(&delivered);
+	}
+	return 0;
 }
 
 /* Wait for the requests the frames started (e.g. joins) to end. */
@@ -281,6 +384,9 @@ static void *fuzz_setup(void)
 	ls_fake_radio_reset();
 	g_ctx = ls_init(ls_fake_radio_dev());
 	zassert_not_null(g_ctx);
+	/* Before the coordinator's and pairing's: a frame they fail on stops there. */
+	zassert_not_null(ls_register_frame_cb(g_ctx, &any_frame, count_dispatched, NULL));
+	zassert_not_null(ls_register_data_cb(g_ctx, LS_BCAST_ADDR, count_delivered, NULL));
 #ifdef CONFIG_LORA_STAR_COORDINATOR
 	ls_set_network_key(g_ctx, network_key);
 	zassert_ok(ls_init_coord(g_ctx));
@@ -291,12 +397,46 @@ static void *fuzz_setup(void)
 /* Frames sent, per type. */
 static atomic_t sent[256];
 
+#ifdef CONFIG_LORA_STAR_COORDINATOR
+/* When the last SESSION_UNKNOWN went to each node. */
+static struct {
+	uint16_t dst;
+	int64_t at;
+} su_last[CONFIG_LORA_STAR_MAX_NODES];
+static atomic_t su_too_often;
+#endif
+
 static int send_count(const struct device *dev, uint8_t *data, uint32_t len)
 {
 	ARG_UNUSED(dev);
 	if (len > 0) {
 		atomic_inc(&sent[data[0]]);
 	}
+#ifdef CONFIG_LORA_STAR_COORDINATOR
+	/* SESSION_UNKNOWN: at most one per node per cooldown (no amplifier). */
+	if (len >= LS_OVERHEAD_SIZE && data[0] == LS_TYPE_SESSION_UNKNOWN) {
+		uint16_t dst = sys_get_le16(&data[3]);
+		int64_t now = k_uptime_get();
+
+		for (size_t i = 0; i < ARRAY_SIZE(su_last); i++) {
+			if (su_last[i].at != 0 && su_last[i].dst == dst) {
+				if (now - su_last[i].at <
+				    CONFIG_LORA_STAR_SESSION_UNKNOWN_COOLDOWN_MS) {
+					atomic_inc(&su_too_often);
+				}
+				su_last[i].at = now;
+				return 0;
+			}
+		}
+		for (size_t i = 0; i < ARRAY_SIZE(su_last); i++) {
+			if (su_last[i].at == 0) {
+				su_last[i].dst = dst;
+				su_last[i].at = now;
+				break;
+			}
+		}
+	}
+#endif
 	return 0;
 }
 
@@ -329,6 +469,10 @@ static void fuzz_before(void *fixture)
 	for (size_t i = 0; i < ARRAY_SIZE(sent); i++) {
 		atomic_clear(&sent[i]);
 	}
+#ifdef CONFIG_LORA_STAR_COORDINATOR
+	memset(su_last, 0, sizeof(su_last));
+	atomic_clear(&su_too_often);
+#endif
 	ls_set_network_key(g_ctx, network_key);
 	zassert_ok(ls_set_rx_always_on(g_ctx, true));
 	zassert_ok(ls_call_sync(g_ctx, noop_sync, NULL));
@@ -387,6 +531,7 @@ ZTEST(fuzz_rx, test_coordinator)
 	fuzz(NODE_ADDR, LS_COORD_ADDR);
 	wait_idle();
 	check_sent_by_role();
+	zassert_equal(atomic_get(&su_too_often), 0, "SESSION_UNKNOWN sent within its cooldown");
 
 	/* The known node still gets its data through. */
 	k_sem_init(&data_sem, 0, 1);
@@ -442,6 +587,12 @@ ZTEST(fuzz_rx, test_node)
 	fuzz(LS_COORD_ADDR, NODE_ADDR);
 	wait_idle();
 	check_sent_by_role();
+
+	/* No frame it got could complete a join: address and session kept. */
+	zassert_equal(g_ctx->own_addr, NODE_ADDR, "address changed to 0x%04x", g_ctx->own_addr);
+	zassert_true(g_ctx->_session.active, "session lost");
+	zassert_mem_equal(g_ctx->_session.key, session_key, LS_NETWORK_KEY_SIZE,
+			  "session key changed");
 
 	/* Its uplink is still acknowledged. */
 	zassert_ok(ls_call_sync(g_ctx, node_install_session, NULL));
