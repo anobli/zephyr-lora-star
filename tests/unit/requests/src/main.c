@@ -296,6 +296,9 @@ static void request_ends_after_full_queue(int (*start)(void), uint32_t window_ms
 {
 	uint32_t attempt_ms = window_ms + BACKOFF_MAX_MS;
 	int64_t released_at;
+	/* Each retry: a backoff and a window timer, each up to a tick late. */
+	uint32_t max_ms =
+		CONFIG_LORA_STAR_TX_MAX_RETRIES * (attempt_ms + 2 * k_ticks_to_ms_ceil32(1)) + 50;
 	struct ls_status st;
 	int queued = 0;
 
@@ -322,9 +325,9 @@ static void request_ends_after_full_queue(int (*start)(void), uint32_t window_ms
 	 * Not only eventually: the timeout delayed by the full queue is
 	 * handled once it drains, then each retry takes at most one attempt.
 	 */
-	zassert_true(done_at - released_at <= CONFIG_LORA_STAR_TX_MAX_RETRIES * attempt_ms + 50,
+	zassert_true(done_at - released_at <= max_ms,
 		     "ended %lld ms after the queue drained, at most %u expected",
-		     done_at - released_at, CONFIG_LORA_STAR_TX_MAX_RETRIES * attempt_ms + 50);
+		     done_at - released_at, max_ms);
 	zassert_equal(done_ret, -ETIMEDOUT);
 	zassert_ok(ls_get_status(g_ctx, &st));
 	zassert_false(st.busy);
