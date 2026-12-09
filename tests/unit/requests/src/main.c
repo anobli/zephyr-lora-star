@@ -12,6 +12,7 @@
 #include <string.h>
 
 #include <zephyr/kernel.h>
+#include <zephyr/sys/byteorder.h>
 #include <zephyr/ztest.h>
 #include <zephyr/drivers/lora.h>
 #include "ls_fake_radio.h"
@@ -373,5 +374,67 @@ ZTEST(requests, test_rx_set_only_on_change)
 	zassert_ok(ls_set_rx_always_on(g_ctx, false), "already off");
 	zassert_equal(fake_lora_recv_async_fake.call_count, calls + 1);
 }
+
+/* An ACK from the coordinator naming the frame counter it acknowledges. */
+static void inject_ack(uint32_t coord_fcnt, uint32_t acked_fcnt)
+{
+	struct ls_frame ack;
+	uint8_t payload[4];
+
+	sys_put_le32(acked_fcnt, payload);
+	ls_frame_build(&ack, LS_TYPE_ACK, LS_COORD_ADDR, 0x0001, 0);
+	ls_frame_set_fcnt(&ack, coord_fcnt);
+	zassert_ok(ls_frame_set_payload(&ack, payload, sizeof(payload)));
+	zassert_ok(ls_frame_encrypt(&ack, test_key));
+	ls_frame_set_netid(&ack, ls_get_network_id(g_ctx));
+	zassert_ok(ls_frame_sign(&ack, test_key));
+	ls_fake_radio_set_rx(ack.buf, LS_FRAME_SIZE(sizeof(payload)), -50, 5);
+	ls_fake_radio_trigger_rx();
+	k_msleep(10);
+}
+
+/*
+ * B4: an ACK for an earlier request, arriving late (its frame was
+ * retransmitted, or the coordinator answered late), must not complete the
+ * request being sent now: that uplink would be reported delivered while
+ * the coordinator never got it. An ACK names the frame counter it
+ * acknowledges; only the request's own completes it.
+ */
+ZTEST(requests, test_stale_ack_does_not_complete_next_request)
+{
+	static const uint8_t data[] = {0x01};
+	uint32_t window = ls_resp_window_ms(g_ctx, sizeof(data), LS_MAX_PAYLOAD_SIZE);
+	uint32_t first_fcnt, second_fcnt;
+
+	/* A first uplink, never acknowledged in time. */
+	zassert_ok(ls_send_data_ack_async(g_ctx, LS_COORD_ADDR, data, sizeof(data), done_cb, NULL));
+	k_msleep(10);
+	first_fcnt = ls_frame_get_fcnt(&last_sent);
+	for (int i = 0; i < 100 && atomic_get(&done_calls) == 0; i++) {
+		k_msleep(window / 10);
+	}
+	zassert_equal(atomic_get(&done_calls), 1);
+	zassert_equal(done_ret, -ETIMEDOUT);
+
+	/* A second one; the first one's ACK arrives meanwhile. */
+	atomic_clear(&done_calls);
+	done_ret = 1;
+	zassert_ok(ls_send_data_ack_async(g_ctx, LS_COORD_ADDR, data, sizeof(data), done_cb, NULL));
+	k_msleep(10);
+	second_fcnt = ls_frame_get_fcnt(&last_sent);
+	zassert_not_equal(first_fcnt, second_fcnt);
+	inject_ack(1, first_fcnt);
+	zassert_equal(atomic_get(&done_calls), 0,
+		      "an ACK for frame %u completed the request of frame %u", first_fcnt,
+		      second_fcnt);
+
+	/* Its own ACK does. */
+	inject_ack(2, ls_frame_get_fcnt(&last_sent));
+	zassert_equal(atomic_get(&done_calls), 1);
+	zassert_equal(done_ret, 0);
+}
+
+/* Fails until ACKs name the frame they acknowledge (B4). */
+ZTEST_EXPECT_FAIL(requests, test_stale_ack_does_not_complete_next_request);
 
 ZTEST_SUITE(requests, NULL, requests_setup, requests_before, requests_after, NULL);
