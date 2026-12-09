@@ -12,7 +12,9 @@
 #include <errno.h>
 #include <string.h>
 
+#include <zephyr/drivers/flash/flash_simulator.h>
 #include <zephyr/kernel.h>
+#include <zephyr/storage/flash_map.h>
 #include <zephyr/ztest.h>
 #include "ls_fake_radio.h"
 
@@ -37,6 +39,31 @@ static const uint8_t *eui(uint8_t n)
 	euis[n][0] = 0xE0;
 	euis[n][7] = n;
 	return euis[n];
+}
+
+/* The simulated flash's Settings partition: a write to Settings changes it. */
+#define STORAGE_OFFSET PARTITION_OFFSET(storage_partition)
+#define STORAGE_SIZE   PARTITION_SIZE(storage_partition)
+static const struct device *const flash = DEVICE_DT_GET(DT_CHOSEN(zephyr_flash_controller));
+static uint8_t storage_copy[STORAGE_SIZE];
+
+static const uint8_t *storage_mem(void)
+{
+	size_t size;
+	const uint8_t *mem = flash_simulator_get_memory(flash, &size);
+
+	__ASSERT_NO_MSG(STORAGE_OFFSET + STORAGE_SIZE <= size);
+	return mem + STORAGE_OFFSET;
+}
+
+static void flash_snapshot(void)
+{
+	memcpy(storage_copy, storage_mem(), STORAGE_SIZE);
+}
+
+static bool flash_written(void)
+{
+	return memcmp(storage_copy, storage_mem(), STORAGE_SIZE) != 0;
 }
 
 static int active_nodes(void)
@@ -95,7 +122,10 @@ static void coord_before(void *fixture)
 ZTEST(coord_table, test_addresses_assigned_in_order)
 {
 	for (uint8_t n = 0; n < CONFIG_LORA_STAR_MAX_NODES; n++) {
+		flash_snapshot();
 		zassert_equal(ls_coord_add_node_auto(g_ctx, eui(n), NULL), LS_ADDR_MIN + n);
+		/* Also shows that flash_written() sees a write. */
+		zassert_true(flash_written(), "node %u not saved", n);
 	}
 }
 
@@ -120,9 +150,11 @@ ZTEST(coord_table, test_full_table_uses_no_address)
 	fill_table();
 	next_addr = coord->next_addr;
 
+	flash_snapshot();
 	for (uint8_t n = CONFIG_LORA_STAR_MAX_NODES; n < 10; n++) {
 		zassert_equal(ls_coord_add_node_auto(g_ctx, eui(n), NULL), -ENOSPC);
 	}
+	zassert_false(flash_written(), "refused nodes wrote to flash");
 	zassert_equal(coord->next_addr, next_addr, "0x%04x addresses used by refused nodes",
 		      coord->next_addr - next_addr);
 
@@ -137,8 +169,10 @@ ZTEST(coord_table, test_full_table_uses_no_address)
 ZTEST(coord_table, test_full_table_refuses_explicit_address)
 {
 	fill_table();
+	flash_snapshot();
 	zassert_equal(ls_coord_add_node(g_ctx, eui(8), 0x0100, NULL), -ENOSPC);
 	zassert_is_null(ls_coord_find_node(0x0100));
+	zassert_false(flash_written(), "a refused node wrote to flash");
 }
 
 ZTEST(coord_table, test_address_space_exhausted)
