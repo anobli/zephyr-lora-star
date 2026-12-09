@@ -24,7 +24,19 @@ LoRa Star sources (report in `twister-out/coverage/index.html`):
 With the address and undefined behaviour sanitizers: a device that reports
 an error fails its test, even when it keeps running.
 
-    west twister -T tests -p native_sim --enable-asan --enable-ubsan
+    UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
+        west twister -T tests -p native_sim --enable-asan --enable-ubsan
+
+UBSan only prints by default: `halt_on_error=1` makes the unit tests (which
+do not read their own output) fail on the first report too.
+
+The random tests (`tests/unit/fuzz_rx`, `tests/unit/concurrency`) draw from
+native_sim's entropy, which repeats the same sequence each run. Give each
+run its own seed, and note it to replay a failure:
+
+    west twister -T tests -p native_sim --seed $RANDOM
+
+The long random-frame runs are marked slow: add `--enable-slow`.
 
 Standalone, during development: build once, then run pytest on the build.
 
