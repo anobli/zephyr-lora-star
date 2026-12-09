@@ -37,6 +37,19 @@ void ls_set_network_key(struct ls_ctx *ctx, const uint8_t key[LS_NETWORK_KEY_SIZ
  */
 void ls_set_own_addr(struct ls_ctx *ctx, uint16_t addr);
 
+/**
+ * @brief Network ID of this device's network (derived from its network
+ *        key, see ls_crypto_netid()).
+ *
+ * Call from the LoRa Star thread (frame callbacks) or while nothing
+ * changes the network key.
+ *
+ * @param ctx LoRa Star context.
+ * @return The network ID (that of an all-zero key if no key is set), or
+ *         @ref LS_NETID_RESERVED if it could not be computed.
+ */
+uint16_t ls_get_network_id(struct ls_ctx *ctx);
+
 /** Returned by an @c ls_resp_cb: the frame is not the response, keep waiting. */
 #define LS_RESP_IGNORE 1
 

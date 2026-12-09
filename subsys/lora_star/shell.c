@@ -522,6 +522,9 @@ static int cmd_stats(const struct shell *sh, size_t argc, char **argv)
 	shell_print(sh, "rx_replays: %u", s.rx_replays);
 	shell_print(sh, "rx_queue_full: %u", s.rx_queue_full);
 	shell_print(sh, "rx_handler_errors: %u", s.rx_handler_errors);
+	shell_print(sh, "rx_bad_version: %u", s.rx_bad_version);
+	shell_print(sh, "rx_foreign_net: %u", s.rx_foreign_net);
+	shell_print(sh, "rx_not_mine: %u", s.rx_not_mine);
 	return done(sh);
 }
 

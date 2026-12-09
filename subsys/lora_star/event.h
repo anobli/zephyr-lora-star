@@ -55,7 +55,7 @@ struct ls_event {
 
 		/** LS_EVENT_TX: transmit a frame. */
 		struct {
-			/** Pre-built frame; FCNT and MIC are stamped by the MAC at send time. */
+			/** The frame; NETID, FCNT and MIC are set when it is sent. */
 			struct ls_frame frame;
 			/** Signing/encryption key, unless @c use_session. */
 			uint8_t key[LS_NETWORK_KEY_SIZE];

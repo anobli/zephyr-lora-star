@@ -32,6 +32,8 @@
  * Shared test vectors
  */
 
+static struct ls_ctx *g_ctx;
+
 static const uint8_t test_network_key[LS_NETWORK_KEY_SIZE] = {
 	0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08,
 	0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10,
@@ -68,6 +70,7 @@ static void build_join_req(uint8_t *buf, size_t buf_size, const uint8_t dev_eui[
 	ls_frame_set_flags(&frame, 0);
 	ls_frame_set_payload(&frame, (const uint8_t *)&rq, LS_JOIN_REQ_PAYLOAD_SIZE);
 
+	ls_frame_set_netid(&frame, ls_get_network_id(g_ctx));
 	ret = ls_frame_sign(&frame, network_key);
 	zassert_equal(ret, 0, "ls_frame_sign failed: %d", ret);
 
@@ -86,7 +89,7 @@ static void derive_session_key(const uint8_t dev_eui[LS_DEV_EUI_SIZE],
 			       uint8_t key[LS_NETWORK_KEY_SIZE])
 {
 	uint8_t salt[LS_DEV_EUI_SIZE + LS_JOIN_NONCE_SIZE + LS_JOIN_NONCE_SIZE];
-	const uint8_t info[] = "lora_star_session_v1";
+	const uint8_t info[] = "lora_star_session_v2";
 	int ret;
 
 	memcpy(salt, dev_eui, LS_DEV_EUI_SIZE);
@@ -133,8 +136,6 @@ ZTEST_SUITE(lora_star_join_format, NULL, NULL, NULL, NULL, NULL);
 /*
  * Suite 2: Coordinator join integration
  */
-
-static struct ls_ctx *g_ctx;
 
 static void *join_suite_setup(void)
 {
@@ -224,8 +225,8 @@ ZTEST(lora_star_join_coord, test_join_new_device_registers)
 	zassert_not_null(sent, "coordinator must reply to a valid JOIN_REQ");
 	zassert_equal(sent_len, LS_FRAME_SIZE(LS_JOIN_ACCEPT_PAYLOAD_SIZE),
 		      "unexpected JOIN_ACCEPT frame size: %u", sent_len);
-	zassert_equal(sent[0], LS_TYPE_JOIN_ACCEPT, "expected a JOIN_ACCEPT frame, got type 0x%02x",
-		      sent[0]);
+	zassert_equal(sent[0], LS_VT(LS_TYPE_JOIN_ACCEPT),
+		      "expected a JOIN_ACCEPT frame, got type 0x%02x", sent[0]);
 
 	node = ls_coord_find_node_by_eui(dev_eui);
 	zassert_not_null(node, "a new DevEUI must be registered in the node table");
@@ -410,7 +411,7 @@ static void sent_join_nonce(uint8_t nonce[LS_JOIN_NONCE_SIZE])
 	sent = ls_fake_radio_get_tx(&len);
 	zassert_not_null(sent, "JOIN_REQ not sent");
 	zassert_equal(len, LS_FRAME_SIZE(LS_JOIN_REQ_PAYLOAD_SIZE));
-	zassert_equal(sent[0], LS_TYPE_JOIN_REQ);
+	zassert_equal(sent[0], LS_VT(LS_TYPE_JOIN_REQ));
 	rq = (const struct ls_join_req_payload *)(sent + LS_HDR_SIZE);
 	zassert_mem_equal(rq->dev_eui, node_eui, LS_DEV_EUI_SIZE);
 	memcpy(nonce, rq->node_nonce, LS_JOIN_NONCE_SIZE);
@@ -428,6 +429,7 @@ static void inject_join_accept(const uint8_t coord_nonce[LS_JOIN_NONCE_SIZE], ui
 	ls_frame_build(&frame, LS_TYPE_JOIN_ACCEPT, LS_COORD_ADDR, LS_BCAST_ADDR, 0);
 	ls_frame_set_fcnt(&frame, 1);
 	zassert_ok(ls_frame_set_payload(&frame, (const uint8_t *)&ra, sizeof(ra)));
+	ls_frame_set_netid(&frame, ls_get_network_id(g_ctx));
 	zassert_ok(ls_frame_sign(&frame, key));
 	ls_fake_radio_set_rx(frame.buf, LS_FRAME_SIZE(sizeof(ra)), -40, 5);
 	ls_fake_radio_trigger_rx();

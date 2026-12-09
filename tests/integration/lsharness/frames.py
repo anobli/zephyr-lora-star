@@ -16,7 +16,9 @@ import time
 from dataclasses import dataclass, field
 
 # include/lora_star/frame.h
-HDR = struct.Struct('<BHHIB')  # type, src, dst, fcnt, flags
+HDR = struct.Struct('<BHHHIB')  # version|type, netid, src, dst, fcnt, flags
+VERSION = 2
+NETID_NONE = 0x0000  # a device pairing is in no network yet
 MIC_SIZE = 4
 OVERHEAD = HDR.size + MIC_SIZE
 MAX_FRAME = 128
@@ -62,19 +64,27 @@ class Frame:
 
     @property
     def type(self) -> int:
-        return self.raw[0] if self.raw else -1
+        return self.raw[0] & 0x0F if self.raw else -1
 
     @property
-    def src(self) -> int:
+    def version(self) -> int:
+        return self.raw[0] >> 4 if self.raw else -1
+
+    @property
+    def netid(self) -> int:
         return HDR.unpack_from(self.raw)[1]
 
     @property
-    def dst(self) -> int:
+    def src(self) -> int:
         return HDR.unpack_from(self.raw)[2]
 
     @property
-    def fcnt(self) -> int:
+    def dst(self) -> int:
         return HDR.unpack_from(self.raw)[3]
+
+    @property
+    def fcnt(self) -> int:
+        return HDR.unpack_from(self.raw)[4]
 
     @property
     def payload(self) -> bytes:
@@ -102,9 +112,15 @@ def build(
     flags: int = 0,
     key: bytes | None = None,
     mic: bytes | None = None,
+    netid: int = NETID_NONE,
+    version: int = VERSION,
 ) -> bytes:
-    """Encode a frame; sign it with key, or append mic as is (default: zeros)."""
-    content = HDR.pack(ftype, src, dst, fcnt, flags) + payload
+    """Encode a frame; sign it with key, or append mic as is (default: zeros).
+
+    netid: NETID_NONE (a device pairing) by default; a network's frames
+    need its ID, crypto.netid(network key).
+    """
+    content = HDR.pack((version << 4) | (ftype & 0x0F), netid, src, dst, fcnt, flags) + payload
     if key is not None:
         from .crypto import mic as compute_mic
 

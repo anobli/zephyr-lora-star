@@ -638,11 +638,67 @@ static bool ls_rx_accept(struct ls_ctx *ctx, struct ls_frame *frame)
 	return true;
 }
 
+/* The NETID is the one a frame of this type must carry. */
+static bool ls_netid_is_valid(struct ls_ctx *ctx, enum ls_frame_type type, uint16_t netid)
+{
+	switch (type) {
+	case LS_TYPE_PAIR_REQ:
+		/* Its sender is in no network yet. */
+		return netid == LS_NETID_NONE;
+	case LS_TYPE_PAIR_ACCEPT:
+		/* pairing.c checks it against the key the frame brings. */
+		return true;
+	default:
+		return netid == ls_get_network_id(ctx);
+	}
+}
+
+/* A DATA or ACK frame sent to dst is for this device. */
+static bool ls_dst_is_me(struct ls_ctx *ctx, uint16_t dst)
+{
+	if (ls_is_coordinator(ctx)) {
+		return dst == LS_COORD_ADDR;
+	}
+	return dst == ctx->own_addr || dst == LS_BCAST_ADDR;
+}
+
+/*
+ * Checks that cost no crypto, before any: the protocol version, the network
+ * and, for DATA/ACK, the destination.
+ */
+static bool ls_rx_filter(struct ls_ctx *ctx, struct ls_frame *frame)
+{
+	enum ls_frame_type type = ls_frame_get_type(frame);
+
+	if (ls_frame_get_version(frame) != LS_VERSION) {
+		LS_STAT_INC(ctx, rx_bad_version);
+		return false;
+	}
+
+	if (!ls_netid_is_valid(ctx, type, ls_frame_get_netid(frame))) {
+		LS_STAT_INC(ctx, rx_foreign_net);
+		return false;
+	}
+
+	if (type == LS_TYPE_DATA || type == LS_TYPE_ACK) {
+		if (!ls_dst_is_me(ctx, ls_frame_get_dst(frame))) {
+			LS_STAT_INC(ctx, rx_not_mine);
+			return false;
+		}
+	}
+
+	return true;
+}
+
 static void ls_handle_rx(struct ls_ctx *ctx, struct ls_request *rq, struct ls_event *ev)
 {
 	struct ls_frame *frame = &ev->rx;
 	enum ls_frame_type frame_type = ls_frame_get_type(frame);
 	int ret;
+
+	if (!ls_rx_filter(ctx, frame)) {
+		return;
+	}
 
 	if ((frame_type == LS_TYPE_DATA || frame_type == LS_TYPE_ACK) &&
 	    !ls_rx_accept(ctx, frame)) {
@@ -896,6 +952,21 @@ int ls_get_status(struct ls_ctx *ctx, struct ls_status *status)
  */
 
 static const uint8_t kcv_input[] = "lora_star kcv";
+
+uint16_t ls_get_network_id(struct ls_ctx *ctx)
+{
+	/* Derived again only when the key changed. */
+	if (!ctx->_netid_valid ||
+	    memcmp(ctx->_netid_key, ctx->network_key, LS_NETWORK_KEY_SIZE) != 0) {
+		memcpy(ctx->_netid_key, ctx->network_key, LS_NETWORK_KEY_SIZE);
+		if (ls_crypto_netid(ctx->network_key, &ctx->_netid) < 0) {
+			ctx->_netid_valid = false;
+			return LS_NETID_RESERVED;
+		}
+		ctx->_netid_valid = true;
+	}
+	return ctx->_netid;
+}
 
 /* Runs in the LoRa Star thread: sessions are derived from the network key. */
 static void ls_drop_sessions(struct ls_ctx *ctx, bool forget_addr)

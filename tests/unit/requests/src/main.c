@@ -221,6 +221,7 @@ ZTEST(requests, test_rx_only_in_window)
 	ls_frame_build(&ack, LS_TYPE_ACK, LS_COORD_ADDR, 0x0001, 0);
 	ls_frame_set_fcnt(&ack, 1);
 	zassert_ok(ls_frame_encrypt(&ack, test_key));
+	ls_frame_set_netid(&ack, ls_get_network_id(g_ctx));
 	zassert_ok(ls_frame_sign(&ack, test_key));
 	ls_fake_radio_set_rx(ack.buf, LS_FRAME_SIZE(0), -50, 5);
 	ls_fake_radio_trigger_rx();

@@ -10,6 +10,7 @@
 #include "crypto.h"
 #include "event.h"
 #include "frame_internal.h"
+#include "lora_star_internal.h"
 #include "mac.h"
 #include "radio.h"
 
@@ -107,6 +108,10 @@ int ls_mac_send(struct ls_ctx *ctx, struct ls_frame *frame, const uint8_t *key)
 	}
 
 	type = ls_frame_get_type(frame);
+
+	/* A device pairing is in no network yet. */
+	ls_frame_set_netid(frame,
+			   type == LS_TYPE_PAIR_REQ ? LS_NETID_NONE : ls_get_network_id(ctx));
 
 	if (type == LS_TYPE_DATA || type == LS_TYPE_ACK || type == LS_TYPE_PAIR_ACCEPT ||
 	    type == LS_TYPE_JOIN_ACCEPT) {

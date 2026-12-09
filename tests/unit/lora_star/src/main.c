@@ -648,7 +648,8 @@ ZTEST(lora_star_send, test_send_ack_frame_type_and_size)
 
 	zassert_equal(sent_len, LS_FRAME_SIZE(0), "ACK frame size must be LS_FRAME_SIZE(0), got %u",
 		      sent_len);
-	zassert_equal(sent[0], LS_TYPE_ACK, "first byte must be LS_TYPE_ACK, got 0x%02x", sent[0]);
+	zassert_equal(sent[0], LS_VT(LS_TYPE_ACK), "first byte must be LS_TYPE_ACK, got 0x%02x",
+		      sent[0]);
 }
 
 ZTEST(lora_star_send, test_send_data_ok)
@@ -683,7 +684,7 @@ ZTEST(lora_star_send, test_send_data_frame_type_and_size)
 	zassert_equal(sent_len, LS_FRAME_SIZE(sizeof(payload)),
 		      "DATA frame size mismatch: got %u, expected %zu", sent_len,
 		      LS_FRAME_SIZE(sizeof(payload)));
-	zassert_equal(sent[0], LS_TYPE_DATA, "first byte must be LS_TYPE_DATA, got 0x%02x",
+	zassert_equal(sent[0], LS_VT(LS_TYPE_DATA), "first byte must be LS_TYPE_DATA, got 0x%02x",
 		      sent[0]);
 }
 
@@ -739,6 +740,7 @@ ZTEST(lora_star_send, test_send_data_ack_success)
 	ls_frame_set_flags(&ack_frame, 0);
 	ret = ls_frame_encrypt(&ack_frame, g_ctx->network_key);
 	zassert_equal(ret, 0, "ls_frame_encrypt failed: %d", ret);
+	ls_frame_set_netid(&ack_frame, ls_get_network_id(g_ctx));
 	ret = ls_frame_sign(&ack_frame, g_ctx->network_key);
 	zassert_equal(ret, 0, "ls_frame_sign failed: %d", ret);
 
@@ -954,6 +956,7 @@ ZTEST(lora_star_downlink, test_node_delivers_ack_downlink_to_data_cb)
 	ls_frame_set_flags(&ack, LS_FLAG_ACK_PENDING);
 	zassert_ok(ls_frame_set_payload(&ack, data, sizeof(data)));
 	zassert_ok(ls_frame_encrypt(&ack, test_network_key));
+	ls_frame_set_netid(&ack, ls_get_network_id(g_ctx));
 	zassert_ok(ls_frame_sign(&ack, test_network_key));
 	ls_fake_radio_set_rx(ack.buf, LS_FRAME_SIZE(sizeof(data)), -50, 5);
 
@@ -1000,6 +1003,7 @@ ZTEST(lora_star_downlink, test_unaddressed_node_is_not_coordinator)
 	ls_frame_set_flags(&frame, 0);
 	zassert_ok(ls_frame_set_payload(&frame, data, sizeof(data)));
 	zassert_ok(ls_frame_encrypt(&frame, test_network_key));
+	ls_frame_set_netid(&frame, ls_get_network_id(g_ctx));
 	zassert_ok(ls_frame_sign(&frame, test_network_key));
 	ls_fake_radio_set_rx(frame.buf, LS_FRAME_SIZE(sizeof(data)), -50, 5);
 	zassert_ok(ls_set_rx_always_on(g_ctx, true));
@@ -1076,6 +1080,7 @@ static void st_inject_data(uint16_t src, uint32_t fcnt, const uint8_t *key)
 	ls_frame_set_flags(&frame, 0);
 	zassert_ok(ls_frame_set_payload(&frame, data, sizeof(data)));
 	zassert_ok(ls_frame_encrypt(&frame, key));
+	ls_frame_set_netid(&frame, ls_get_network_id(g_ctx));
 	zassert_ok(ls_frame_sign(&frame, key));
 	ls_fake_radio_set_rx(frame.buf, LS_FRAME_SIZE(sizeof(data)), -50, 5);
 	ls_fake_radio_trigger_rx();
@@ -1321,6 +1326,61 @@ ZTEST(lora_star_status, test_replay_counters_per_node)
 	ls_get_stats(g_ctx, &stats);
 	zassert_equal(atomic_get(&st_data_calls), 2);
 	zassert_equal(stats.rx_replays, 1, "got %u", stats.rx_replays);
+}
+
+/*
+ * Another version's, another network's, or another device's frame is
+ * dropped before any crypto, and counted as such, even with a valid MIC:
+ * not delivered, not a MIC error, and no notice sent back.
+ */
+static void st_inject_variant(uint8_t vt, uint16_t netid, uint16_t dst)
+{
+	static const uint8_t data[] = {0x42};
+	static uint32_t fcnt = 1000;
+	struct ls_frame frame;
+
+	ls_frame_build(&frame, LS_TYPE_DATA, ST_NODE_ADDR, dst, LS_FLAG_ACK_REQ);
+	ls_frame_set_fcnt(&frame, ++fcnt);
+	zassert_ok(ls_frame_set_payload(&frame, data, sizeof(data)));
+	zassert_ok(ls_frame_encrypt(&frame, test_network_key));
+	frame.buf[0] = vt;
+	ls_frame_set_netid(&frame, netid);
+	zassert_ok(ls_frame_sign(&frame, test_network_key));
+	ls_fake_radio_set_rx(frame.buf, LS_FRAME_SIZE(sizeof(data)), -50, 5);
+	ls_fake_radio_trigger_rx();
+	k_msleep(50);
+}
+
+ZTEST(lora_star_status, test_rx_filters)
+{
+	uint16_t own;
+	struct ls_stats st;
+
+	g_ctx->role = LS_ROLE_COORDINATOR;
+	ls_set_own_addr(g_ctx, LS_COORD_ADDR);
+	ls_set_network_key(g_ctx, test_network_key);
+	own = ls_get_network_id(g_ctx);
+	zassert_equal(ls_coord_add_node(g_ctx, st_node_eui, ST_NODE_ADDR, NULL), ST_NODE_ADDR);
+	ls_coord_set_session(ST_NODE_ADDR, test_network_key);
+	atomic_clear(&st_data_calls);
+	zassert_not_null(ls_register_data_cb(g_ctx, LS_BCAST_ADDR, count_data_cb, NULL));
+
+	st_inject_variant((1 << 4) | LS_TYPE_DATA, own, LS_COORD_ADDR);
+	st_inject_variant(LS_VT(LS_TYPE_DATA), own ^ 0x0100, LS_COORD_ADDR);
+	st_inject_variant(LS_VT(LS_TYPE_DATA), LS_NETID_NONE, LS_COORD_ADDR);
+	st_inject_variant(LS_VT(LS_TYPE_DATA), own, 0x0002);
+
+	ls_get_stats(g_ctx, &st);
+	zassert_equal(st.rx_bad_version, 1);
+	zassert_equal(st.rx_foreign_net, 2);
+	zassert_equal(st.rx_not_mine, 1);
+	zassert_equal(st.rx_mic_errors + st.rx_no_session + st.rx_replays, 0);
+	zassert_equal(atomic_get(&st_data_calls), 0, "a filtered frame was delivered");
+	zassert_is_null(ls_fake_radio_get_tx(NULL), "a filtered frame got an answer");
+
+	/* The same frame, as it should be: delivered. */
+	st_inject_variant(LS_VT(LS_TYPE_DATA), own, LS_COORD_ADDR);
+	zassert_equal(atomic_get(&st_data_calls), 1);
 }
 
 /* A known node without a session is told to join, at most once per cooldown. */
@@ -1704,6 +1764,7 @@ ZTEST(lora_star_requests, test_stale_timeout_ignored)
 	ls_frame_build(&ack, LS_TYPE_ACK, LS_COORD_ADDR, 0x0001, 0);
 	ls_frame_set_fcnt(&ack, 1);
 	zassert_ok(ls_frame_encrypt(&ack, test_network_key));
+	ls_frame_set_netid(&ack, ls_get_network_id(g_ctx));
 	zassert_ok(ls_frame_sign(&ack, test_network_key));
 	ls_fake_radio_set_rx(ack.buf, LS_FRAME_SIZE(0), -50, 5);
 	ls_fake_radio_trigger_rx();

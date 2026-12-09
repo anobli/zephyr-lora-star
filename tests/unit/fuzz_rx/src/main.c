@@ -17,6 +17,7 @@
  */
 
 #include <errno.h>
+#include <stddef.h>
 #include <string.h>
 
 #include <zephyr/kernel.h>
@@ -179,6 +180,10 @@ static size_t gen_frame(uint8_t *out, uint16_t peer, uint16_t own)
 	size_t len;
 
 	ls_frame_build(f, type, chance(80) ? peer : rnd_addr(peer), rnd_addr(own), flags);
+	/* The network's, none while pairing; or another network's. */
+	ls_frame_set_netid(f, chance(5)                              ? rnd()
+			      : LS_VT_TYPE(type) == LS_TYPE_PAIR_REQ ? LS_NETID_NONE
+								     : ls_get_network_id(g_ctx));
 	ls_frame_set_fcnt(f, gen_fcnt());
 	rnd_fill(payload, plen);
 	zassert_ok(ls_frame_set_payload(f, payload, plen));
@@ -220,7 +225,7 @@ static size_t gen_frame(uint8_t *out, uint16_t peer, uint16_t own)
 	case 2: /* lengthened, possibly beyond a LoRa Star frame */
 		len += 1 + rnd_below(RADIO_MAX_LEN - len);
 		break;
-	case 3: /* MIC kept, header changed */
+	case 3: /* MIC kept, header changed (the version too, now and then) */
 		f->buf[rnd_below(LS_OVERHEAD_SIZE - LS_MIC_SIZE)] = rnd();
 		break;
 	default: /* as sent */
@@ -234,7 +239,8 @@ static size_t gen_frame(uint8_t *out, uint16_t peer, uint16_t own)
 	 * is delivered.
 	 */
 	if (intact && key == session_key && (type == LS_TYPE_DATA || type == LS_TYPE_ACK) &&
-	    ls_frame_get_src(f) == peer && ls_frame_get_fcnt(f) > accepted_fcnt) {
+	    ls_frame_get_netid(f) == ls_get_network_id(g_ctx) && ls_frame_get_src(f) == peer &&
+	    ls_frame_get_fcnt(f) > accepted_fcnt) {
 		accepted_fcnt = ls_frame_get_fcnt(f);
 		if (type == LS_TYPE_DATA && ls_frame_get_dst(f) == own) {
 			must_deliver++;
@@ -325,7 +331,8 @@ static void fuzz(uint16_t peer, uint16_t own)
 	zassert_true(st.rx_queue_full > 0, "the burst never filled the queue");
 	/* Each frame the thread got was rejected, or handed to the handlers. */
 	processed = st.rx_frames - st.rx_queue_full;
-	counted = atomic_get(&dispatched) + st.rx_no_session + st.rx_mic_errors + st.rx_replays;
+	counted = atomic_get(&dispatched) + st.rx_no_session + st.rx_mic_errors + st.rx_replays +
+		  st.rx_bad_version + st.rx_foreign_net + st.rx_not_mine;
 	/* The recovery handler of a node comes first: what it fails on stops there. */
 	if (!ls_is_coordinator(g_ctx)) {
 		counted += st.rx_handler_errors;
@@ -410,12 +417,12 @@ static int send_count(const struct device *dev, uint8_t *data, uint32_t len)
 {
 	ARG_UNUSED(dev);
 	if (len > 0) {
-		atomic_inc(&sent[data[0]]);
+		atomic_inc(&sent[LS_VT_TYPE(data[0])]);
 	}
 #ifdef CONFIG_LORA_STAR_COORDINATOR
 	/* SESSION_UNKNOWN: at most one per node per cooldown (no amplifier). */
-	if (len >= LS_OVERHEAD_SIZE && data[0] == LS_TYPE_SESSION_UNKNOWN) {
-		uint16_t dst = sys_get_le16(&data[3]);
+	if (len >= LS_OVERHEAD_SIZE && LS_VT_TYPE(data[0]) == LS_TYPE_SESSION_UNKNOWN) {
+		uint16_t dst = sys_get_le16(&data[offsetof(struct ls_frame_hdr, dst)]);
 		int64_t now = k_uptime_get();
 
 		for (size_t i = 0; i < ARRAY_SIZE(su_last); i++) {
@@ -543,6 +550,7 @@ ZTEST(fuzz_rx, test_coordinator)
 	ls_frame_set_fcnt(&f, ++peer_fcnt);
 	zassert_ok(ls_frame_set_payload(&f, magic, sizeof(magic)));
 	zassert_ok(ls_frame_encrypt(&f, session_key));
+	ls_frame_set_netid(&f, ls_get_network_id(g_ctx));
 	zassert_ok(ls_frame_sign(&f, session_key));
 	ls_fake_radio_set_rx(f.buf, LS_FRAME_SIZE(sizeof(magic)), -40, 5);
 	ls_fake_radio_trigger_rx();
@@ -604,6 +612,7 @@ ZTEST(fuzz_rx, test_node)
 	ls_frame_build(&ack, LS_TYPE_ACK, LS_COORD_ADDR, NODE_ADDR, 0);
 	ls_frame_set_fcnt(&ack, ++peer_fcnt);
 	zassert_ok(ls_frame_encrypt(&ack, session_key));
+	ls_frame_set_netid(&ack, ls_get_network_id(g_ctx));
 	zassert_ok(ls_frame_sign(&ack, session_key));
 	ls_fake_radio_set_rx(ack.buf, LS_FRAME_SIZE(0), -40, 5);
 	ls_fake_radio_trigger_rx();

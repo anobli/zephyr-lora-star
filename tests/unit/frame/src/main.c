@@ -215,26 +215,48 @@ ZTEST(lora_star_frame, test_little_endian_layout)
 
 	ls_frame_init(&frame);
 	ls_frame_set_type(&frame, LS_TYPE_ACK);
+	ls_frame_set_netid(&frame, 0x9ABC);
 	ls_frame_set_src(&frame, 0x1234);
 	ls_frame_set_dst(&frame, 0x5678);
 	ls_frame_set_fcnt(&frame, 0xABCD);
 	ls_frame_set_flags(&frame, 0x03);
 
-	/* TYPE(1) | SRC(2) | DST(2) | FCNT(4) | FLAGS(1) */
-	zassert_equal(frame.buf[0], LS_TYPE_ACK);
-	/* SRC at buf[1..2], little-endian */
-	zassert_equal(frame.buf[1], 0x34);
-	zassert_equal(frame.buf[2], 0x12);
-	/* DST at buf[3..4], little-endian */
-	zassert_equal(frame.buf[3], 0x78);
-	zassert_equal(frame.buf[4], 0x56);
-	/* FCNT at buf[5..8], little-endian */
-	zassert_equal(frame.buf[5], 0xCD);
-	zassert_equal(frame.buf[6], 0xAB);
-	zassert_equal(frame.buf[7], 0x00);
-	zassert_equal(frame.buf[8], 0x00);
-	/* FLAGS at buf[9] */
-	zassert_equal(frame.buf[9], 0x03);
+	/* VER|TYPE(1) | NETID(2) | SRC(2) | DST(2) | FCNT(4) | FLAGS(1) */
+	zassert_equal(LS_HDR_SIZE, 12);
+	zassert_equal(LS_OVERHEAD_SIZE, 16);
+	zassert_equal(LS_MAX_PAYLOAD_SIZE, 112);
+	zassert_equal(frame.buf[0], 0x24, "version 2, type ACK");
+	zassert_equal(ls_frame_get_version(&frame), LS_VERSION);
+	zassert_equal(ls_frame_get_type(&frame), LS_TYPE_ACK);
+	/* NETID at buf[1..2], little-endian */
+	zassert_equal(frame.buf[1], 0xBC);
+	zassert_equal(frame.buf[2], 0x9A);
+	/* SRC at buf[3..4] */
+	zassert_equal(frame.buf[3], 0x34);
+	zassert_equal(frame.buf[4], 0x12);
+	/* DST at buf[5..6] */
+	zassert_equal(frame.buf[5], 0x78);
+	zassert_equal(frame.buf[6], 0x56);
+	/* FCNT at buf[7..10] */
+	zassert_equal(frame.buf[7], 0xCD);
+	zassert_equal(frame.buf[8], 0xAB);
+	zassert_equal(frame.buf[9], 0x00);
+	zassert_equal(frame.buf[10], 0x00);
+	/* FLAGS at buf[11] */
+	zassert_equal(frame.buf[11], 0x03);
+}
+
+/* The type is 4 bits: the version is kept whatever is given. */
+ZTEST(lora_star_frame, test_type_keeps_version)
+{
+	struct ls_frame frame;
+
+	ls_frame_init(&frame);
+	zassert_equal(ls_frame_get_netid(&frame), LS_NETID_NONE);
+	ls_frame_set_type(&frame, 0xF3);
+	zassert_equal(ls_frame_get_version(&frame), LS_VERSION);
+	zassert_equal(ls_frame_get_type(&frame), 0x03);
+	zassert_equal(frame.buf[0], LS_VT(LS_TYPE_DATA));
 }
 
 /*
@@ -287,6 +309,8 @@ ZTEST(lora_star_frame, test_get_null)
 	size_t len = 1;
 
 	zassert_equal(ls_frame_get_type(NULL), LS_TYPE_NONE);
+	zassert_equal(ls_frame_get_version(NULL), 0);
+	zassert_equal(ls_frame_get_netid(NULL), LS_NETID_RESERVED);
 	zassert_equal(ls_frame_get_src(NULL), LS_BCAST_ADDR);
 	zassert_equal(ls_frame_get_dst(NULL), LS_BCAST_ADDR);
 	zassert_equal(ls_frame_get_fcnt(NULL), 0);

@@ -10,7 +10,12 @@
  * Provides helpers to build, parse, and access fields of a LoRa Star frame.
  * A frame is laid out as:
  *
- *   TYPE(1B) | SRC(2B) | DST(2B) | FCNT(4B) | FLAGS(1B) | PAYLOAD(0-114B) | MIC(4B)
+ *   VER|TYPE(1B) | NETID(2B) | SRC(2B) | DST(2B) | FCNT(4B) | FLAGS(1B) |
+ *   PAYLOAD(0-112B) | MIC(4B)
+ *
+ * The first byte holds the protocol version (high nibble, @ref LS_VERSION)
+ * and the frame type (low nibble). NETID tells LoRa Star networks sharing
+ * a channel apart (see ls_crypto_netid()).
  *
  * A frame callback reads the frame it is given with the functions below.
  * The stack builds the frames it sends itself (frame_internal.h): the payload
@@ -59,6 +64,30 @@ enum ls_frame_type {
 	LS_TYPE_COORD_HELLO = 0x08,
 };
 
+/** Protocol version, in the high nibble of the first byte. */
+#define LS_VERSION 2U
+
+/** Bits of a frame's first byte that hold its type. */
+#define LS_VT_TYPE_MASK    GENMASK(3, 0)
+/** Bits of a frame's first byte that hold the protocol version. */
+#define LS_VT_VERSION_MASK GENMASK(7, 4)
+
+/** First byte of a frame of type @p type: version and type. */
+#define LS_VT(type)                                                                                \
+	((uint8_t)(FIELD_PREP(LS_VT_VERSION_MASK, LS_VERSION) | FIELD_PREP(LS_VT_TYPE_MASK, type)))
+
+/** Type of a frame from its first byte. */
+#define LS_VT_TYPE(vt) ((enum ls_frame_type)FIELD_GET(LS_VT_TYPE_MASK, vt))
+
+/** Protocol version of a frame from its first byte. */
+#define LS_VT_VERSION(vt) ((uint8_t)FIELD_GET(LS_VT_VERSION_MASK, vt))
+
+/* Network IDs */
+/** NETID of a frame from a device not in a network yet (PAIR_REQ). */
+#define LS_NETID_NONE     0x0000U
+/** Never the ID of a network: means that the ID could not be computed. */
+#define LS_NETID_RESERVED 0xFFFFU
+
 /* FLAGS bits */
 #define LS_FLAG_ACK_REQ     BIT(0) /**< Sender requests an ACK */
 #define LS_FLAG_ACK_PENDING BIT(1) /**< ACK carries a downlink payload */
@@ -84,11 +113,12 @@ enum ls_frame_type {
 
 /** On-wire frame header (packed, no padding). */
 struct ls_frame_hdr {
-	uint8_t type;  /**< Frame type (one of LS_TYPE_*) */
-	uint16_t src;  /**< Source address */
-	uint16_t dst;  /**< Destination address */
-	uint32_t fcnt; /**< Frame counter (little-endian on wire) */
-	uint8_t flags; /**< Flag bitmask (combination of LS_FLAG_*) */
+	uint8_t vt;     /**< Version (high nibble) and frame type (low nibble) */
+	uint16_t netid; /**< Network ID (little-endian on wire) */
+	uint16_t src;   /**< Source address */
+	uint16_t dst;   /**< Destination address */
+	uint32_t fcnt;  /**< Frame counter (little-endian on wire) */
+	uint8_t flags;  /**< Flag bitmask (combination of LS_FLAG_*) */
 } __packed;
 
 /** Frame with embedded storage for the raw on-wire bytes. */
@@ -119,6 +149,21 @@ uint16_t ls_frame_get_src(struct ls_frame *frame);
  * @return Destination address, @ref LS_BCAST_ADDR if @p frame is NULL.
  */
 uint16_t ls_frame_get_dst(struct ls_frame *frame);
+
+/**
+ * @brief Get the network ID.
+ * @param frame Pointer to the frame.
+ * @return Network ID, @ref LS_NETID_RESERVED if @p frame is NULL.
+ */
+uint16_t ls_frame_get_netid(struct ls_frame *frame);
+
+/**
+ * @brief Get the protocol version (the high nibble of the first byte).
+ * @param frame Pointer to the frame.
+ * @return Version; @ref LS_VERSION for a frame of this protocol, 0 if @p frame
+ *         is NULL.
+ */
+uint8_t ls_frame_get_version(struct ls_frame *frame);
 
 /**
  * @brief Get the frame counter.

@@ -107,7 +107,7 @@ static void decrypt_pair_accept(const uint8_t node_priv[LS_PUBKEY_SIZE],
 	zassert_not_null(sent, "no PAIR_ACCEPT sent");
 	zassert_equal(sent_len, LS_FRAME_SIZE(LS_PAIR_ACCEPT_PAYLOAD_SIZE),
 		      "PAIR_ACCEPT size: got %u", sent_len);
-	zassert_equal(sent[0], LS_TYPE_PAIR_ACCEPT);
+	zassert_equal(sent[0], LS_VT(LS_TYPE_PAIR_ACCEPT));
 	ja = (const struct ls_pair_accept_payload *)(sent + LS_HDR_SIZE);
 
 	psa_set_key_type(&attr, PSA_KEY_TYPE_ECC_KEY_PAIR(PSA_ECC_FAMILY_MONTGOMERY));
@@ -552,7 +552,7 @@ ZTEST(lora_star_pairing_node, test_node_cancel)
 	k_msleep(20);
 	sent = ls_fake_radio_get_tx(&len);
 	zassert_not_null(sent, "PAIR_REQ not sent");
-	zassert_equal(sent[0], LS_TYPE_PAIR_REQ);
+	zassert_equal(sent[0], LS_VT(LS_TYPE_PAIR_REQ));
 
 	zassert_ok(ls_pairing_node_cancel(&g_node_pair_ctx));
 	zassert_equal(g_pair_calls, 1, "the callback must be called once");

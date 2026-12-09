@@ -26,7 +26,8 @@ size_t ls_frame_size(size_t payload_len);
 /**
  * @brief Initialise a frame.
  *
- * Resets @p payload_len to zero.  The embedded buffer is ready for use
+ * Resets @p payload_len and the header to zero (NETID @ref LS_NETID_NONE).
+ * The embedded buffer is ready for use
  * immediately via the typed accessors.
  * @param frame Pointer to the frame to initialise.
  */
@@ -50,15 +51,9 @@ void ls_frame_build(struct ls_frame *frame, enum ls_frame_type type, uint16_t sr
 		    uint8_t flags);
 
 /**
- * @brief Set the frame type.
- *
- * Valid values are:
- *  - @ref LS_TYPE_PAIR_REQ
- *  - @ref LS_TYPE_PAIR_ACCEPT
- *  - @ref LS_TYPE_DATA
- *  - @ref LS_TYPE_ACK
+ * @brief Set the frame type, and the protocol version (@ref LS_VERSION).
  * @param frame Pointer to the frame.
- * @param type  Frame type to write.
+ * @param type  Frame type (one of the @c LS_TYPE_* constants).
  */
 void ls_frame_set_type(struct ls_frame *frame, enum ls_frame_type type);
 
@@ -79,6 +74,13 @@ void ls_frame_set_src(struct ls_frame *frame, uint16_t src);
  * @param dst   Destination address to write.
  */
 void ls_frame_set_dst(struct ls_frame *frame, uint16_t dst);
+
+/**
+ * @brief Set the network ID.
+ * @param frame Pointer to the frame.
+ * @param netid Network ID.
+ */
+void ls_frame_set_netid(struct ls_frame *frame, uint16_t netid);
 
 /**
  * @brief Set the frame counter.

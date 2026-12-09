@@ -45,7 +45,7 @@ static int ls_join_hkdf_session_key(const uint8_t network_key[LS_NETWORK_KEY_SIZ
 				    uint8_t key[LS_NETWORK_KEY_SIZE])
 {
 	uint8_t salt[LS_DEV_EUI_SIZE + LS_JOIN_NONCE_SIZE + LS_JOIN_NONCE_SIZE];
-	const uint8_t info[] = "lora_star_session_v1";
+	const uint8_t info[] = "lora_star_session_v2";
 
 	memcpy(salt, dev_eui, LS_DEV_EUI_SIZE);
 	memcpy(salt + LS_DEV_EUI_SIZE, node_nonce, LS_JOIN_NONCE_SIZE);

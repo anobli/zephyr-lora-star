@@ -444,6 +444,7 @@ static int ls_pairing_pair_accept_cb(struct ls_ctx *ctx, struct ls_frame *frame,
 	uint8_t pairing_key[LS_NETWORK_KEY_SIZE];
 	uint8_t network_key[LS_NETWORK_KEY_SIZE];
 	uint8_t ctr_nonce[LS_CTR_NONCE_SIZE];
+	uint16_t netid;
 	int ret;
 
 	ls_frame_get_payload(frame, &payload, &payload_len);
@@ -487,6 +488,14 @@ static int ls_pairing_pair_accept_cb(struct ls_ctx *ctx, struct ls_frame *frame,
 		LOG_ERR("Payload decryption failed");
 		memset(network_key, 0, sizeof(network_key));
 		goto fail;
+	}
+
+	/* The header names the network whose key this is: they must agree. */
+	ret = ls_crypto_netid(network_key, &netid);
+	if (ret < 0 || netid != ls_frame_get_netid(frame)) {
+		LOG_WRN("PAIR_ACCEPT network ID does not match its key — ignoring frame");
+		memset(network_key, 0, sizeof(network_key));
+		return LS_RESP_IGNORE;
 	}
 
 	memset(pair_ctx->_priv_key, 0, sizeof(pair_ctx->_priv_key));

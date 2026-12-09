@@ -4,6 +4,7 @@
  */
 
 #include <errno.h>
+#include <string.h>
 #include <zephyr/kernel.h>
 #include <zephyr/sys/byteorder.h>
 
@@ -17,6 +18,7 @@ size_t ls_frame_size(size_t payload_len)
 
 void ls_frame_init(struct ls_frame *frame)
 {
+	memset(frame->buf, 0, sizeof(struct ls_frame_hdr));
 	frame->payload_len = 0;
 }
 
@@ -35,11 +37,12 @@ static struct ls_frame_hdr *ls_frame_get_hdr(struct ls_frame *frame)
 	return (struct ls_frame_hdr *)frame->buf;
 }
 
+/* Sets the version too: a frame built here is of this protocol. */
 void ls_frame_set_type(struct ls_frame *frame, enum ls_frame_type type)
 {
 	struct ls_frame_hdr *hdr = ls_frame_get_hdr(frame);
 
-	hdr->type = type;
+	hdr->vt = LS_VT(type);
 }
 
 enum ls_frame_type ls_frame_get_type(struct ls_frame *frame)
@@ -51,7 +54,38 @@ enum ls_frame_type ls_frame_get_type(struct ls_frame *frame)
 	}
 
 	hdr = ls_frame_get_hdr(frame);
-	return hdr->type;
+	return LS_VT_TYPE(hdr->vt);
+}
+
+uint8_t ls_frame_get_version(struct ls_frame *frame)
+{
+	struct ls_frame_hdr *hdr;
+
+	if (frame == NULL) {
+		return 0;
+	}
+
+	hdr = ls_frame_get_hdr(frame);
+	return LS_VT_VERSION(hdr->vt);
+}
+
+void ls_frame_set_netid(struct ls_frame *frame, uint16_t netid)
+{
+	struct ls_frame_hdr *hdr = ls_frame_get_hdr(frame);
+
+	sys_put_le16(netid, (uint8_t *)&hdr->netid);
+}
+
+uint16_t ls_frame_get_netid(struct ls_frame *frame)
+{
+	struct ls_frame_hdr *hdr;
+
+	if (frame == NULL) {
+		return LS_NETID_RESERVED;
+	}
+
+	hdr = ls_frame_get_hdr(frame);
+	return sys_get_le16((uint8_t *)&hdr->netid);
 }
 
 void ls_frame_set_src(struct ls_frame *frame, uint16_t src)

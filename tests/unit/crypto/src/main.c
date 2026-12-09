@@ -448,4 +448,16 @@ ZTEST(lora_star_crypto, test_hkdf_ikm_changes_output)
 		     "join session key unpredictable without the network key");
 }
 
+/* Network ID: computed on the host (tests/integration/lsharness/crypto.py). */
+ZTEST(lora_star_crypto, test_netid)
+{
+	static const uint8_t zero[LS_NETWORK_KEY_SIZE] = {0};
+	uint16_t netid;
+
+	zassert_ok(ls_crypto_netid(test_key, &netid));
+	zassert_equal(netid, 0xDD4B, "got 0x%04x", netid);
+	zassert_ok(ls_crypto_netid(zero, &netid));
+	zassert_equal(netid, 0x6160, "got 0x%04x", netid);
+}
+
 ZTEST_SUITE(lora_star_crypto, NULL, NULL, NULL, NULL, NULL);

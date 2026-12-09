@@ -70,6 +70,19 @@ int ls_crypto_mic(const uint8_t *buf, size_t buf_len, const uint8_t key[LS_NETWO
 		  uint8_t mic[LS_MIC_SIZE]);
 
 /**
+ * @brief Network ID of a network key.
+ *
+ * NETID = first 2 bytes (little-endian) of AES-CMAC(key, "lora_star netid"),
+ * @ref LS_NETID_NONE and @ref LS_NETID_RESERVED mapped to 0x0001 and
+ * 0xFFFE. Derived, not stored: devices with the same network key agree.
+ *
+ * @param key    Network key.
+ * @param netid  Receives the network ID.
+ * @return 0 on success, -EIO on crypto failure.
+ */
+int ls_crypto_netid(const uint8_t key[LS_NETWORK_KEY_SIZE], uint16_t *netid);
+
+/**
  * @brief Encrypt the frame payload in-place using AES-128-CTR.
  *
  * The CTR nonce is derived deterministically as FCNT (4B LE) || SRC (2B LE) || 0x00…(10B).

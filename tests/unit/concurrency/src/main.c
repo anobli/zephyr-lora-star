@@ -161,6 +161,7 @@ static void build_acks(void)
 		ls_frame_build(&f, LS_TYPE_ACK, LS_COORD_ADDR, NODE_ADDR, 0);
 		ls_frame_set_fcnt(&f, ++rx_fcnt);
 		zassert_ok(ls_frame_encrypt(&f, session_key));
+		ls_frame_set_netid(&f, ls_get_network_id(g_ctx));
 		zassert_ok(ls_frame_sign(&f, session_key));
 		memcpy(rx_frames[i].buf, f.buf, sizeof(rx_frames[i].buf));
 		if (i % 4 == 3) {
@@ -199,12 +200,13 @@ static int send_hook(const struct device *dev, uint8_t *data, uint32_t len)
 	if (len < LS_OVERHEAD_SIZE) {
 		return 0;
 	}
-	atomic_inc(&sent[data[0]]);
+	atomic_inc(&sent[LS_VT_TYPE(data[0])]);
 
 	ls_frame_init(&f);
 	memcpy(f.buf, data, MIN(len, sizeof(f.buf)));
 	fcnt = ls_frame_get_fcnt(&f);
-	if (data[0] == LS_TYPE_DATA || (data[0] == LS_TYPE_ACK && !ls_is_coordinator(g_ctx))) {
+	if (LS_VT_TYPE(data[0]) == LS_TYPE_DATA ||
+	    (LS_VT_TYPE(data[0]) == LS_TYPE_ACK && !ls_is_coordinator(g_ctx))) {
 		if (fcnt <= last_tx_fcnt) {
 			atomic_inc(&fcnt_errors);
 		}

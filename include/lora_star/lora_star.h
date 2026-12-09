@@ -107,6 +107,12 @@ struct ls_stats {
 	uint32_t rx_queue_full;
 	/** Received frames a handler failed on (see @ref ls_frame_cb). */
 	uint32_t rx_handler_errors;
+	/** Frames dropped: another protocol version. */
+	uint32_t rx_bad_version;
+	/** Frames dropped: another network's (NETID). */
+	uint32_t rx_foreign_net;
+	/** DATA/ACK frames dropped: addressed to another device. */
+	uint32_t rx_not_mine;
 };
 
 /**
@@ -160,6 +166,15 @@ struct ls_ctx {
 	 * assigned on a node, or @ref LS_ADDR_UNASSIGNED before that.
 	 */
 	uint16_t own_addr;
+
+	/** @cond INTERNAL */
+	/** Network ID of @c _netid_key (see ls_get_network_id()). */
+	uint16_t _netid;
+	/** Network key @c _netid was derived from. */
+	uint8_t _netid_key[LS_NETWORK_KEY_SIZE];
+	/** @c _netid is set. */
+	bool _netid_valid;
+	/** @endcond */
 
 	/**
 	 * Monotonic TX frame counter, stamped as FCNT on every transmitted frame.

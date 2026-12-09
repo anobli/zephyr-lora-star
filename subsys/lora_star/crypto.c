@@ -244,6 +244,28 @@ out:
 	return (st == PSA_SUCCESS) ? 0 : -EIO;
 }
 
+int ls_crypto_netid(const uint8_t key[LS_NETWORK_KEY_SIZE], uint16_t *netid)
+{
+	static const uint8_t label[] = "lora_star netid";
+	uint8_t mic[LS_MIC_SIZE];
+	uint16_t id;
+	int ret;
+
+	ret = ls_crypto_mic(label, sizeof(label) - 1, key, mic);
+	if (ret < 0) {
+		return ret;
+	}
+
+	id = sys_get_le16(mic);
+	if (id == LS_NETID_NONE) {
+		id = 0x0001;
+	} else if (id == LS_NETID_RESERVED) {
+		id = 0xFFFE;
+	}
+	*netid = id;
+	return 0;
+}
+
 int ls_frame_sign(struct ls_frame *frame, const uint8_t key[LS_NETWORK_KEY_SIZE])
 {
 	uint8_t mic[LS_MIC_SIZE];

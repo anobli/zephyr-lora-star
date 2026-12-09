@@ -178,8 +178,8 @@ ZTEST(lora_star_pairing_button, test_press_opens_pairing_window)
 	sent = ls_fake_radio_get_tx(&sent_len);
 	zassert_not_null(sent, "button press should have opened a pairing window "
 			       "that accepted the PAIR_REQ");
-	zassert_equal(sent[0], LS_TYPE_PAIR_ACCEPT, "expected a PAIR_ACCEPT frame, got type 0x%02x",
-		      sent[0]);
+	zassert_equal(sent[0], LS_VT(LS_TYPE_PAIR_ACCEPT),
+		      "expected a PAIR_ACCEPT frame, got type 0x%02x", sent[0]);
 }
 
 ZTEST(lora_star_pairing_button, test_no_press_no_pairing_window)
