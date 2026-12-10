@@ -39,8 +39,14 @@ struct ls_join_req_payload {
 	uint8_t join_cnt[LS_JOIN_NONCE_SIZE];
 } __packed;
 
-/** JOIN_ACCEPT payload: CoordNonce(4) + ShortAddr(2) = 6 bytes */
-#define LS_JOIN_ACCEPT_PAYLOAD_SIZE (LS_JOIN_NONCE_SIZE + sizeof(uint16_t))
+/** Coordinator boot counter size in bytes. */
+#define LS_BOOT_CNT_SIZE 4U
+
+/** JOIN_ACCEPT payload: CoordNonce(4) + ShortAddr(2) + BootCnt(4) = 10 bytes */
+#define LS_JOIN_ACCEPT_PAYLOAD_SIZE (LS_JOIN_NONCE_SIZE + sizeof(uint16_t) + LS_BOOT_CNT_SIZE)
+
+/** COORD_HELLO payload: BootCnt(4) */
+#define LS_HELLO_PAYLOAD_SIZE LS_BOOT_CNT_SIZE
 
 /**
  * @brief Wire format of the JOIN_ACCEPT payload.
@@ -57,6 +63,11 @@ struct ls_join_accept_payload {
 	uint8_t coord_nonce[LS_JOIN_NONCE_SIZE];
 	/** Assigned short address, little-endian on the wire. */
 	uint8_t short_addr[sizeof(uint16_t)];
+	/**
+	 * The coordinator's BootCnt, little-endian: the node then ignores
+	 * COORD_HELLOs of this boot or earlier ones (replays).
+	 */
+	uint8_t boot_cnt[LS_BOOT_CNT_SIZE];
 } __packed;
 
 #ifdef CONFIG_LORA_STAR_COORDINATOR
@@ -64,12 +75,10 @@ struct ls_join_accept_payload {
 /**
  * @brief Register the always-on join handshake handler.
  *
- * Unlike pairing, there is no window to open: any device presenting a valid
- * JOIN_REQ signed with the network key can establish a session at any
- * time. This is what lets a node provisioned with a fixed key — one that
- * never goes through ECDH pairing at all — become known to the coordinator
- * and get anti-replay protection, purely by holding the network key.
- * Call once, from @ref ls_init_coord().
+ * Any device that sends a valid JOIN_REQ, signed with the network key and
+ * with a new JoinCnt, gets a session, at any time, paired or not; a node that
+ * is not in the table is added to it.  Also broadcasts the COORD_HELLOs of
+ * this boot.  Called once, by @ref ls_init_coord().
  *
  * @param ctx  LoRa Star context.
  * @return 0 on success, -ENOMEM if the frame callback registry is full.
@@ -91,7 +100,11 @@ int ls_join_coord_init(struct ls_ctx *ctx);
  *    It holds the MIC of that frame: the node ignores one about a frame it
  *    did not send in this session (see ls_sent_mic_take()).
  *  - LS_TYPE_COORD_HELLO: broadcast by the coordinator a few times right
- *    after it boots. Only reaches us if we happen to be listening at that
+ *    after it boots, with its BootCnt (the number of times it booted,
+ *    persisted): a node ignores one it has seen (from a JOIN_ACCEPT or an
+ *    earlier HELLO), and otherwise joins after a random delay of up to
+ *    @c CONFIG_LORA_STAR_HELLO_REJOIN_SPREAD_S, so that nodes do not all
+ *    join at once. Only reaches us if we happen to be listening at that
  *    moment (e.g. @c ctx->always_on_rx or an open RX window).
  *
  * Both are signed with the network key, and verified before the node joins.

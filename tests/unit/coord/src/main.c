@@ -23,6 +23,7 @@
 #include <lora_star/frame.h>
 
 #include "coord_internal.h"
+#include "join_internal.h"
 #include "storage.h"
 
 BUILD_ASSERT(CONFIG_LORA_STAR_MAX_NODES == 4);
@@ -323,6 +324,13 @@ ZTEST(coord_table, test_add_node_flash_failure)
 	reload();
 	zassert_equal(active_nodes(), 0);
 	zassert_equal(coord->next_addr, LS_ADDR_MIN);
+}
+
+/* The BootCnt cannot be saved: the coordinator does not start. */
+ZTEST(coord_table, test_boot_cnt_flash_failure)
+{
+	flash_fail(true);
+	zassert_true(ls_join_coord_init(g_ctx) < 0, "started without its BootCnt saved");
 }
 
 /*

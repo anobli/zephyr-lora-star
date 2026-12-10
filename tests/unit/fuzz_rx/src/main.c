@@ -98,9 +98,11 @@ static size_t expected_payload_len(uint8_t type)
 	case LS_TYPE_JOIN_ACCEPT:
 		return LS_JOIN_ACCEPT_PAYLOAD_SIZE;
 	case LS_TYPE_ACK:
+		return LS_ACK_FCNT_SIZE + rnd_below(LS_MAX_DOWNLINK_SIZE + 1);
 	case LS_TYPE_SESSION_UNKNOWN:
+		return LS_MIC_SIZE;
 	case LS_TYPE_COORD_HELLO:
-		return 0;
+		return LS_HELLO_PAYLOAD_SIZE;
 	default:
 		return 1 + rnd_below(LS_MAX_PAYLOAD_SIZE);
 	}
@@ -137,7 +139,13 @@ static uint32_t gen_fcnt(void)
 		peer_fcnt += 1 + rnd_below(100);
 		return peer_fcnt;
 	case 2:
-		return chance(10) ? rnd() : peer_fcnt + rnd_below(1000);
+		/* Any value, but none far ahead: below, a replay. */
+		if (chance(10)) {
+			uint32_t v = rnd();
+
+			return v <= peer_fcnt + 1000 ? v : v % (peer_fcnt + 1);
+		}
+		return peer_fcnt + rnd_below(1000);
 	default:
 		return ++peer_fcnt;
 	}

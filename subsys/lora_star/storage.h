@@ -124,6 +124,12 @@ int ls_storage_coord_delete_node(uint16_t short_addr);
  * @brief Remember the JoinCnt of a node removed from the table (tombstone):
  *        its earlier JOIN_REQs, replayed, must not add it back.
  */
+/** @brief The coordinator's BootCnt (number of boots); 0 if none saved. */
+int ls_storage_coord_load_boot_cnt(uint32_t *boot_cnt);
+
+/** @brief Save the coordinator's BootCnt. */
+int ls_storage_coord_save_boot_cnt(uint32_t boot_cnt);
+
 int ls_storage_coord_save_tomb(const uint8_t dev_eui[LS_DEV_EUI_SIZE], uint32_t join_cnt);
 
 /**

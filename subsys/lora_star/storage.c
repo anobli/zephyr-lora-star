@@ -23,6 +23,7 @@ LOG_MODULE_REGISTER(ls_storage, CONFIG_LORA_STAR_LOG_LEVEL);
 #define KEY_COORD_ROOT      "ls/coord"
 #define KEY_COORD_NEXT_ADDR "ls/coord/next_addr"
 #define KEY_COORD_NODE_FMT  "ls/coord/node/%04x"
+#define KEY_COORD_BOOT_CNT  "ls/coord/boot_cnt"
 #define KEY_COORD_TOMB_ROOT "ls/coord/tomb"
 #define KEY_COORD_TOMB_FMT  "ls/coord/tomb/%02x%02x%02x%02x%02x%02x%02x%02x"
 
@@ -242,6 +243,17 @@ static int ls_storage_read_u32_cb(const char *key, size_t len, settings_read_cb 
 		return 0;
 	}
 	return -EINVAL;
+}
+
+int ls_storage_coord_load_boot_cnt(uint32_t *boot_cnt)
+{
+	*boot_cnt = 0;
+	return settings_load_subtree_direct(KEY_COORD_BOOT_CNT, ls_storage_read_u32_cb, boot_cnt);
+}
+
+int ls_storage_coord_save_boot_cnt(uint32_t boot_cnt)
+{
+	return settings_save_one(KEY_COORD_BOOT_CNT, &boot_cnt, sizeof(boot_cnt));
 }
 
 uint32_t ls_storage_coord_load_tomb(const uint8_t dev_eui[LS_DEV_EUI_SIZE])

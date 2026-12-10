@@ -132,6 +132,8 @@ ZTEST(lora_star_join_format, test_join_req_payload_field_offsets)
 ZTEST(lora_star_join_format, test_join_accept_payload_field_offsets)
 {
 	zassert_equal(offsetof(struct ls_join_accept_payload, coord_nonce), 0);
+	zassert_equal(offsetof(struct ls_join_accept_payload, boot_cnt),
+		      LS_JOIN_NONCE_SIZE + sizeof(uint16_t));
 	zassert_equal(offsetof(struct ls_join_accept_payload, short_addr), LS_JOIN_NONCE_SIZE);
 }
 
@@ -602,6 +604,26 @@ ZTEST(lora_star_join_coord, test_removed_node_tombstone)
 	zassert_not_null(ls_coord_find_node_by_eui(dev_eui));
 }
 
+/* The JOIN_ACCEPT carries the BootCnt of this boot, saved at boot (above 0). */
+ZTEST(lora_star_join_coord, test_join_accept_carries_boot_cnt)
+{
+	const uint8_t dev_eui[LS_DEV_EUI_SIZE] = {0xB0, 0, 0, 0, 0, 0, 0, 0x0A};
+	uint8_t rq_buf[LS_FRAME_SIZE(LS_JOIN_REQ_PAYLOAD_SIZE)];
+	uint8_t cnt[LS_JOIN_NONCE_SIZE];
+	uint8_t key[LS_NETWORK_KEY_SIZE];
+	const struct ls_join_accept_payload *ra;
+	uint32_t saved;
+
+	join_cnt_bytes(1, cnt);
+	build_join_req(rq_buf, sizeof(rq_buf), dev_eui, cnt, test_network_key);
+	(void)coord_join(rq_buf, sizeof(rq_buf), dev_eui, cnt, key);
+	ra = (const struct ls_join_accept_payload *)(ls_fake_radio_get_tx(NULL) + LS_HDR_SIZE);
+
+	zassert_ok(ls_storage_coord_load_boot_cnt(&saved));
+	zassert_true(saved > 0);
+	zassert_equal(sys_get_le32(ra->boot_cnt), saved);
+}
+
 /* Fail until the R2 fix: pending sessions, SESSION_UNKNOWN on MIC failure. */
 
 ZTEST_SUITE(lora_star_join_coord, NULL, join_suite_setup, join_before, NULL, NULL);
@@ -688,6 +710,9 @@ static void sent_join_nonce(uint8_t nonce[LS_JOIN_NONCE_SIZE])
 	memcpy(nonce, rq->join_cnt, LS_JOIN_NONCE_SIZE);
 }
 
+/* BootCnt the JOIN_ACCEPTs the tests deliver carry. */
+static uint32_t g_coord_boot_cnt = 1;
+
 /* Deliver a JOIN_ACCEPT assigning addr, signed with key. */
 static void inject_join_accept(const uint8_t coord_nonce[LS_JOIN_NONCE_SIZE], uint16_t addr,
 			       const uint8_t key[LS_NETWORK_KEY_SIZE])
@@ -697,6 +722,7 @@ static void inject_join_accept(const uint8_t coord_nonce[LS_JOIN_NONCE_SIZE], ui
 
 	memcpy(ra.coord_nonce, coord_nonce, LS_JOIN_NONCE_SIZE);
 	sys_put_le16(addr, ra.short_addr);
+	sys_put_le32(g_coord_boot_cnt, ra.boot_cnt);
 	ls_frame_build(&frame, LS_TYPE_JOIN_ACCEPT, LS_COORD_ADDR, LS_BCAST_ADDR, 0);
 	ls_frame_set_fcnt(&frame, 1);
 	zassert_ok(ls_frame_set_payload(&frame, (const uint8_t *)&ra, sizeof(ra)));
@@ -917,6 +943,66 @@ ZTEST(lora_star_join_node, test_node_join_cnt_increments)
 	k_msleep(10);
 	sent_join_nonce(cnt2);
 	zassert_equal(sys_get_le32(cnt2), sys_get_le32(cnt1) + 1);
+}
+
+static void inject_hello(uint32_t boot_cnt)
+{
+	uint8_t payload[LS_HELLO_PAYLOAD_SIZE];
+	struct ls_frame hello;
+
+	sys_put_le32(boot_cnt, payload);
+	ls_frame_build(&hello, LS_TYPE_COORD_HELLO, LS_COORD_ADDR, LS_BCAST_ADDR, 0);
+	zassert_ok(ls_frame_set_payload(&hello, payload, sizeof(payload)));
+	ls_frame_set_netid(&hello, ls_get_network_id(g_ctx));
+	zassert_ok(ls_frame_sign(&hello, test_network_key));
+	ls_fake_radio_set_rx(hello.buf, LS_FRAME_SIZE(sizeof(payload)), -40, 5);
+	ls_fake_radio_trigger_rx();
+}
+
+/* Waits up to the rejoin spread for a JOIN_REQ; then for the join to end. */
+static bool join_within_spread(void)
+{
+	bool sent = false;
+
+	for (int i = 0; i < (CONFIG_LORA_STAR_HELLO_REJOIN_SPREAD_S * 1000 + 200) / 20 && !sent;
+	     i++) {
+		k_msleep(20);
+		sent = join_req_sent();
+	}
+	for (int i = 0; sent && i < 600; i++) {
+		struct ls_status st;
+
+		zassert_ok(ls_get_status(g_ctx, &st));
+		if (!st.busy) {
+			break;
+		}
+		k_msleep(50);
+	}
+	return sent;
+}
+
+/*
+ * A HELLO of a coordinator boot the node did not see: it joins, within
+ * the spread. The same HELLO again (a replay), or one of the boot its
+ * JOIN_ACCEPT named: no join.
+ */
+ZTEST(lora_star_join_node, test_node_hello_boot_cnt)
+{
+	g_coord_boot_cnt = 7;
+	node_session(0x0047);
+	zassert_ok(ls_set_rx_always_on(g_ctx, true));
+
+	inject_hello(7);
+	zassert_false(join_within_spread(), "joined for the boot its JOIN_ACCEPT named");
+
+	ls_fake_radio_reset();
+	inject_hello(8);
+	zassert_true(join_within_spread(), "no join for a new coordinator boot");
+
+	ls_fake_radio_reset();
+	inject_hello(8);
+	zassert_false(join_within_spread(), "joined again for a replayed HELLO");
+	g_coord_boot_cnt = 1;
 }
 
 /* Fail until the R2 fix: notices name a frame, rejoin after timeouts. */

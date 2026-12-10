@@ -62,6 +62,22 @@ static int ls_join_hkdf_session_key(const uint8_t network_key[LS_NETWORK_KEY_SIZ
 
 #ifdef CONFIG_LORA_STAR_COORDINATOR
 
+/*
+ * Repeats the coordinator's boot HELLO a few times (best-effort — it's a
+ * broadcast with no ACK, and only nodes that happen to be listening right
+ * now will ever see it). CONFIG_LORA_STAR_COORD_HELLO_COUNT/_INTERVAL_MS
+ * control the repeat count and spacing.
+ */
+struct hello_state {
+	struct k_work_delayable work;
+	struct ls_ctx *ctx;
+	int remaining;
+	/* This boot's BootCnt, in HELLO and JOIN_ACCEPT. */
+	uint32_t boot_cnt;
+};
+
+static struct hello_state hello_state;
+
 BUILD_ASSERT(sizeof(((struct coord_node *)0)->accept_nonce) == LS_JOIN_NONCE_SIZE);
 
 static int ls_join_req_cb(struct ls_ctx *ctx, struct ls_frame *frame, void *user_data)
@@ -163,6 +179,7 @@ accept:
 
 	memcpy(ra.coord_nonce, coord_nonce, LS_JOIN_NONCE_SIZE);
 	sys_put_le16(short_addr, ra.short_addr);
+	sys_put_le32(hello_state.boot_cnt, ra.boot_cnt);
 
 	/*
 	 * Sign with the freshly derived session key itself — the node
@@ -199,33 +216,23 @@ accept:
 	return 0;
 }
 
-/*
- * Repeats the coordinator's boot HELLO a few times (best-effort — it's a
- * broadcast with no ACK, and only nodes that happen to be listening right
- * now will ever see it). CONFIG_LORA_STAR_COORD_HELLO_COUNT/_INTERVAL_MS
- * control the repeat count and spacing.
- */
-struct hello_state {
-	struct k_work_delayable work;
-	struct ls_ctx *ctx;
-	int remaining;
-};
-
-static struct hello_state hello_state;
-
 static void ls_join_hello_work_handler(struct k_work *work)
 {
 	struct k_work_delayable *dwork = k_work_delayable_from_work(work);
 	struct hello_state *hello = CONTAINER_OF(dwork, struct hello_state, work);
+	uint8_t payload[LS_HELLO_PAYLOAD_SIZE];
 
 	if (hello->remaining <= 0) {
 		return;
 	}
 
+	sys_put_le32(hello->boot_cnt, payload);
 	(void)ls_send_async(hello->ctx, &(struct ls_send_req){
 						.type = LS_TYPE_COORD_HELLO,
 						.src = LS_COORD_ADDR,
 						.dst = LS_BCAST_ADDR,
+						.payload = payload,
+						.payload_len = sizeof(payload),
 						.key = hello->ctx->network_key,
 					});
 
@@ -242,14 +249,33 @@ int ls_join_coord_init(struct ls_ctx *ctx)
 		.src = LS_BCAST_ADDR,
 		.dst = LS_BCAST_ADDR,
 	};
+	uint32_t boot_cnt;
+	int ret;
+
+	hello_state.ctx = ctx;
+	k_work_init_delayable(&hello_state.work, ls_join_hello_work_handler);
+
+	/*
+	 * A new BootCnt, saved first: nodes take a HELLO with a BootCnt
+	 * they saw for a replay. If it cannot be saved, neither can the
+	 * JoinCnt of a node that joins: the coordinator does not start.
+	 */
+	ret = ls_storage_coord_load_boot_cnt(&boot_cnt);
+	if (ret == 0) {
+		boot_cnt++;
+		ret = ls_storage_coord_save_boot_cnt(boot_cnt);
+	}
+	if (ret < 0) {
+		LOG_ERR("Cannot save the BootCnt: %d", ret);
+		return ret;
+	}
 
 	if (!ls_register_frame_cb(ctx, &rq_filter, ls_join_req_cb, NULL)) {
 		return -ENOMEM;
 	}
 
-	hello_state.ctx = ctx;
+	hello_state.boot_cnt = boot_cnt;
 	hello_state.remaining = CONFIG_LORA_STAR_COORD_HELLO_COUNT;
-	k_work_init_delayable(&hello_state.work, ls_join_hello_work_handler);
 	k_work_schedule(&hello_state.work, K_NO_WAIT);
 
 	return 0;
@@ -281,6 +307,42 @@ struct join_node_state {
 };
 
 static struct join_node_state node_state;
+
+/*
+ * BootCnt of the coordinator's last boot the node knows of (JOIN_ACCEPT,
+ * COORD_HELLO): a HELLO with this one or an earlier one is a replay. RAM
+ * only: after a reboot the node joins anyway. For the network it was
+ * learned on only (netid): another coordinator counts its own boots.
+ */
+static struct {
+	uint32_t boot_cnt;
+	/* Network it was learned on. */
+	uint16_t netid;
+} known_boot;
+
+/* The join a HELLO asks for, started after a random delay. */
+struct hello_join {
+	struct k_work_delayable work;
+	struct ls_ctx *ctx;
+	/* BootCnt of that HELLO. */
+	uint32_t boot_cnt;
+};
+
+static struct hello_join hello_join;
+
+static void ls_join_boot_cnt_learn(struct ls_ctx *ctx, uint32_t boot_cnt)
+{
+	if (known_boot.netid != ls_get_network_id(ctx)) {
+		known_boot.netid = ls_get_network_id(ctx);
+		known_boot.boot_cnt = 0;
+	}
+	known_boot.boot_cnt = MAX(known_boot.boot_cnt, boot_cnt);
+}
+
+static bool ls_join_boot_cnt_seen(struct ls_ctx *ctx, uint32_t boot_cnt)
+{
+	return known_boot.netid == ls_get_network_id(ctx) && boot_cnt <= known_boot.boot_cnt;
+}
 
 /* The joins started for uplinks without ACK (RAM only: a reboot starts afresh). */
 static struct {
@@ -329,6 +391,14 @@ static int ls_join_accept_cb(struct ls_ctx *ctx, struct ls_frame *frame, void *u
 	}
 
 	short_addr = sys_get_le16(ra->short_addr);
+	/*
+	 * The HELLOs of this boot, and earlier ones, are not news: a join
+	 * one of them scheduled is not needed any more.
+	 */
+	ls_join_boot_cnt_learn(ctx, sys_get_le32(ra->boot_cnt));
+	if (ls_join_boot_cnt_seen(ctx, hello_join.boot_cnt)) {
+		(void)k_work_cancel_delayable(&hello_join.work);
+	}
 
 	ls_session_start(&ctx->_session, session_key);
 	memset(session_key, 0, sizeof(session_key));
@@ -445,6 +515,36 @@ int ls_join_start(struct ls_ctx *ctx, const uint8_t dev_eui[LS_DEV_EUI_SIZE],
 	return ret;
 }
 
+/* In the LoRa Star thread, like the other joins. */
+static void ls_join_hello_join_call(struct ls_ctx *ctx, void *arg)
+{
+	uint8_t dev_eui[LS_DEV_EUI_SIZE];
+	int ret;
+
+	ARG_UNUSED(arg);
+
+	ls_get_dev_eui(dev_eui);
+	ret = ls_join_start(ctx, dev_eui, NULL, NULL);
+	if (ret < 0 && ret != -EBUSY) {
+		LOG_WRN("Join failed to start: %d", ret);
+	}
+}
+
+/*
+ * The delay is over. This runs in the system work queue, but the join uses
+ * state of the LoRa Star thread (key, address, session): it is only posted
+ * here, and ls_join_hello_join_call() starts it in that thread.
+ */
+static void ls_join_hello_join_handler(struct k_work *work)
+{
+	struct k_work_delayable *dwork = k_work_delayable_from_work(work);
+	struct hello_join *join = CONTAINER_OF(dwork, struct hello_join, work);
+
+	if (ls_post_call(join->ctx, ls_join_hello_join_call, NULL) < 0) {
+		LOG_WRN("Event queue full: join after COORD_HELLO dropped");
+	}
+}
+
 /*
  * Shared reaction for both session-recovery notices: verify the network-key
  * MIC, then kick off a fresh join. SESSION_UNKNOWN also checks DST since
@@ -456,6 +556,8 @@ int ls_join_start(struct ls_ctx *ctx, const uint8_t dev_eui[LS_DEV_EUI_SIZE],
 static int ls_recovery_notice_cb(struct ls_ctx *ctx, struct ls_frame *frame, void *user_data)
 {
 	uint8_t dev_eui[LS_DEV_EUI_SIZE];
+	uint8_t *payload;
+	size_t len;
 	enum ls_frame_type type;
 	int ret;
 
@@ -482,20 +584,42 @@ static int ls_recovery_notice_cb(struct ls_ctx *ctx, struct ls_frame *frame, voi
 		return ret;
 	}
 
-	/* About one of our frames: not a late copy, nor a replay. */
-	if (type == LS_TYPE_SESSION_UNKNOWN) {
-		uint8_t *payload;
-		size_t len;
+	ls_frame_get_payload(frame, &payload, &len);
 
-		ls_frame_get_payload(frame, &payload, &len);
-		if (len != LS_MIC_SIZE || !ls_sent_mic_take(ctx, payload)) {
-			LOG_WRN("SESSION_UNKNOWN about another frame — ignoring");
-			return -ENOENT;
-		}
+	/* About one of our frames: not a late copy, nor a replay. */
+	if (type == LS_TYPE_SESSION_UNKNOWN &&
+	    (len != LS_MIC_SIZE || !ls_sent_mic_take(ctx, payload))) {
+		LOG_WRN("SESSION_UNKNOWN about another frame — ignoring");
+		return -ENOENT;
 	}
 
-	LOG_INF("%s received — joining",
-		type == LS_TYPE_COORD_HELLO ? "COORD_HELLO" : "SESSION_UNKNOWN");
+	/*
+	 * A boot of the coordinator the node did not see yet (not a replay):
+	 * join. Every node hears this broadcast at the same time: each waits
+	 * for a random delay, or their JOIN_REQs would collide on the air.
+	 * SESSION_UNKNOWN goes to one node, which joins at once.
+	 */
+	if (type == LS_TYPE_COORD_HELLO) {
+		uint32_t boot_cnt, delay_ms;
+
+		if (len != LS_HELLO_PAYLOAD_SIZE) {
+			return -EBADMSG;
+		}
+		boot_cnt = sys_get_le32(payload);
+		if (boot_cnt == 0 || ls_join_boot_cnt_seen(ctx, boot_cnt)) {
+			LOG_DBG("COORD_HELLO of boot %u, already seen", boot_cnt);
+			return 0;
+		}
+		ls_join_boot_cnt_learn(ctx, boot_cnt);
+		hello_join.boot_cnt = boot_cnt;
+		hello_join.ctx = ctx;
+		delay_ms = sys_rand32_get() % (CONFIG_LORA_STAR_HELLO_REJOIN_SPREAD_S * 1000U + 1U);
+		LOG_INF("COORD_HELLO of boot %u — joining in %u ms", boot_cnt, delay_ms);
+		k_work_reschedule(&hello_join.work, K_MSEC(delay_ms));
+		return 0;
+	}
+
+	LOG_INF("SESSION_UNKNOWN received — joining");
 
 	ls_get_dev_eui(dev_eui);
 	ret = ls_join_start(ctx, dev_eui, NULL, NULL);
@@ -564,6 +688,8 @@ int ls_join_node_init(struct ls_ctx *ctx)
 		.src = LS_COORD_ADDR,
 		.dst = LS_BCAST_ADDR,
 	};
+
+	k_work_init_delayable(&hello_join.work, ls_join_hello_join_handler);
 
 	if (!ls_register_frame_cb(ctx, &session_unknown_filter, ls_recovery_notice_cb, NULL)) {
 		return -ENOMEM;

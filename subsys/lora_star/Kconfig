@@ -177,6 +177,15 @@ config LORA_STAR_REJOIN_MIN_INTERVAL_S
 	help
 	  Bounds the airtime a node out of range spends on joins.
 
+config LORA_STAR_HELLO_REJOIN_SPREAD_S
+	int "A node joins within this time after a COORD_HELLO (s)"
+	default 180
+	range 0 3600
+	help
+	  After a coordinator reboot, every node joins again: each waits a
+	  random delay of up to this, so that their JOIN_REQs do not
+	  collide and the coordinator's duty cycle can answer them.
+
 endmenu # Joining again
 
 config LORA_STAR_SESSION_UNKNOWN_COOLDOWN_MS
