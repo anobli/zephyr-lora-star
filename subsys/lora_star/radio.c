@@ -65,9 +65,19 @@ int ls_radio_init(const struct device *lora_dev)
 	return 0;
 }
 
-int ls_radio_tx(const struct device *lora_dev, uint8_t *data, size_t len)
+uint32_t ls_radio_tx_frequency(bool coordinator)
+{
+	return coordinator ? CONFIG_LORA_STAR_DOWNLINK_FREQUENCY
+			   : CONFIG_LORA_STAR_UPLINK_FREQUENCY;
+}
+
+int ls_radio_tx(const struct device *lora_dev, uint8_t *data, size_t len, bool *on_air)
 {
 	int ret;
+
+	if (on_air != NULL) {
+		*on_air = false;
+	}
 
 	ret = lora_config(lora_dev, &radio_tx_cfg);
 	if (ret) {
@@ -75,6 +85,9 @@ int ls_radio_tx(const struct device *lora_dev, uint8_t *data, size_t len)
 		return -EIO;
 	}
 
+	if (on_air != NULL) {
+		*on_air = true;
+	}
 	ret = lora_send(lora_dev, data, len);
 	if (ret != 0) {
 		LOG_ERR("lora_send failed: %d", ret);

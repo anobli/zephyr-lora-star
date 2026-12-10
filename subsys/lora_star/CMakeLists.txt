@@ -5,6 +5,7 @@ zephyr_library()
 
 zephyr_library_sources(
   airtime.c
+  duty_cycle.c
   radio.c
   mac.c
   frame.c

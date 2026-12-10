@@ -1,0 +1,268 @@
+/*
+ * Copyright (c) 2026 Alexandre Bailon <abailon@baylibre.com>
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+/*
+ * Duty-cycle accounting: how much was sent in the last hour, and when the
+ * next frame fits in the limit.
+ *
+ * The airtime is summed per minute, and each minute is forgotten an hour
+ * after it ended. Example, on a node (limit 36 s per hour), at 10:30:
+ *
+ *   sent at 9:40: 20 s, forgotten at 10:41
+ *   sent at 9:50: 14 s, forgotten at 10:51
+ *
+ * 34 s are used. A frame of 7 s would make 41 s: it has to wait. Once the
+ * 20 s of 9:40 are forgotten, 14 + 7 = 21 s fits: the wait is 11 minutes.
+ */
+
+#include <string.h>
+
+#include <zephyr/sys/util.h>
+
+#include <lora_star/duty_cycle.h>
+#include <zephyr/kernel.h>
+#include <zephyr/logging/log.h>
+#include <lora_star/frame.h>
+#include <lora_star/lora_star.h>
+#include "duty_cycle_internal.h"
+#include "event.h"
+#include "lora_star_internal.h"
+#include "mac.h"
+#include "radio.h"
+
+LOG_MODULE_REGISTER(ls_duty_cycle, CONFIG_LORA_STAR_LOG_LEVEL);
+
+#define MINUTE_MS 60000U
+
+static uint32_t ls_dc_minute_of(int64_t now_ms)
+{
+	return now_ms <= 0 ? 0U : (uint32_t)(now_ms / MINUTE_MS);
+}
+
+bool ls_dc_in_band(uint32_t frequency_hz)
+{
+	return (frequency_hz >= 868000000U && frequency_hz <= 868600000U) ||
+	       (frequency_hz >= 869400000U && frequency_hz <= 869650000U);
+}
+
+enum ls_dc_band ls_dc_band_of(uint32_t frequency_hz)
+{
+	if (frequency_hz >= 869400000U && frequency_hz <= 869650000U) {
+		return LS_DC_BAND_G3;
+	}
+	/* 868.0-868.6 MHz, and the strictest limit off band. */
+	return LS_DC_BAND_G1;
+}
+
+uint32_t ls_dc_limit_ms(enum ls_dc_band band)
+{
+	/* Per hour: 1 % and 10 %. */
+	return band == LS_DC_BAND_G3 ? 360000U : 36000U;
+}
+
+/* Move on to a later minute: empty the boxes from the one after last up to it. */
+static void ls_dc_advance_to(struct ls_dc_band_state *b, uint32_t minute)
+{
+	if (minute <= b->last) {
+		return;
+	}
+	if (minute - b->last >= LS_DC_BOXES) {
+		memset(b->ms, 0, sizeof(b->ms));
+	} else {
+		for (uint32_t m = b->last + 1; m <= minute; m++) {
+			b->ms[m % LS_DC_BOXES] = 0;
+		}
+	}
+	b->last = minute;
+}
+
+/* Fill the box of a minute, up to room_ms and to 60 s in all. Returns what it took. */
+static uint32_t ls_dc_fill(struct ls_dc_band_state *b, uint32_t minute, uint32_t airtime_ms,
+			   uint32_t room_ms)
+{
+	uint16_t *box = &b->ms[minute % LS_DC_BOXES];
+	uint32_t taken = MIN(airtime_ms, MIN(room_ms, MINUTE_MS - *box));
+
+	*box += taken;
+	return taken;
+}
+
+void ls_dc_state_record(struct ls_dc_band_state *b, uint32_t airtime_ms, int64_t now_ms)
+{
+	uint32_t minute = ls_dc_minute_of(now_ms);
+	/* Time left in the minute the frame starts in. */
+	uint32_t room_ms = MINUTE_MS - (uint32_t)(MAX(now_ms, 0) % MINUTE_MS);
+
+	while (airtime_ms > 0) {
+		ls_dc_advance_to(b, minute);
+		airtime_ms -= ls_dc_fill(b, minute, airtime_ms, room_ms);
+		minute++;
+		room_ms = MINUTE_MS;
+	}
+}
+
+void ls_dc_state_restore(struct ls_dc_band_state *b, uint32_t airtime_ms, uint32_t age,
+			 int64_t now_ms)
+{
+	uint32_t cur = ls_dc_minute_of(now_ms);
+
+	ls_dc_advance_to(b, cur);
+	for (; age <= MIN(cur, LS_DC_MINUTES); age++) {
+		airtime_ms -= ls_dc_fill(b, cur - age, airtime_ms, MINUTE_MS);
+	}
+}
+
+uint32_t ls_dc_state_minute_ms(const struct ls_dc_band_state *b, uint32_t age, int64_t now_ms)
+{
+	uint32_t cur = ls_dc_minute_of(now_ms);
+	uint32_t minute = cur - age;
+
+	if (age > MIN(cur, LS_DC_MINUTES)) {
+		return 0;
+	}
+	/* After the last minute counted, or over an hour before it: nothing is stored. */
+	if (minute > b->last || b->last - minute >= LS_DC_BOXES) {
+		return 0;
+	}
+	return b->ms[minute % LS_DC_BOXES];
+}
+
+uint32_t ls_dc_state_used_ms(const struct ls_dc_band_state *b, int64_t now_ms)
+{
+	uint32_t used = 0;
+
+	for (uint32_t age = 0; age <= LS_DC_MINUTES; age++) {
+		used += ls_dc_state_minute_ms(b, age, now_ms);
+	}
+	return used;
+}
+
+uint32_t ls_dc_state_fit_ms(const struct ls_dc_band_state *b, uint32_t limit_ms, uint32_t need_ms,
+			    int64_t now_ms)
+{
+	uint32_t used = ls_dc_state_used_ms(b, now_ms);
+	uint32_t wait_ms;
+
+	if (need_ms > limit_ms) {
+		return UINT32_MAX;
+	}
+	if (used + need_ms <= limit_ms) {
+		return 0;
+	}
+
+	/*
+	 * Forget the minutes one by one, the oldest first, until the frame
+	 * fits. The oldest is forgotten when the current minute ends, the
+	 * next one a minute later, and so on.
+	 */
+	wait_ms = MINUTE_MS - (uint32_t)(MAX(now_ms, 0) % MINUTE_MS);
+	for (uint32_t age = LS_DC_MINUTES; age > 0; age--) {
+		used -= ls_dc_state_minute_ms(b, age, now_ms);
+		if (used + need_ms <= limit_ms) {
+			break;
+		}
+		wait_ms += MINUTE_MS;
+	}
+	return wait_ms;
+}
+
+void ls_dc_record(struct ls_dc *dc, enum ls_dc_band band, uint32_t airtime_ms, int64_t now_ms)
+{
+	ls_dc_state_record(&dc->band[band], airtime_ms, now_ms);
+}
+
+uint32_t ls_dc_used_ms(const struct ls_dc *dc, enum ls_dc_band band, int64_t now_ms)
+{
+	return ls_dc_state_used_ms(&dc->band[band], now_ms);
+}
+
+uint32_t ls_dc_fit_ms(const struct ls_dc *dc, enum ls_dc_band band, uint32_t need_ms,
+		      int64_t now_ms)
+{
+	return ls_dc_state_fit_ms(&dc->band[band], ls_dc_limit_ms(band), need_ms, now_ms);
+}
+
+/*
+ * The duty cycle of this device
+ */
+
+static enum ls_dc_band ls_dc_tx_band(struct ls_ctx *ctx)
+{
+	return ls_dc_band_of(ls_radio_tx_frequency(ls_is_coordinator(ctx)));
+}
+
+/* Airtime a frame of len payload bytes takes, its retries included. */
+static uint32_t ls_dc_need_ms(struct ls_ctx *ctx, size_t len, bool ack_req)
+{
+	uint32_t one = ls_mac_airtime_ms(ctx, LS_FRAME_SIZE(len));
+
+	return ack_req ? one * (1U + CONFIG_LORA_STAR_TX_MAX_RETRIES) : one;
+}
+
+static int ls_dc_get_fn(struct ls_ctx *ctx, void *arg)
+{
+	struct ls_dc_info *info = arg;
+	enum ls_dc_band band = ls_dc_tx_band(ctx);
+	int64_t now = k_uptime_get();
+
+	info->used_ms = ls_dc_used_ms(&ctx->_dc, band, now);
+	info->limit_ms = ls_dc_limit_ms(band);
+	if (ls_dc_fit_ms(&ctx->_dc, band, ls_dc_need_ms(ctx, 1, false), now) > 0) {
+		info->level = LS_DC_FULL;
+	} else if ((uint64_t)info->used_ms * 100U >=
+		   (uint64_t)info->limit_ms * CONFIG_LORA_STAR_DC_LOW_PERCENT) {
+		info->level = LS_DC_LOW;
+	} else {
+		info->level = LS_DC_OK;
+	}
+	return 0;
+}
+
+int ls_dc_get(struct ls_ctx *ctx, struct ls_dc_info *info)
+{
+	if (info == NULL) {
+		return -EINVAL;
+	}
+
+	return ls_call_sync(ctx, ls_dc_get_fn, info);
+}
+
+struct dc_wait_arg {
+	size_t len;
+	bool ack_req;
+	uint32_t wait_ms;
+};
+
+static int ls_dc_wait_fn(struct ls_ctx *ctx, void *arg)
+{
+	struct dc_wait_arg *a = arg;
+
+	a->wait_ms = ls_dc_fit_ms(&ctx->_dc, ls_dc_tx_band(ctx),
+				  ls_dc_need_ms(ctx, a->len, a->ack_req), k_uptime_get());
+	return 0;
+}
+
+uint32_t ls_dc_wait_ms(struct ls_ctx *ctx, size_t len, bool ack_req)
+{
+	struct dc_wait_arg a = {.len = len, .ack_req = ack_req, .wait_ms = UINT32_MAX};
+
+	if (len > LS_MAX_PAYLOAD_SIZE) {
+		return UINT32_MAX;
+	}
+	if (ls_call_sync(ctx, ls_dc_wait_fn, &a) < 0) {
+		return UINT32_MAX;
+	}
+	return a.wait_ms;
+}
+
+void ls_dc_init(struct ls_ctx *ctx)
+{
+	memset(&ctx->_dc, 0, sizeof(ctx->_dc));
+
+	if (!ls_dc_in_band(CONFIG_LORA_STAR_UPLINK_FREQUENCY) ||
+	    !ls_dc_in_band(CONFIG_LORA_STAR_DOWNLINK_FREQUENCY)) {
+		LOG_WRN("Frequency off the EU868 sub-bands: 1%% duty-cycle limit");
+	}
+}

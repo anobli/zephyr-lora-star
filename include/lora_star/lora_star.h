@@ -19,6 +19,7 @@
 #include <zephyr/kernel.h>
 #include <zephyr/sys/slist.h>
 #include <lora_star/frame.h>
+#include <lora_star/duty_cycle.h>
 
 /** Device EUI length in bytes (EUI-64). */
 #define LS_DEV_EUI_SIZE 8U
@@ -263,6 +264,8 @@ struct ls_ctx {
 	uint8_t _sent_mics[4][LS_MIC_SIZE];
 	/** Entry of @c _sent_mics the next DATA frame goes to. */
 	uint8_t _sent_mic_next;
+	/** Airtime spent per band (LoRa Star thread only). */
+	struct ls_dc _dc;
 	/** @endcond */
 };
 

@@ -22,6 +22,7 @@
 
 #include "coord_internal.h"
 #include "crypto.h"
+#include "duty_cycle_internal.h"
 #include "event.h"
 #include "frame_internal.h"
 #include "join_internal.h"
@@ -171,6 +172,7 @@ struct ls_ctx *ls_init(const struct device *lora_dev)
 	ctx->_rx_listen = false;
 	memset(ctx->network_key, 0, sizeof(ctx->network_key));
 	memset(ctx->_handlers, 0, sizeof(ctx->_handlers));
+	ls_dc_init(ctx);
 
 	memset(&ctx->_session, 0, sizeof(ctx->_session));
 	k_mutex_init(&ctx->_handlers_lock);

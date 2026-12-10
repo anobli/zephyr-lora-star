@@ -325,6 +325,7 @@ static int cmd_state(const struct shell *sh, size_t argc, char **argv)
 {
 	struct ls_ctx *ctx = ls_get_ctx();
 	struct ls_status st;
+	struct ls_dc_info dc;
 	uint8_t kcv[LS_KCV_SIZE];
 	int ret;
 
@@ -359,6 +360,15 @@ static int cmd_state(const struct shell *sh, size_t argc, char **argv)
 	if (st.role == LS_ROLE_COORDINATOR) {
 		shell_print(sh, "nodes: %u", st.nodes);
 		shell_print(sh, "sessions: %u", st.sessions);
+	}
+	if (ls_dc_get(ctx, &dc) == 0) {
+		static const char *const levels[] = {"ok", "low", "full"};
+
+		BUILD_ASSERT(ARRAY_SIZE(levels) == LS_DC_LEVEL_COUNT);
+
+		shell_print(sh, "duty_used: %u", dc.used_ms);
+		shell_print(sh, "duty_limit: %u", dc.limit_ms);
+		shell_print(sh, "duty_level: %s", levels[dc.level]);
 	}
 	return done(sh);
 }

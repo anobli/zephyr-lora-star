@@ -8,6 +8,7 @@
 #include <zephyr/kernel.h>
 
 #include "crypto.h"
+#include "duty_cycle_internal.h"
 #include "event.h"
 #include "frame_internal.h"
 #include "lora_star_internal.h"
@@ -68,6 +69,10 @@ int ls_mac_rx_update(struct ls_ctx *ctx)
 /* Transmit with RX stopped, then receive again if wanted. */
 static int ls_mac_radio_tx(struct ls_ctx *ctx, uint8_t *buf, size_t len)
 {
+	bool coord = ls_is_coordinator(ctx);
+	/* Before the send, which blocks for the airtime. */
+	int64_t start = k_uptime_get();
+	bool on_air;
 	int ret;
 
 	/*
@@ -77,8 +82,13 @@ static int ls_mac_radio_tx(struct ls_ctx *ctx, uint8_t *buf, size_t len)
 	ctx->_rx_on = false;
 	(void)ls_radio_rx_stop(ctx->radio_dev);
 
-	ls_radio_set_coordinator(ls_is_coordinator(ctx));
-	ret = ls_radio_tx(ctx->radio_dev, buf, len);
+	ls_radio_set_coordinator(coord);
+	ret = ls_radio_tx(ctx->radio_dev, buf, len, &on_air);
+	/* Counted if it may have gone on air, even on error. */
+	if (on_air) {
+		ls_dc_record(&ctx->_dc, ls_dc_band_of(ls_radio_tx_frequency(coord)),
+			     ls_mac_airtime_ms(ctx, len), start);
+	}
 	if (ret < 0) {
 		LS_STAT_INC(ctx, tx_errors);
 	} else {

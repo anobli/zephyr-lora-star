@@ -56,9 +56,19 @@ int ls_radio_init(const struct device *lora_dev);
  * @param lora_dev  LoRa radio device.
  * @param data      Buffer to transmit.
  * @param len       Number of bytes to transmit.
+ * @param on_air    Set to true if the frame was handed to the radio (it
+ *                  may have been sent, even on error); may be NULL.
  * @return 0 on success, negative errno on failure.
  */
-int ls_radio_tx(const struct device *lora_dev, uint8_t *data, size_t len);
+int ls_radio_tx(const struct device *lora_dev, uint8_t *data, size_t len, bool *on_air);
+
+/**
+ * @brief Frequency a device transmits on.
+ *
+ * @param coordinator  True for a coordinator, false for a node.
+ * @return The frequency, in Hz.
+ */
+uint32_t ls_radio_tx_frequency(bool coordinator);
 
 /**
  * @brief Start asynchronous reception.

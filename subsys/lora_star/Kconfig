@@ -218,6 +218,18 @@ config LORA_STAR_TX_RETRY_BACKOFF_MS
 	int "Base backoff between retries (ms); uniform jitter [0,base) added"
 	default 500
 
+menu "Duty cycle"
+
+config LORA_STAR_DC_LOW_PERCENT
+	int "Duty cycle used above which the level is LOW (%)"
+	default 80
+	range 1 100
+	help
+	  ls_dc_get() reports LS_DC_LOW once this share of the hourly
+	  airtime limit is used.
+
+endmenu # Duty cycle
+
 menu "Modem"
 
 choice LORA_STAR_UPLINK_BAND

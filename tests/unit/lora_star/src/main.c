@@ -18,9 +18,11 @@
 
 #include "coord_internal.h"
 #include "crypto.h"
+#include "duty_cycle_internal.h"
 #include "event.h"
 #include "frame_internal.h"
 #include "lora_star_internal.h"
+#include "mac.h"
 #include "storage.h"
 
 /*
@@ -1650,6 +1652,110 @@ ZTEST(lora_star_status, test_session_unknown_reply)
 	ls_fake_radio_reset();
 	(void)st_inject_data_flags(addr, 3, test_network_key, LS_FLAG_ACK_REQ);
 	zassert_is_null(ls_fake_radio_get_tx(NULL), "notice not rate-limited");
+}
+
+static int dc_raw_tx_fn(struct ls_ctx *ctx, void *arg)
+{
+	static const uint8_t frame[20];
+
+	ARG_UNUSED(arg);
+	return ls_mac_send_raw(ctx, frame, sizeof(frame));
+}
+
+/*
+ * Each frame sent counts its airtime on the band of the role's frequency;
+ * one that never reached the radio does not.
+ */
+ZTEST(lora_star_status, test_duty_cycle_accounting)
+{
+	uint32_t airtime = ls_mac_airtime_ms(g_ctx, 20);
+	struct ls_dc_info node0, node, coord0, coord;
+
+	g_ctx->role = LS_ROLE_NODE;
+	zassert_ok(ls_dc_get(g_ctx, &node0));
+	zassert_equal(node0.limit_ms, 36000);
+	zassert_ok(ls_call_sync(g_ctx, dc_raw_tx_fn, NULL));
+	zassert_ok(ls_dc_get(g_ctx, &node));
+	zassert_equal(node.used_ms, node0.used_ms + airtime);
+
+	/*
+	 * The radio refused its settings: nothing went on air.  (Receiving
+	 * fails to restart too: the next send restarts it.)
+	 */
+	fake_lora_config_fake.return_val = -EIO;
+	zassert_equal(ls_call_sync(g_ctx, dc_raw_tx_fn, NULL), -EIO);
+	fake_lora_config_fake.return_val = 0;
+	zassert_ok(ls_dc_get(g_ctx, &node0));
+	zassert_equal(node0.used_ms, node.used_ms, "a frame never sent was counted");
+
+	g_ctx->role = LS_ROLE_COORDINATOR;
+	zassert_ok(ls_dc_get(g_ctx, &coord0));
+	zassert_equal(coord0.limit_ms, 360000);
+	zassert_ok(ls_call_sync(g_ctx, dc_raw_tx_fn, NULL));
+	zassert_ok(ls_dc_get(g_ctx, &coord));
+	zassert_equal(coord.used_ms, coord0.used_ms + airtime);
+	zassert_equal(coord.level, LS_DC_OK);
+
+	/* The node's band did not move. */
+	g_ctx->role = LS_ROLE_NODE;
+	zassert_ok(ls_dc_get(g_ctx, &node));
+	zassert_equal(node.used_ms, node0.used_ms);
+	zassert_equal(ls_dc_wait_ms(g_ctx, LS_MAX_PAYLOAD_SIZE + 1, false), UINT32_MAX);
+	zassert_equal(ls_dc_get(g_ctx, NULL), -EINVAL);
+}
+
+/* Airtime spent just before now, counted in the LoRa Star thread, which owns the accounting. */
+struct dc_add {
+	uint32_t ms;
+	int64_t now;
+};
+
+static int dc_add_fn(struct ls_ctx *ctx, void *arg)
+{
+	struct dc_add *a = arg;
+
+	ls_dc_state_restore(&ctx->_dc.band[LS_DC_BAND_G1], a->ms, 1, a->now);
+	return 0;
+}
+
+static int dc_clear_fn(struct ls_ctx *ctx, void *arg)
+{
+	ARG_UNUSED(arg);
+	memset(&ctx->_dc, 0, sizeof(ctx->_dc));
+	return 0;
+}
+
+/* Levels: LOW above the threshold, FULL when nothing fits; wait told. */
+ZTEST(lora_star_status, test_duty_cycle_levels)
+{
+	struct ls_dc_info info;
+	uint32_t used;
+	int64_t now;
+
+	g_ctx->role = LS_ROLE_NODE;
+	zassert_ok(ls_dc_get(g_ctx, &info));
+	used = info.used_ms;
+	/* The airtime spent is counted in the minutes before. */
+	k_sleep(K_MINUTES(2));
+	now = k_uptime_get();
+
+	/* Up to the LOW threshold. */
+	zassert_ok(ls_call_sync(
+		g_ctx, dc_add_fn,
+		&(struct dc_add){.ms = 36000 * CONFIG_LORA_STAR_DC_LOW_PERCENT / 100 - used,
+				 .now = now}));
+	zassert_ok(ls_dc_get(g_ctx, &info));
+	zassert_equal(info.level, LS_DC_LOW);
+	zassert_equal(ls_dc_wait_ms(g_ctx, 1, false), 0);
+
+	/* Full: not even a 1-byte frame fits, for about an hour. */
+	zassert_ok(ls_call_sync(g_ctx, dc_add_fn, &(struct dc_add){.ms = 36000, .now = now}));
+	zassert_ok(ls_dc_get(g_ctx, &info));
+	zassert_equal(info.level, LS_DC_FULL);
+	zassert_true(ls_dc_wait_ms(g_ctx, 1, false) > 59 * 60 * 1000U);
+
+	/* As a new init does: the other tests send freely. */
+	zassert_ok(ls_call_sync(g_ctx, dc_clear_fn, NULL));
 }
 
 ZTEST_SUITE(lora_star_status, NULL, status_setup, status_before, NULL, NULL);
