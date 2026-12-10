@@ -343,6 +343,136 @@ ZTEST(lora_star_join_coord, test_join_notifies_node_join)
 	zassert_equal(g_notify_count, 1, "unregistered listener must not be called");
 }
 
+/*
+ * A node joins with nonce (JOIN_REQ given in rq_buf): returns the address
+ * the coordinator assigned; key receives the session key.
+ */
+static uint16_t coord_join(const uint8_t *rq_buf, size_t rq_len,
+			   const uint8_t dev_eui[LS_DEV_EUI_SIZE],
+			   const uint8_t nonce[LS_JOIN_NONCE_SIZE],
+			   uint8_t key[LS_NETWORK_KEY_SIZE])
+{
+	const struct ls_join_accept_payload *ra;
+	const uint8_t *sent;
+	uint32_t len;
+
+	ls_fake_radio_reset();
+	ls_fake_radio_set_rx(rq_buf, rq_len, -40, 5);
+	ls_fake_radio_trigger_rx();
+	k_msleep(100);
+	sent = ls_fake_radio_get_tx(&len);
+	zassert_not_null(sent, "no JOIN_ACCEPT");
+	zassert_equal(sent[0], LS_VT(LS_TYPE_JOIN_ACCEPT));
+	ra = (const struct ls_join_accept_payload *)(sent + LS_HDR_SIZE);
+	derive_session_key(dev_eui, nonce, ra->coord_nonce, key);
+	return sys_get_le16(ra->short_addr);
+}
+
+/* The node's uplink, with ACK_REQ, signed with key; returns its MIC. */
+static uint32_t coord_inject_uplink(uint16_t src, uint32_t fcnt,
+				    const uint8_t key[LS_NETWORK_KEY_SIZE])
+{
+	static const uint8_t data[] = {0x7E};
+	struct ls_frame frame;
+
+	ls_frame_build(&frame, LS_TYPE_DATA, src, LS_COORD_ADDR, LS_FLAG_ACK_REQ);
+	ls_frame_set_fcnt(&frame, fcnt);
+	zassert_ok(ls_frame_set_payload(&frame, data, sizeof(data)));
+	zassert_ok(ls_frame_encrypt(&frame, key));
+	ls_frame_set_netid(&frame, ls_get_network_id(g_ctx));
+	zassert_ok(ls_frame_sign(&frame, key));
+	ls_fake_radio_reset();
+	ls_fake_radio_set_rx(frame.buf, LS_FRAME_SIZE(sizeof(data)), -40, 5);
+	ls_fake_radio_trigger_rx();
+	k_msleep(50);
+	return sys_get_le32(frame.buf + LS_FRAME_SIZE(sizeof(data)) - LS_MIC_SIZE);
+}
+
+static atomic_t g_uplinks;
+
+static int count_uplink_cb(struct ls_ctx *ctx, struct ls_frame *frame, void *user_data)
+{
+	ARG_UNUSED(ctx);
+	ARG_UNUSED(frame);
+	ARG_UNUSED(user_data);
+	atomic_inc(&g_uplinks);
+	return 0;
+}
+
+/*
+ * R2: a JOIN_REQ heard again (replayed, or a copy) must not end the
+ * session the node uses: until the node uses a new session, its uplinks
+ * with the current one are still accepted.
+ */
+ZTEST(lora_star_join_coord, test_replayed_join_req_keeps_session)
+{
+	const uint8_t nonce[LS_JOIN_NONCE_SIZE] = {0x3C, 0x3C, 0x3C, 0x01};
+	const uint8_t dev_eui[LS_DEV_EUI_SIZE] = {0xB0, 0, 0, 0, 0, 0, 0, 0x05};
+	uint8_t rq_buf[LS_FRAME_SIZE(LS_JOIN_REQ_PAYLOAD_SIZE)];
+	uint8_t key[LS_NETWORK_KEY_SIZE];
+	struct ls_frame_handler *hdl;
+	uint16_t addr;
+
+	hdl = ls_register_data_cb(g_ctx, LS_COORD_ADDR, count_uplink_cb, NULL);
+	zassert_not_null(hdl);
+	atomic_clear(&g_uplinks);
+
+	build_join_req(rq_buf, sizeof(rq_buf), dev_eui, nonce, test_network_key);
+	addr = coord_join(rq_buf, sizeof(rq_buf), dev_eui, nonce, key);
+	(void)coord_inject_uplink(addr, 1, key);
+	zassert_equal(atomic_get(&g_uplinks), 1, "the session does not work");
+
+	/* The same JOIN_REQ again: the node never sent it (a replay). */
+	ls_fake_radio_reset();
+	ls_fake_radio_set_rx(rq_buf, sizeof(rq_buf), -40, 5);
+	ls_fake_radio_trigger_rx();
+	k_msleep(100);
+
+	(void)coord_inject_uplink(addr, 2, key);
+	ls_unregister_frame_cb(g_ctx, hdl);
+	zassert_equal(atomic_get(&g_uplinks), 2, "a replayed JOIN_REQ ended the node's session");
+}
+
+/*
+ * R2: a known node's uplink fails its MIC (it lost its session, or the
+ * coordinator has another one): it is told, with the MIC of that frame,
+ * so that it joins again.
+ */
+ZTEST(lora_star_join_coord, test_mic_failure_gets_session_unknown)
+{
+	const uint8_t nonce[LS_JOIN_NONCE_SIZE] = {0x3C, 0x3C, 0x3C, 0x02};
+	const uint8_t dev_eui[LS_DEV_EUI_SIZE] = {0xB0, 0, 0, 0, 0, 0, 0, 0x06};
+	const uint8_t other_key[LS_NETWORK_KEY_SIZE] = {0x0B, 0x50, 0x1E, 0x7E};
+	uint8_t rq_buf[LS_FRAME_SIZE(LS_JOIN_REQ_PAYLOAD_SIZE)];
+	uint8_t key[LS_NETWORK_KEY_SIZE];
+	struct ls_frame notice;
+	const uint8_t *sent;
+	uint8_t *payload;
+	size_t plen;
+	uint32_t len, mic;
+	uint16_t addr;
+
+	build_join_req(rq_buf, sizeof(rq_buf), dev_eui, nonce, test_network_key);
+	addr = coord_join(rq_buf, sizeof(rq_buf), dev_eui, nonce, key);
+
+	mic = coord_inject_uplink(addr, 1, other_key);
+	sent = ls_fake_radio_get_tx(&len);
+	zassert_not_null(sent, "no SESSION_UNKNOWN for a MIC failure");
+	ls_frame_init(&notice);
+	memcpy(notice.buf, sent, len);
+	notice.payload_len = len - LS_OVERHEAD_SIZE;
+	zassert_equal(ls_frame_get_type(&notice), LS_TYPE_SESSION_UNKNOWN);
+	zassert_equal(ls_frame_get_dst(&notice), addr);
+	zassert_ok(ls_frame_check_signature(&notice, test_network_key));
+	ls_frame_get_payload(&notice, &payload, &plen);
+	zassert_equal(plen, LS_MIC_SIZE, "the notice must echo the frame's MIC");
+	zassert_equal(sys_get_le32(payload), mic, "the notice names another frame");
+}
+
+/* Fail until the R2 fix: pending sessions, SESSION_UNKNOWN on MIC failure. */
+ZTEST_EXPECT_FAIL(lora_star_join_coord, test_replayed_join_req_keeps_session);
+ZTEST_EXPECT_FAIL(lora_star_join_coord, test_mic_failure_gets_session_unknown);
+
 ZTEST_SUITE(lora_star_join_coord, NULL, join_suite_setup, join_before, NULL, NULL);
 
 /*
@@ -391,6 +521,16 @@ static void node_join_before(void *fixture)
 static void node_join_after(void *fixture)
 {
 	ARG_UNUSED(fixture);
+	struct ls_status st;
+
+	/* A join a test started: let it end. */
+	for (int i = 0; i < 300; i++) {
+		zassert_ok(ls_get_status(g_ctx, &st));
+		if (!st.busy) {
+			break;
+		}
+		k_msleep(100);
+	}
 
 	ARRAY_FOR_EACH(g_fillers, i) {
 		ls_unregister_frame_cb(g_ctx, g_fillers[i]);
@@ -496,6 +636,81 @@ ZTEST(lora_star_join_node, test_node_join_with_handlers_full)
 	zassert_equal(g_join_result, 0);
 	zassert_equal(g_ctx->own_addr, 0x0043);
 }
+
+/* Join as node addr; returns with the session established. */
+static void node_session(uint16_t addr)
+{
+	static const uint8_t coord_nonce[LS_JOIN_NONCE_SIZE] = {0xC1, 0xC2, 0xC3, 0xC4};
+	uint8_t node_nonce[LS_JOIN_NONCE_SIZE];
+	uint8_t session_key[LS_NETWORK_KEY_SIZE];
+
+	zassert_ok(ls_join_start(g_ctx, node_eui, join_done, NULL));
+	k_msleep(10);
+	sent_join_nonce(node_nonce);
+	derive_session_key(node_eui, node_nonce, coord_nonce, session_key);
+	inject_join_accept(coord_nonce, addr, session_key);
+	zassert_equal(atomic_get(&g_join_calls), 1);
+	zassert_equal(g_join_result, 0);
+	atomic_clear(&g_join_calls);
+	ls_fake_radio_reset();
+}
+
+/* True if the node sent a JOIN_REQ since the fake radio was reset. */
+static bool join_req_sent(void)
+{
+	const uint8_t *sent = ls_fake_radio_get_tx(NULL);
+
+	return sent != NULL && sent[0] == LS_VT(LS_TYPE_JOIN_REQ);
+}
+
+/*
+ * R2: a SESSION_UNKNOWN that does not name one of the node's frames (its
+ * MIC) is not about this session (late, replayed): the node keeps it, and
+ * does not join again.
+ */
+ZTEST(lora_star_join_node, test_node_ignores_unrelated_session_unknown)
+{
+	static const uint8_t up[] = {0x01};
+	uint8_t trig_mic[LS_MIC_SIZE] = {0xDE, 0xAD, 0xBE, 0xEF};
+	struct ls_frame notice;
+
+	node_session(0x0044);
+	zassert_ok(ls_set_rx_always_on(g_ctx, true));
+	zassert_ok(ls_send_data(g_ctx, LS_COORD_ADDR, up, sizeof(up)));
+	ls_fake_radio_reset();
+
+	ls_frame_build(&notice, LS_TYPE_SESSION_UNKNOWN, LS_COORD_ADDR, 0x0044, 0);
+	zassert_ok(ls_frame_set_payload(&notice, trig_mic, sizeof(trig_mic)));
+	ls_frame_set_netid(&notice, ls_get_network_id(g_ctx));
+	zassert_ok(ls_frame_sign(&notice, test_network_key));
+	ls_fake_radio_set_rx(notice.buf, LS_FRAME_SIZE(sizeof(trig_mic)), -40, 5);
+	ls_fake_radio_trigger_rx();
+	k_msleep(50);
+
+	zassert_false(join_req_sent(), "joined again for a notice about another frame");
+	zassert_true(ls_is_session_active(g_ctx));
+}
+
+/*
+ * R2: the coordinator lost the session without telling (e.g. the notice
+ * was lost): after 3 uplinks in a row get no ACK, the node joins again.
+ */
+ZTEST(lora_star_join_node, test_node_rejoins_after_timeouts)
+{
+	static const uint8_t up[] = {0x02};
+
+	node_session(0x0045);
+	for (int i = 0; i < 3; i++) {
+		zassert_equal(ls_send_data_ack(g_ctx, LS_COORD_ADDR, up, sizeof(up)), -ETIMEDOUT);
+	}
+	ls_fake_radio_reset();
+	k_msleep(100);
+	zassert_true(join_req_sent(), "no join after 3 uplinks without ACK");
+}
+
+/* Fail until the R2 fix: notices name a frame, rejoin after timeouts. */
+ZTEST_EXPECT_FAIL(lora_star_join_node, test_node_ignores_unrelated_session_unknown);
+ZTEST_EXPECT_FAIL(lora_star_join_node, test_node_rejoins_after_timeouts);
 
 ZTEST_SUITE(lora_star_join_node, NULL, join_suite_setup, node_join_before, node_join_after, NULL);
 
