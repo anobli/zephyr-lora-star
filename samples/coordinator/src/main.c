@@ -70,9 +70,7 @@ static int on_data(struct ls_ctx *ls, struct ls_frame *frame, void *user_data)
 	LOG_INF("Uplink from 0x%04x (%zu bytes): %.*s", src, payload_len, (int)payload_len,
 		payload);
 
-	if (ls_frame_get_flags(frame) & LS_FLAG_ACK_REQ) {
-		ls_send_ack(ls, src);
-	}
+	/* The stack acknowledges it once this returns: keep it short. */
 
 	return 0;
 }

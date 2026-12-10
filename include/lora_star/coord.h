@@ -65,7 +65,7 @@ struct coord_node *ls_coord_find_node_by_eui(const uint8_t dev_eui[LS_DEV_EUI_SI
  * @brief Queue a downlink for a node, to piggyback on the next ACK.
  *
  * The payload is sent in the next ACK the coordinator sends to the node
- * (@ref ls_send_ack()), with @ref LS_FLAG_ACK_PENDING set; the node delivers
+ * (sent by the stack), with @ref LS_FLAG_ACK_PENDING set; the node delivers
  * it to its DATA callbacks.  Use it for nodes that only listen right after
  * their own uplinks; a node that keeps its radio in RX can be sent a DATA
  * frame directly with @ref ls_send_data_async() instead.
@@ -76,10 +76,13 @@ struct coord_node *ls_coord_find_node_by_eui(const uint8_t dev_eui[LS_DEV_EUI_SI
  * @param ctx        LoRa Star context.
  * @param short_addr Destination node.
  * @param data       Payload, copied.
- * @param len        Payload length, 1 to @ref LS_MAX_PAYLOAD_SIZE bytes.
+ * @param len        Payload length, 1 to @ref LS_MAX_DOWNLINK_SIZE bytes.
  * @param done_cb    Called once the ACK carrying the downlink was sent, with
  *                   that send's result; may be NULL.  Runs in the LoRa Star
- *                   thread, like @ref ls_send_ack().
+ *                   thread, like the stack's ACKs.  0 means sent, not
+ *                   received: the ACK may be lost, and its copies (for the
+ *                   node's retries) do not carry the downlink again.  On a
+ *                   failed send the downlink is dropped.
  * @param user_data  Forwarded to @p done_cb.
  * @return 0 if queued, -EINVAL on a bad argument, -EWOULDBLOCK from an
  *         ISR, -ENOENT if @p short_addr is not in the node table, -EBUSY if a

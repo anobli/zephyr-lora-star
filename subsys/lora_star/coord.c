@@ -11,6 +11,7 @@
 #include <lora_star/coord.h>
 
 #include "coord_internal.h"
+#include "lora_star_internal.h"
 #include "storage.h"
 
 #include <zephyr/logging/log.h>
@@ -187,9 +188,7 @@ void ls_coord_set_session(uint16_t short_addr, const uint8_t session_key[LS_NETW
 		return;
 	}
 
-	memcpy(node->session.key, session_key, LS_NETWORK_KEY_SIZE);
-	node->session.rx_fcnt = 0;
-	node->session.active = true;
+	ls_session_start(&node->session, session_key);
 }
 
 void ls_coord_clear_sessions(void)
@@ -204,13 +203,13 @@ void ls_coord_clear_sessions(void)
 /*
  * Downlinks queued with ls_coord_send(), one per node table slot.  Kept out
  * of struct coord_node: they are RAM-only, and guarded by their own lock
- * since the application queues them from its thread while ls_send_ack()
- * takes them from whichever thread acknowledges the uplink.
+ * since the application queues them from its thread while the LoRa Star
+ * thread takes them to acknowledge the uplink.
  */
 struct coord_downlink {
 	bool queued;
 	uint8_t len;
-	uint8_t data[LS_MAX_PAYLOAD_SIZE];
+	uint8_t data[LS_MAX_DOWNLINK_SIZE];
 	ls_send_cb done_cb;
 	void *user_data;
 };
@@ -234,7 +233,7 @@ int ls_coord_send(struct ls_ctx *ctx, uint16_t short_addr, const uint8_t *data, 
 	if (k_is_in_isr()) {
 		return -EWOULDBLOCK;
 	}
-	if (ctx == NULL || data == NULL || len == 0 || len > LS_MAX_PAYLOAD_SIZE) {
+	if (ctx == NULL || data == NULL || len == 0 || len > LS_MAX_DOWNLINK_SIZE) {
 		return -EINVAL;
 	}
 

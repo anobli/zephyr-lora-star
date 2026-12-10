@@ -4,8 +4,8 @@
 """
 LoRa Star behaviour, driven through the CLI sample, simulated or on boards.
 
-Unlike the samples, the CLI never acknowledges by itself: the tests answer
-with "ack", or not, which exercises timeouts and downlinks in ACKs.
+The stack acknowledges DATA sent with an ACK request by itself; "ack off"
+(debug) stops it, to exercise the sender's timeouts.
 """
 
 import re
@@ -61,13 +61,12 @@ def test_join_refused_without_key(testbed):
 
 
 @pytest.mark.needs_debug
-def test_uplink_with_explicit_ack(testbed):
+def test_uplink_acknowledged(testbed):
     coord, node = testbed.coordinator(), testbed.node()
     addr = provision(coord, node)
 
     send_id = node.get('send 0x0000 cafe ack', 'id')
     coord.event(rf'rx type=data src={addr} dst=0x0000 .* ack_req=yes len=2 data=cafe')
-    coord.cmd(f'ack {addr}')
     node.event(rf'send id={send_id} result=ok')
 
 
@@ -76,12 +75,17 @@ def test_uplink_without_ack_times_out(testbed):
     coord, node = testbed.coordinator(), testbed.node()
     addr = provision(coord, node)
     retries = node.timing.tx_max_retries
+    assert coord.get('ack off', 'ack') == 'off'
     node.cmd('stats reset')
 
+    coord.cmd('stats reset')
+
     send_id = node.get('send 0x0000 cafe ack', 'id')
-    for _ in range(retries + 1):
-        coord.event(rf'rx type=data src={addr} .* data=cafe')
+    coord.event(rf'rx type=data src={addr} .* data=cafe')
     node.event(rf'send id={send_id} result=ETIMEDOUT', timeout=node.timing.queued_request_s)
+
+    # The retries keep their frame counter: delivered once, the rest duplicates.
+    assert coord.cmd('stats')['rx_dup_reacked'] == [str(retries)]
 
     # A coordinator HELLO heard meanwhile may add a join: count what is ours.
     stats = node.cmd('stats')
@@ -100,7 +104,7 @@ def test_uplink_without_ack_request(testbed):
 
 
 @pytest.mark.needs_debug
-def test_downlink_in_explicit_ack(testbed):
+def test_downlink_in_ack(testbed):
     coord, node = testbed.coordinator(), testbed.node()
     addr = provision(coord, node)
 
@@ -109,7 +113,6 @@ def test_downlink_in_explicit_ack(testbed):
 
     send_id = node.get('send 0x0000 01 ack', 'id')
     coord.event(rf'rx type=data src={addr} .* ack_req=yes')
-    coord.cmd(f'ack {addr}')
 
     node.event(r'rx type=ack src=0x0000 .* len=2 data=beef')
     node.event(rf'send id={send_id} result=ok')
@@ -124,7 +127,6 @@ def test_data_to_listening_node(testbed):
     assert node.get('rx on', 'rx') == 'on'
     send_id = coord.get(f'send {addr} 0102 ack', 'id')
     node.event(r'rx type=data src=0x0000 .* ack_req=yes len=2 data=0102')
-    node.cmd('ack 0x0000')
     coord.event(rf'send id={send_id} result=ok')
 
 

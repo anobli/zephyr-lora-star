@@ -14,6 +14,14 @@
 #include <lora_star/lora_star.h>
 
 /**
+ * @brief Start a session: counters at 0, a new @c gen, active.
+ *
+ * @param session  Session to start; its previous content is lost.
+ * @param key      Its key.
+ */
+void ls_session_start(struct ls_session *session, const uint8_t key[LS_NETWORK_KEY_SIZE]);
+
+/**
  * @brief Set the network key.
  *
  * Called by the pairing application after the network key has been received
@@ -164,6 +172,17 @@ int ls_send_async(struct ls_ctx *ctx, const struct ls_send_req *req);
 /** Time left to the peer to process a frame before it answers, in ms. */
 #define LS_DATA_ACK_PROC_GUARD_MS 1000U
 
+/** Time for the radio to go from receiving to sending, in ms. */
+#define LS_FREQ_SWITCH_MS 50U
+
+/**
+ * Latest an ACK may start after its frame was received, in ms, to end within
+ * the sender's window.  The frame handlers run before the ACK is sent: they
+ * must return well before this.
+ */
+#define LS_ACK_MAX_DELAY_MS                                                                        \
+	(LS_DATA_ACK_PROC_GUARD_MS + CONFIG_LORA_STAR_ACK_GUARD_MS - LS_FREQ_SWITCH_MS)
+
 /**
  * @brief Response window of a request (one attempt).
  *
@@ -176,6 +195,16 @@ int ls_send_async(struct ls_ctx *ctx, const struct ls_send_req *req);
  * @return Window, in milliseconds.
  */
 uint32_t ls_resp_window_ms(struct ls_ctx *ctx, size_t sent_len, size_t resp_len);
+
+/**
+ * @brief Turn the ACKs of received DATA on or off, to test a sender's
+ *        timeouts.  Call from the LoRa Star thread.
+ *
+ * @param ctx  LoRa Star context.
+ * @param on   true to acknowledge (the default).
+ * @return 0.
+ */
+int ls_set_auto_ack(struct ls_ctx *ctx, bool on);
 
 /**
  * @brief Hook the shell up to a freshly initialised stack.

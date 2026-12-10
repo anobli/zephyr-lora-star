@@ -85,9 +85,9 @@ void ls_frame_set_netid(struct ls_frame *frame, uint16_t netid);
 /**
  * @brief Set the frame counter.
  *
- * The frame counter must be strictly monotonic per sender within a session.
- * Replay protection across reboots comes from the session key changing on
- * every join (see lora_star/join.h), not from FCNT itself persisting.
+ * Each new frame of a sender takes the next value in its session; a
+ * retransmission keeps the value of the first attempt.  The counter starts
+ * again at every join, with a new session key (see lora_star/join.h).
  * @param frame Pointer to the frame.
  * @param fcnt  Frame counter value to write.
  */

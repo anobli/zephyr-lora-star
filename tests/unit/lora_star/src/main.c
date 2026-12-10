@@ -10,6 +10,7 @@
 #include <zephyr/ztest.h>
 #include <zephyr/drivers/lora.h>
 #include "ls_fake_radio.h"
+#include "ls_test_frames.h"
 
 #include <lora_star/lora_star.h>
 #include <lora_star/frame.h>
@@ -106,25 +107,13 @@ static void push_frame(struct ls_ctx *ctx, uint8_t type, uint16_t src, uint16_t 
 /* Give this device (acting as a node) a session with the coordinator. */
 static void fake_node_session(void)
 {
-	g_ctx->_session.active = true;
-	g_ctx->_session.rx_fcnt = 0;
-	memcpy(g_ctx->_session.key, test_network_key, LS_NETWORK_KEY_SIZE);
+	/* Counters from 0: the first uplink is frame 1. */
+	ls_session_start(&g_ctx->_session, test_network_key);
 }
 
 /*
  * Suite setup (runs once per suite, g_ctx is a singleton)
  */
-
-static int send_ack_fn(struct ls_ctx *ctx, void *arg)
-{
-	return ls_send_ack(ctx, (uint16_t)POINTER_TO_UINT(arg));
-}
-
-/* ls_send_ack() runs in the LoRa Star thread. */
-static int send_ack(uint16_t dst)
-{
-	return ls_call_sync(g_ctx, send_ack_fn, UINT_TO_POINTER(dst));
-}
 
 static void *suite_setup(void)
 {
@@ -629,27 +618,79 @@ static void send_before(void *fixture)
 	k_mutex_unlock(&g_ctx->_handlers_lock);
 }
 
-ZTEST(lora_star_send, test_send_ack_ok)
+/* DATA from the coordinator, to this node, with key test_network_key. */
+static void inject_coord_data(uint32_t fcnt, uint8_t flags)
 {
-	int ret;
+	static const uint8_t data[] = {0x5A};
+	struct ls_frame frame;
 
-	ret = send_ack(LS_COORD_ADDR);
-
-	zassert_equal(ret, 0);
+	ls_frame_build(&frame, LS_TYPE_DATA, LS_COORD_ADDR, g_ctx->own_addr, flags);
+	ls_frame_set_fcnt(&frame, fcnt);
+	zassert_ok(ls_frame_set_payload(&frame, data, sizeof(data)));
+	zassert_ok(ls_frame_encrypt(&frame, test_network_key));
+	ls_frame_set_netid(&frame, ls_get_network_id(g_ctx));
+	zassert_ok(ls_frame_sign(&frame, test_network_key));
+	ls_fake_radio_set_rx(frame.buf, LS_FRAME_SIZE(sizeof(data)), -50, 5);
+	ls_fake_radio_trigger_rx();
+	k_msleep(20);
 }
 
-ZTEST(lora_star_send, test_send_ack_frame_type_and_size)
+/* The stack acknowledges DATA sent with ACK_REQ, naming its counter. */
+ZTEST(lora_star_send, test_data_with_ack_req_is_acknowledged)
 {
 	const uint8_t *sent;
 	uint32_t sent_len;
+	struct ls_frame ack;
+	uint8_t *payload;
+	size_t len;
 
-	send_ack(LS_COORD_ADDR);
+	zassert_ok(ls_set_rx_always_on(g_ctx, true));
+	inject_coord_data(7, LS_FLAG_ACK_REQ);
+
 	sent = ls_fake_radio_get_tx(&sent_len);
+	zassert_not_null(sent, "no ACK sent");
+	zassert_equal(sent_len, LS_FRAME_SIZE(LS_ACK_FCNT_SIZE), "got %u", sent_len);
+	zassert_equal(sent[0], LS_VT(LS_TYPE_ACK), "got 0x%02x", sent[0]);
+	ls_frame_init(&ack);
+	memcpy(ack.buf, sent, sent_len);
+	ack.payload_len = LS_ACK_FCNT_SIZE;
+	zassert_ok(ls_frame_check_signature(&ack, test_network_key));
+	zassert_ok(ls_frame_decrypt(&ack, test_network_key));
+	zassert_equal(ls_frame_get_dst(&ack), LS_COORD_ADDR);
+	ls_frame_get_payload(&ack, &payload, &len);
+	zassert_equal(sys_get_le32(payload), 7, "names frame %u", sys_get_le32(payload));
 
-	zassert_equal(sent_len, LS_FRAME_SIZE(0), "ACK frame size must be LS_FRAME_SIZE(0), got %u",
-		      sent_len);
-	zassert_equal(sent[0], LS_VT(LS_TYPE_ACK), "first byte must be LS_TYPE_ACK, got 0x%02x",
-		      sent[0]);
+	/* Without ACK_REQ: no ACK. */
+	ls_fake_radio_reset();
+	inject_coord_data(8, 0);
+	zassert_is_null(ls_fake_radio_get_tx(NULL), "ACK for a frame that did not ask");
+	zassert_ok(ls_set_rx_always_on(g_ctx, false));
+}
+
+static int slow_data_cb(struct ls_ctx *ctx, struct ls_frame *frame, void *user_data)
+{
+	ARG_UNUSED(ctx);
+	ARG_UNUSED(frame);
+	ARG_UNUSED(user_data);
+	k_msleep(LS_ACK_MAX_DELAY_MS + 50);
+	return 0;
+}
+
+/* An ACK that would come after its sender stopped listening is not sent. */
+ZTEST(lora_star_send, test_late_ack_not_sent)
+{
+	struct ls_stats before, after;
+
+	zassert_not_null(ls_register_data_cb(g_ctx, LS_BCAST_ADDR, slow_data_cb, NULL));
+	ls_get_stats(g_ctx, &before);
+	zassert_ok(ls_set_rx_always_on(g_ctx, true));
+	inject_coord_data(9, LS_FLAG_ACK_REQ);
+	k_msleep(LS_ACK_MAX_DELAY_MS + 100);
+
+	zassert_is_null(ls_fake_radio_get_tx(NULL), "late ACK sent");
+	ls_get_stats(g_ctx, &after);
+	zassert_equal(after.tx_ack_late, before.tx_ack_late + 1);
+	zassert_ok(ls_set_rx_always_on(g_ctx, false));
 }
 
 ZTEST(lora_star_send, test_send_data_ok)
@@ -668,7 +709,6 @@ ZTEST(lora_star_send, test_send_data_node_to_other_node)
 	static const uint8_t payload[] = {0x01};
 
 	zassert_equal(ls_send_data(g_ctx, 0x0005, payload, sizeof(payload)), -ENOTCONN);
-	zassert_equal(send_ack(0x0005), -ENOTCONN);
 	zassert_is_null(ls_fake_radio_get_tx(NULL), "nothing must be sent");
 }
 
@@ -738,6 +778,8 @@ ZTEST(lora_star_send, test_send_data_ack_success)
 	ls_frame_set_dst(&ack_frame, g_ctx->own_addr);
 	ls_frame_set_fcnt(&ack_frame, 1);
 	ls_frame_set_flags(&ack_frame, 0);
+	/* The uplink is the session's first frame. */
+	ls_test_ack_payload(&ack_frame, 1, NULL, 0);
 	ret = ls_frame_encrypt(&ack_frame, g_ctx->network_key);
 	zassert_equal(ret, 0, "ls_frame_encrypt failed: %d", ret);
 	ls_frame_set_netid(&ack_frame, ls_get_network_id(g_ctx));
@@ -745,7 +787,7 @@ ZTEST(lora_star_send, test_send_data_ack_success)
 	zassert_equal(ret, 0, "ls_frame_sign failed: %d", ret);
 
 	/* Stage the ACK in the fake radio — delivered when ls_fake_radio_trigger_rx() is called. */
-	ls_fake_radio_set_rx(ack_frame.buf, LS_FRAME_SIZE(0), -50, 5);
+	ls_fake_radio_set_rx(ack_frame.buf, LS_FRAME_SIZE(LS_ACK_FCNT_SIZE), -50, 5);
 
 	args.ctx = g_ctx;
 	args.dst = LS_COORD_ADDR;
@@ -856,9 +898,28 @@ static void downlink_before(void *fixture)
 	(void)ls_coord_take_downlink(DL_NODE_ADDR, payload, &len, &cb, &ud);
 }
 
+/* An uplink from DL_NODE_ADDR asking for an ACK: the coordinator answers. */
+static void dl_uplink(void)
+{
+	static const uint8_t data[] = {0x10};
+	static uint32_t fcnt;
+	struct ls_frame frame;
+
+	ls_frame_build(&frame, LS_TYPE_DATA, DL_NODE_ADDR, LS_COORD_ADDR, LS_FLAG_ACK_REQ);
+	ls_frame_set_fcnt(&frame, ++fcnt);
+	zassert_ok(ls_frame_set_payload(&frame, data, sizeof(data)));
+	zassert_ok(ls_frame_encrypt(&frame, test_network_key));
+	ls_frame_set_netid(&frame, ls_get_network_id(g_ctx));
+	zassert_ok(ls_frame_sign(&frame, test_network_key));
+	ls_fake_radio_set_rx(frame.buf, LS_FRAME_SIZE(sizeof(data)), -50, 5);
+	zassert_ok(ls_set_rx_always_on(g_ctx, true));
+	ls_fake_radio_trigger_rx();
+	k_msleep(20);
+}
+
 ZTEST(lora_star_downlink, test_coord_send_bad_args)
 {
-	static const uint8_t big[LS_MAX_PAYLOAD_SIZE + 1];
+	static const uint8_t big[LS_MAX_DOWNLINK_SIZE + 1];
 
 	zassert_equal(ls_coord_send(g_ctx, DL_NODE_ADDR, NULL, 1, NULL, NULL), -EINVAL);
 	zassert_equal(ls_coord_send(g_ctx, DL_NODE_ADDR, big, 0, NULL, NULL), -EINVAL);
@@ -886,27 +947,95 @@ ZTEST(lora_star_downlink, test_ack_carries_queued_downlink)
 	zassert_ok(ls_coord_send(g_ctx, DL_NODE_ADDR, data, sizeof(data), dl_done_cb, NULL));
 	zassert_equal(g_dl_done_calls, 0, "done_cb must wait for the ACK");
 
-	zassert_ok(send_ack(DL_NODE_ADDR));
+	dl_uplink();
 
 	get_sent_frame(&frame, test_network_key);
 	zassert_equal(ls_frame_get_type(&frame), LS_TYPE_ACK);
 	zassert_true(ls_frame_get_flags(&frame) & LS_FLAG_ACK_PENDING);
 	ls_frame_get_payload(&frame, &payload, &len);
-	zassert_equal(len, sizeof(data));
-	zassert_mem_equal(payload, data, sizeof(data));
+	zassert_equal(len, LS_ACK_FCNT_SIZE + sizeof(data));
+	zassert_mem_equal(payload + LS_ACK_FCNT_SIZE, data, sizeof(data));
 	zassert_equal(g_dl_done_calls, 1);
 	zassert_equal(g_dl_done_ret, 0);
 
 	/* Delivered once: the next ACK is a plain one. */
 	ls_fake_radio_reset();
-	zassert_ok(send_ack(DL_NODE_ADDR));
+	dl_uplink();
 	get_sent_frame(&frame, test_network_key);
 	zassert_false(ls_frame_get_flags(&frame) & LS_FLAG_ACK_PENDING);
-	zassert_equal(frame.payload_len, 0);
+	zassert_equal(frame.payload_len, LS_ACK_FCNT_SIZE);
 	zassert_equal(g_dl_done_calls, 1);
 
 	/* And another downlink can be queued. */
 	zassert_ok(ls_coord_send(g_ctx, DL_NODE_ADDR, data, 1, NULL, NULL));
+}
+
+/*
+ * The node missed the ACK carrying the downlink and sends its uplink
+ * again: the copy is acknowledged without the downlink (already taken),
+ * and the next downlink rides on the next new uplink.
+ */
+ZTEST(lora_star_downlink, test_reack_carries_no_downlink)
+{
+	static const uint8_t data[] = {0xD1};
+	static const uint8_t up[] = {0x10};
+	struct ls_frame frame, ack;
+	uint8_t *payload;
+	size_t len;
+
+	ls_frame_build(&frame, LS_TYPE_DATA, DL_NODE_ADDR, LS_COORD_ADDR, LS_FLAG_ACK_REQ);
+	ls_frame_set_fcnt(&frame, 1);
+	zassert_ok(ls_frame_set_payload(&frame, up, sizeof(up)));
+	zassert_ok(ls_frame_encrypt(&frame, test_network_key));
+	ls_frame_set_netid(&frame, ls_get_network_id(g_ctx));
+	zassert_ok(ls_frame_sign(&frame, test_network_key));
+	zassert_ok(ls_set_rx_always_on(g_ctx, true));
+
+	zassert_ok(ls_coord_send(g_ctx, DL_NODE_ADDR, data, sizeof(data), dl_done_cb, NULL));
+	for (int i = 0; i < 2; i++) {
+		ls_fake_radio_reset();
+		ls_fake_radio_set_rx(frame.buf, LS_FRAME_SIZE(sizeof(up)), -50, 5);
+		ls_fake_radio_trigger_rx();
+		k_msleep(20);
+		get_sent_frame(&ack, test_network_key);
+		ls_frame_get_payload(&ack, &payload, &len);
+		zassert_equal(sys_get_le32(payload), 1);
+		if (i == 0) {
+			zassert_true(ls_frame_get_flags(&ack) & LS_FLAG_ACK_PENDING);
+			zassert_equal(len, LS_ACK_FCNT_SIZE + sizeof(data));
+		} else {
+			zassert_false(ls_frame_get_flags(&ack) & LS_FLAG_ACK_PENDING,
+				      "a copy's ACK carries a downlink");
+			zassert_equal(len, LS_ACK_FCNT_SIZE);
+		}
+	}
+	zassert_equal(g_dl_done_calls, 1);
+}
+
+/* A broadcast is not acknowledged, nor are its copies. */
+ZTEST(lora_star_downlink, test_broadcast_not_acknowledged)
+{
+	static const uint8_t data[] = {0xB0};
+	struct ls_frame frame;
+
+	g_ctx->role = LS_ROLE_NODE;
+	ls_set_own_addr(g_ctx, 0x0001);
+	fake_node_session();
+	ls_frame_build(&frame, LS_TYPE_DATA, LS_COORD_ADDR, LS_BCAST_ADDR, LS_FLAG_ACK_REQ);
+	ls_frame_set_fcnt(&frame, 5);
+	zassert_ok(ls_frame_set_payload(&frame, data, sizeof(data)));
+	zassert_ok(ls_frame_encrypt(&frame, test_network_key));
+	ls_frame_set_netid(&frame, ls_get_network_id(g_ctx));
+	zassert_ok(ls_frame_sign(&frame, test_network_key));
+	zassert_ok(ls_set_rx_always_on(g_ctx, true));
+
+	for (int i = 0; i < 2; i++) {
+		ls_fake_radio_set_rx(frame.buf, LS_FRAME_SIZE(sizeof(data)), -50, 5);
+		ls_fake_radio_trigger_rx();
+		k_msleep(20);
+		zassert_is_null(ls_fake_radio_get_tx(NULL), "broadcast copy %d acknowledged", i);
+	}
+	zassert_ok(ls_set_rx_always_on(g_ctx, false));
 }
 
 ZTEST(lora_star_downlink, test_ack_without_session_keeps_downlink)
@@ -914,7 +1043,9 @@ ZTEST(lora_star_downlink, test_ack_without_session_keeps_downlink)
 	static const uint8_t data[] = {0x77};
 
 	zassert_ok(ls_coord_send(g_ctx, DL_NODE_ADDR, data, sizeof(data), dl_done_cb, NULL));
-	zassert_equal(send_ack(0x0777), -ENOTCONN);
+	/* The node's session is gone: its uplink gets no ACK, nor the downlink. */
+	ls_coord_clear_sessions();
+	dl_uplink();
 	zassert_equal(g_dl_done_calls, 0);
 	zassert_equal(ls_coord_send(g_ctx, DL_NODE_ADDR, data, sizeof(data), NULL, NULL), -EBUSY,
 		      "the downlink must still be queued");
@@ -954,11 +1085,12 @@ ZTEST(lora_star_downlink, test_node_delivers_ack_downlink_to_data_cb)
 	ls_frame_set_dst(&ack, 0x0001);
 	ls_frame_set_fcnt(&ack, 1);
 	ls_frame_set_flags(&ack, LS_FLAG_ACK_PENDING);
-	zassert_ok(ls_frame_set_payload(&ack, data, sizeof(data)));
+	/* Acknowledges the uplink, the session's first frame. */
+	ls_test_ack_payload(&ack, 1, data, sizeof(data));
 	zassert_ok(ls_frame_encrypt(&ack, test_network_key));
 	ls_frame_set_netid(&ack, ls_get_network_id(g_ctx));
 	zassert_ok(ls_frame_sign(&ack, test_network_key));
-	ls_fake_radio_set_rx(ack.buf, LS_FRAME_SIZE(sizeof(data)), -50, 5);
+	ls_fake_radio_set_rx(ack.buf, LS_FRAME_SIZE(LS_ACK_FCNT_SIZE + sizeof(data)), -50, 5);
 
 	k_thread_create(&ack_thread, ack_thread_stack, K_THREAD_STACK_SIZEOF(ack_thread_stack),
 			downlink_send_fn, NULL, NULL, NULL,
@@ -1127,7 +1259,7 @@ ZTEST(lora_star_status, test_status_node)
 	struct ls_status status;
 
 	st_become_node();
-	g_ctx->fcnt = 7;
+	g_ctx->_session.tx_fcnt = 7;
 
 	zassert_ok(ls_get_status(g_ctx, &status));
 	zassert_equal(status.role, LS_ROLE_NODE);
@@ -1321,11 +1453,103 @@ ZTEST(lora_star_status, test_replay_counters_per_node)
 
 	st_inject_data(ST_NODE_ADDR, 5, test_network_key);
 	st_inject_data(other, 5, test_network_key); /* same FCNT, other node */
-	st_inject_data(other, 3, test_network_key); /* below that node's own */
+	st_inject_data(other, 5, test_network_key); /* again: a replay */
 
 	ls_get_stats(g_ctx, &stats);
 	zassert_equal(atomic_get(&st_data_calls), 2);
 	zassert_equal(stats.rx_replays, 1, "got %u", stats.rx_replays);
+}
+
+/*
+ * A frame below the highest accepted, not seen yet, is accepted once (a
+ * retransmission overtaken by frames sent meanwhile), up to 31 below.
+ */
+ZTEST(lora_star_status, test_replay_window)
+{
+	static const uint8_t eui[LS_DEV_EUI_SIZE] = {0x5A, 0x0D, 0x02, 0x03,
+						     0x04, 0x05, 0x06, 0x07};
+	const uint16_t node = 0x000D;
+	struct ls_stats stats;
+
+	g_ctx->role = LS_ROLE_COORDINATOR;
+	ls_set_own_addr(g_ctx, LS_COORD_ADDR);
+	ls_set_network_key(g_ctx, test_network_key);
+	zassert_equal(ls_coord_add_node(g_ctx, eui, node, NULL), node);
+	ls_coord_set_session(node, test_network_key);
+	atomic_clear(&st_data_calls);
+	zassert_not_null(ls_register_data_cb(g_ctx, LS_BCAST_ADDR, count_data_cb, NULL));
+
+	st_inject_data(node, 40, test_network_key);
+	st_inject_data(node, 38, test_network_key); /* overtaken: accepted */
+	st_inject_data(node, 9, test_network_key);  /* 31 below: accepted */
+	st_inject_data(node, 38, test_network_key); /* seen: replay */
+	st_inject_data(node, 8, test_network_key);  /* 32 below: replay */
+	st_inject_data(node, 41, test_network_key);
+	st_inject_data(node, 9, test_network_key); /* out of the window now */
+
+	ls_get_stats(g_ctx, &stats);
+	zassert_equal(atomic_get(&st_data_calls), 4, "got %ld", atomic_get(&st_data_calls));
+	zassert_equal(stats.rx_replays, 3, "got %u", stats.rx_replays);
+}
+
+/*
+ * A retransmission of an acknowledged DATA (its sender missed the ACK) is
+ * acknowledged again, naming the same frame, but not delivered again; a
+ * few times only.
+ */
+ZTEST(lora_star_status, test_duplicate_reacknowledged)
+{
+	static const uint8_t eui[LS_DEV_EUI_SIZE] = {0x5A, 0x10, 0x02, 0x03,
+						     0x04, 0x05, 0x06, 0x07};
+	const uint16_t node = 0x0010;
+	static const uint8_t data[] = {0x42};
+	struct ls_frame frame, ack;
+	struct ls_stats stats;
+	const uint8_t *tx;
+	uint32_t len;
+	uint8_t *payload;
+	size_t plen;
+
+	g_ctx->role = LS_ROLE_COORDINATOR;
+	ls_set_own_addr(g_ctx, LS_COORD_ADDR);
+	ls_set_network_key(g_ctx, test_network_key);
+	zassert_equal(ls_coord_add_node(g_ctx, eui, node, NULL), node);
+	ls_coord_set_session(node, test_network_key);
+	atomic_clear(&st_data_calls);
+	zassert_not_null(ls_register_data_cb(g_ctx, LS_BCAST_ADDR, count_data_cb, NULL));
+
+	ls_frame_build(&frame, LS_TYPE_DATA, node, LS_COORD_ADDR, LS_FLAG_ACK_REQ);
+	ls_frame_set_fcnt(&frame, 3);
+	zassert_ok(ls_frame_set_payload(&frame, data, sizeof(data)));
+	zassert_ok(ls_frame_encrypt(&frame, test_network_key));
+	ls_frame_set_netid(&frame, ls_get_network_id(g_ctx));
+	zassert_ok(ls_frame_sign(&frame, test_network_key));
+
+	for (int i = 0; i < 2 + LS_MAX_REACKS; i++) {
+		ls_fake_radio_reset();
+		ls_fake_radio_set_rx(frame.buf, LS_FRAME_SIZE(sizeof(data)), -50, 5);
+		ls_fake_radio_trigger_rx();
+		k_msleep(50);
+
+		tx = ls_fake_radio_get_tx(&len);
+		if (i > LS_MAX_REACKS) {
+			zassert_is_null(tx, "acknowledged again and again");
+			break;
+		}
+		zassert_not_null(tx, "copy %d not acknowledged", i);
+		ls_frame_init(&ack);
+		memcpy(ack.buf, tx, len);
+		ack.payload_len = len - LS_OVERHEAD_SIZE;
+		zassert_ok(ls_frame_check_signature(&ack, test_network_key));
+		zassert_ok(ls_frame_decrypt(&ack, test_network_key));
+		ls_frame_get_payload(&ack, &payload, &plen);
+		zassert_equal(sys_get_le32(payload), 3);
+	}
+
+	ls_get_stats(g_ctx, &stats);
+	zassert_equal(atomic_get(&st_data_calls), 1, "delivered %ld times",
+		      atomic_get(&st_data_calls));
+	zassert_equal(stats.rx_dup_reacked, LS_MAX_REACKS);
 }
 
 /*
@@ -1763,10 +1987,11 @@ ZTEST(lora_star_requests, test_stale_timeout_ignored)
 
 	ls_frame_build(&ack, LS_TYPE_ACK, LS_COORD_ADDR, 0x0001, 0);
 	ls_frame_set_fcnt(&ack, 1);
+	ls_test_ack_payload(&ack, 1, NULL, 0);
 	zassert_ok(ls_frame_encrypt(&ack, test_network_key));
 	ls_frame_set_netid(&ack, ls_get_network_id(g_ctx));
 	zassert_ok(ls_frame_sign(&ack, test_network_key));
-	ls_fake_radio_set_rx(ack.buf, LS_FRAME_SIZE(0), -50, 5);
+	ls_fake_radio_set_rx(ack.buf, LS_FRAME_SIZE(LS_ACK_FCNT_SIZE), -50, 5);
 	ls_fake_radio_trigger_rx();
 
 	k_msleep(40); /* the window ends: its timeout is queued */

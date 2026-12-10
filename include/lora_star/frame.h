@@ -104,6 +104,18 @@ enum ls_frame_type {
 #define LS_MAX_PAYLOAD_SIZE (LS_MAX_FRAME_SIZE - LS_OVERHEAD_SIZE)
 
 /**
+ * Copies of a frame (a sender's retries) a receiver acknowledges again,
+ * at most: bounds what replaying a frame makes it send. Senders retry at
+ * most this many times (CONFIG_LORA_STAR_TX_MAX_RETRIES).
+ */
+#define LS_MAX_REACKS 7U
+
+/** An ACK's payload starts with the FCNT of the frame it acknowledges (LE). */
+#define LS_ACK_FCNT_SIZE     4U
+/** Largest downlink an ACK carries, after the acknowledged FCNT. */
+#define LS_MAX_DOWNLINK_SIZE (LS_MAX_PAYLOAD_SIZE - LS_ACK_FCNT_SIZE)
+
+/**
  * @brief Compute the total frame size for a given payload length (compile-time macro).
  *
  * @param payload_len Length of the application payload in bytes.
@@ -127,6 +139,8 @@ struct ls_frame {
 	size_t payload_len;             /**< Application payload length in bytes */
 	/** RSSI of the received frame in dBm (negative). */
 	int16_t rssi;
+	/** When the frame was received (k_uptime_get()), 0 if not received. */
+	int64_t rx_time;
 };
 
 /**

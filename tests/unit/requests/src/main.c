@@ -16,6 +16,7 @@
 #include <zephyr/ztest.h>
 #include <zephyr/drivers/lora.h>
 #include "ls_fake_radio.h"
+#include "ls_test_frames.h"
 
 #include <lora_star/lora_star.h>
 #include <lora_star/frame.h>
@@ -123,9 +124,7 @@ static void requests_before(void *fixture)
 	ls_set_network_key(g_ctx, test_key);
 	zassert_ok(ls_set_rx_always_on(g_ctx, false));
 	zassert_false(ls_fake_radio_rx_armed());
-	g_ctx->_session.active = true;
-	g_ctx->_session.rx_fcnt = 0;
-	memcpy(g_ctx->_session.key, test_key, LS_NETWORK_KEY_SIZE);
+	ls_session_start(&g_ctx->_session, test_key);
 
 	ls_reset_stats(g_ctx);
 	done_ret = 1;
@@ -150,12 +149,15 @@ static void requests_after(void *fixture)
 	zassert_ok(ls_call_sync(g_ctx, noop_fn, NULL));
 }
 
-/* Every attempt is a new frame: a new FCNT, so the coordinator accepts it. */
+/*
+ * Every attempt is the same frame, with the same FCNT: the coordinator
+ * delivers it once, and its ACK names it, whichever attempt it answers.
+ */
 ZTEST(requests, test_retries_then_timeout)
 {
 	static const uint8_t data[] = {0x01};
 	struct ls_stats stats;
-	uint32_t fcnt0 = g_ctx->fcnt;
+	uint32_t fcnt0 = g_ctx->_session.tx_fcnt;
 
 	zassert_equal(ls_send_data_ack(g_ctx, LS_COORD_ADDR, data, sizeof(data)), -ETIMEDOUT);
 
@@ -164,8 +166,8 @@ ZTEST(requests, test_retries_then_timeout)
 	zassert_equal(stats.tx_retries, CONFIG_LORA_STAR_TX_MAX_RETRIES);
 	zassert_equal(stats.tx_timeouts, 1);
 
-	zassert_equal(g_ctx->fcnt, fcnt0 + 1 + CONFIG_LORA_STAR_TX_MAX_RETRIES);
-	zassert_equal(ls_frame_get_fcnt(&last_sent), g_ctx->fcnt, "last attempt, last FCNT");
+	zassert_equal(g_ctx->_session.tx_fcnt, fcnt0 + 1, "one counter for all attempts");
+	zassert_equal(ls_frame_get_fcnt(&last_sent), fcnt0 + 1, "the last attempt keeps it");
 }
 
 static int cancel_sync_fn(struct ls_ctx *ctx, void *arg)
@@ -222,10 +224,11 @@ ZTEST(requests, test_rx_only_in_window)
 
 	ls_frame_build(&ack, LS_TYPE_ACK, LS_COORD_ADDR, 0x0001, 0);
 	ls_frame_set_fcnt(&ack, 1);
+	ls_test_ack_payload(&ack, ls_frame_get_fcnt(&last_sent), NULL, 0);
 	zassert_ok(ls_frame_encrypt(&ack, test_key));
 	ls_frame_set_netid(&ack, ls_get_network_id(g_ctx));
 	zassert_ok(ls_frame_sign(&ack, test_key));
-	ls_fake_radio_set_rx(ack.buf, LS_FRAME_SIZE(0), -50, 5);
+	ls_fake_radio_set_rx(ack.buf, LS_FRAME_SIZE(LS_ACK_FCNT_SIZE), -50, 5);
 	ls_fake_radio_trigger_rx();
 	k_msleep(10);
 
@@ -251,12 +254,6 @@ ZTEST(requests, test_rx_off_in_backoff_and_after_timeout)
 	zassert_false(ls_fake_radio_rx_armed(), "RX off after the timeout");
 }
 
-static int send_ack_fn(struct ls_ctx *ctx, void *arg)
-{
-	ARG_UNUSED(arg);
-	return ls_send_ack(ctx, LS_COORD_ADDR);
-}
-
 /* A frame sent in a response window: the request keeps listening. */
 ZTEST(requests, test_tx_in_window_keeps_listening)
 {
@@ -264,7 +261,9 @@ ZTEST(requests, test_tx_in_window_keeps_listening)
 	k_msleep(10);
 	zassert_true(ls_fake_radio_rx_armed());
 
-	zassert_ok(ls_call_sync(g_ctx, send_ack_fn, NULL));
+	zassert_ok(
+		ls_send_data_async(g_ctx, LS_COORD_ADDR, (const uint8_t[]){0x01}, 1, NULL, NULL));
+	zassert_ok(ls_call_sync(g_ctx, noop_fn, NULL));
 	zassert_equal(sends, 2);
 	zassert_false(rx_armed_at_tx, "RX stopped to transmit");
 	zassert_true(ls_fake_radio_rx_armed(), "still waiting for the response");
@@ -435,7 +434,57 @@ ZTEST(requests, test_stale_ack_does_not_complete_next_request)
 	zassert_equal(done_ret, 0);
 }
 
-/* Fails until ACKs name the frame they acknowledge (B4). */
-ZTEST_EXPECT_FAIL(requests, test_stale_ack_does_not_complete_next_request);
+/*
+ * The ACK of the first attempt arrives after its window, during the backoff
+ * (the radio always on): it names the request's frame, so it ends the
+ * request; no retry is sent.
+ */
+ZTEST(requests, test_ack_during_backoff_completes)
+{
+	static const uint8_t data[] = {0x01};
+	uint32_t window = ls_resp_window_ms(g_ctx, sizeof(data), LS_MAX_PAYLOAD_SIZE);
+
+	zassert_ok(ls_set_rx_always_on(g_ctx, true));
+	zassert_ok(ls_send_data_ack_async(g_ctx, LS_COORD_ADDR, data, sizeof(data), done_cb, NULL));
+	k_msleep(window + 2);
+	zassert_equal(sends, 1, "retried before the backoff ended");
+	zassert_equal(atomic_get(&done_calls), 0);
+
+	inject_ack(1, ls_frame_get_fcnt(&last_sent));
+	zassert_equal(atomic_get(&done_calls), 1, "the ACK did not end the request");
+	zassert_equal(done_ret, 0);
+	k_msleep(BACKOFF_MAX_MS + 10);
+	zassert_equal(sends, 1, "sent again after its ACK");
+	zassert_ok(ls_set_rx_always_on(g_ctx, false));
+}
+
+static int rejoin_fn(struct ls_ctx *ctx, void *arg)
+{
+	static const uint8_t new_key[LS_NETWORK_KEY_SIZE] = {0xA5, 0x5A};
+
+	ARG_UNUSED(arg);
+	ls_session_start(&ctx->_session, new_key);
+	ctx->_session.tx_fcnt = 10;
+	return 0;
+}
+
+/* A rejoin between two attempts: the retry takes the new session's counter. */
+ZTEST(requests, test_retry_after_rejoin_new_counter)
+{
+	static const uint8_t data[] = {0x01};
+
+	zassert_ok(ls_send_data_ack_async(g_ctx, LS_COORD_ADDR, data, sizeof(data), done_cb, NULL));
+	k_msleep(10);
+	zassert_equal(sends, 1);
+	zassert_ok(ls_call_sync(g_ctx, rejoin_fn, NULL));
+
+	for (int i = 0; i < 100 && sends < 2; i++) {
+		k_msleep(10);
+	}
+	zassert_equal(sends, 2, "no retry");
+	zassert_equal(ls_frame_get_fcnt(&last_sent), 11, "retry sent with fcnt %u",
+		      ls_frame_get_fcnt(&last_sent));
+	zassert_ok(ls_call_sync(g_ctx, cancel_sync_fn, NULL));
+}
 
 ZTEST_SUITE(requests, NULL, requests_setup, requests_before, requests_after, NULL);

@@ -25,6 +25,7 @@
 #include <zephyr/sys/byteorder.h>
 #include <zephyr/ztest.h>
 #include "ls_fake_radio.h"
+#include "ls_test_frames.h"
 
 #include <lora_star/lora_star.h>
 #include <lora_star/coord.h>
@@ -332,7 +333,8 @@ static void fuzz(uint16_t peer, uint16_t own)
 	/* Each frame the thread got was rejected, or handed to the handlers. */
 	processed = st.rx_frames - st.rx_queue_full;
 	counted = atomic_get(&dispatched) + st.rx_no_session + st.rx_mic_errors + st.rx_replays +
-		  st.rx_bad_version + st.rx_foreign_net + st.rx_not_mine;
+		  st.rx_bad_version + st.rx_foreign_net + st.rx_not_mine + st.rx_bad_payload +
+		  st.rx_dup_reacked;
 	/* The recovery handler of a node comes first: what it fails on stops there. */
 	if (!ls_is_coordinator(g_ctx)) {
 		counted += st.rx_handler_errors;
@@ -565,9 +567,7 @@ static int node_install_session(struct ls_ctx *ctx, void *arg)
 {
 	ARG_UNUSED(arg);
 	ls_set_own_addr(ctx, NODE_ADDR);
-	ctx->_session.active = true;
-	ctx->_session.rx_fcnt = 0;
-	memcpy(ctx->_session.key, session_key, LS_NETWORK_KEY_SIZE);
+	ls_session_start(&ctx->_session, session_key);
 	return 0;
 }
 
@@ -611,10 +611,12 @@ ZTEST(fuzz_rx, test_node)
 
 	ls_frame_build(&ack, LS_TYPE_ACK, LS_COORD_ADDR, NODE_ADDR, 0);
 	ls_frame_set_fcnt(&ack, ++peer_fcnt);
+	/* The uplink is the new session's first frame. */
+	ls_test_ack_payload(&ack, 1, NULL, 0);
 	zassert_ok(ls_frame_encrypt(&ack, session_key));
 	ls_frame_set_netid(&ack, ls_get_network_id(g_ctx));
 	zassert_ok(ls_frame_sign(&ack, session_key));
-	ls_fake_radio_set_rx(ack.buf, LS_FRAME_SIZE(0), -40, 5);
+	ls_fake_radio_set_rx(ack.buf, LS_FRAME_SIZE(LS_ACK_FCNT_SIZE), -40, 5);
 	ls_fake_radio_trigger_rx();
 
 	zassert_ok(k_sem_take(&send_sem, K_SECONDS(5)), "uplink never ended");

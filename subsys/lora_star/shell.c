@@ -525,6 +525,9 @@ static int cmd_stats(const struct shell *sh, size_t argc, char **argv)
 	shell_print(sh, "rx_bad_version: %u", s.rx_bad_version);
 	shell_print(sh, "rx_foreign_net: %u", s.rx_foreign_net);
 	shell_print(sh, "rx_not_mine: %u", s.rx_not_mine);
+	shell_print(sh, "rx_bad_payload: %u", s.rx_bad_payload);
+	shell_print(sh, "rx_dup_reacked: %u", s.rx_dup_reacked);
+	shell_print(sh, "tx_ack_late: %u", s.tx_ack_late);
 	return done(sh);
 }
 
@@ -841,35 +844,28 @@ static int cmd_send(const struct shell *sh, size_t argc, char **argv)
 	return done(sh);
 }
 
-static int ack_sync_fn(struct ls_ctx *ctx, void *arg)
+#ifdef CONFIG_LORA_STAR_SHELL_DEBUG
+static int auto_ack_sync_fn(struct ls_ctx *ctx, void *arg)
 {
-	return ls_send_ack(ctx, (uint16_t)POINTER_TO_UINT(arg));
+	return ls_set_auto_ack(ctx, arg != NULL);
 }
 
+/* Received DATA is acknowledged by the stack; "ack off" stops it, to test timeouts. */
 static int cmd_ack(const struct shell *sh, size_t argc, char **argv)
 {
-	uint16_t dst;
-	int ret;
+	bool on;
 
 	use_shell(sh);
 
-	if (argc != 2) {
-		return fail(sh, -EINVAL, "usage: ack <dst>");
+	if (argc != 2 || (strcmp(argv[1], "on") != 0 && strcmp(argv[1], "off") != 0)) {
+		return fail(sh, -EINVAL, "usage: ack on|off");
 	}
-	if (parse_addr(argv[1], &dst) < 0) {
-		return fail(sh, -EINVAL, "bad destination address");
-	}
-
-	/* In the LoRa Star thread, like every other transmission. */
-	ret = ls_call_sync(ls_get_ctx(), ack_sync_fn, UINT_TO_POINTER(dst));
-	if (ret == -ENOTCONN) {
-		return fail(sh, ret, "no session with the destination");
-	} else if (ret < 0) {
-		return fail(sh, ret, "cannot send the ACK");
-	}
-
+	on = strcmp(argv[1], "on") == 0;
+	(void)ls_call_sync(ls_get_ctx(), auto_ack_sync_fn, on ? (void *)1 : NULL);
+	shell_print(sh, "ack: %s", on ? "on" : "off");
 	return done(sh);
 }
+#endif /* CONFIG_LORA_STAR_SHELL_DEBUG */
 
 #ifdef CONFIG_LORA_STAR_COORDINATOR
 static void on_downlink_done(int ret, void *user_data)
@@ -880,7 +876,7 @@ static void on_downlink_done(int ret, void *user_data)
 static int cmd_downlink(const struct shell *sh, size_t argc, char **argv)
 {
 	struct ls_ctx *ctx = ls_get_ctx();
-	uint8_t data[LS_MAX_PAYLOAD_SIZE];
+	uint8_t data[LS_MAX_DOWNLINK_SIZE];
 	unsigned int id;
 	uint16_t dst;
 	int len, ret;
@@ -1089,10 +1085,11 @@ SHELL_STATIC_SUBCMD_SET_CREATE(
 			       cmd_session),
 	LS_CMD(send, "<dst> <hex> [ack]: send a DATA frame, optionally requesting an ACK",
 	       cmd_send),
-	LS_CMD(ack, "<dst>: send an ACK", cmd_ack),
-	LS_COND_CMD(CONFIG_LORA_STAR_COORDINATOR, downlink,
-		    "<addr> <hex>: queue a downlink for the node's next ACK", cmd_downlink)
-		LS_CMD(rx, "[on|off]: keep the radio receiving", cmd_rx),
+	LS_COND_CMD(CONFIG_LORA_STAR_SHELL_DEBUG, ack,
+		    "on|off: acknowledge received DATA (default), or not", cmd_ack)
+		LS_COND_CMD(CONFIG_LORA_STAR_COORDINATOR, downlink,
+			    "<addr> <hex>: queue a downlink for the node's next ACK", cmd_downlink)
+			LS_CMD(rx, "[on|off]: keep the radio receiving", cmd_rx),
 	LS_COND_CMD(CONFIG_LORA_STAR_COORDINATOR, nodes, NODES_HELP, cmd_nodes)
 		LS_CMD(stats, "[reset]: traffic counters", cmd_stats),
 	LS_COND_CMD(CONFIG_LORA_STAR_SHELL_DEBUG, raw,

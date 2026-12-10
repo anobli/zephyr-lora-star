@@ -129,10 +129,10 @@ void ls_coord_clear_sessions(void);
 bool ls_coord_notify_allowed(uint16_t short_addr);
 
 /**
- * @brief Take the downlink queued for a node (used by @ref ls_send_ack()).
+ * @brief Take the downlink queued for a node (used to acknowledge its uplink).
  *
  * @param short_addr Node the ACK goes to.
- * @param buf        Receives the payload; @ref LS_MAX_PAYLOAD_SIZE bytes.
+ * @param buf        Receives the payload; @ref LS_MAX_DOWNLINK_SIZE bytes.
  * @param len        Receives the payload length.
  * @param done_cb    Receives the completion callback.
  * @param user_data  Receives its argument.
@@ -166,7 +166,7 @@ static inline bool ls_coord_notify_allowed(uint16_t short_addr)
 	return false;
 }
 
-/* Coordinator role not built — never called by ls_send_ack(), but keeps it
+/* Coordinator role not built — never called by the ACK path, but keeps it
  * free of #ifdef.
  */
 static inline bool ls_coord_take_downlink(uint16_t short_addr, uint8_t *buf, size_t *len,

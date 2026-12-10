@@ -26,8 +26,8 @@
  *   STATS_S the coordinator logs lifetime error% and retry%.
  *
  * Node behaviour:
- *   Stays in continuous RX.  Calls ls_send_ack() for every DATA frame
- *   carrying LS_FLAG_ACK_REQ, and toggles led0 (if present) on every DATA
+ *   Stays in continuous RX.  The stack acknowledges every DATA frame
+ *   carrying LS_FLAG_ACK_REQ; the node toggles led0 (if present) on every DATA
  *   frame received — a visual "still in range" indicator for range testing
  *   without a serial console.
  *
@@ -279,14 +279,11 @@ static __maybe_unused void node_pairing_done(struct ls_ctx *ctx, int result, con
 
 static int node_on_recv(struct ls_ctx *ctx, struct ls_frame *frame, void *user_data)
 {
-	uint8_t flags;
-
+	ARG_UNUSED(ctx);
+	ARG_UNUSED(frame);
 	ARG_UNUSED(user_data);
 
-	flags = ls_frame_get_flags(frame);
-	if (flags & LS_FLAG_ACK_REQ) {
-		ls_send_ack(ctx, ls_frame_get_src(frame));
-	}
+	/* The stack acknowledges the frame once this returns. */
 
 #if HAVE_STATUS_LED
 	gpio_pin_toggle_dt(&status_led);
@@ -323,7 +320,7 @@ static int node_init(const struct device *lora_dev)
 	/*
 	 * The node stays in continuous RX so it can receive coordinator
 	 * downlinks at any time.  RX is stopped and restarted around each
-	 * transmission (e.g. by ls_send_ack()).
+	 * transmission (e.g. its ACKs).
 	 */
 	ls_register_data_cb(g_ctx, LS_BCAST_ADDR, node_on_recv, NULL);
 	ret = ls_set_rx_always_on(g_ctx, true);

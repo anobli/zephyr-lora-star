@@ -14,6 +14,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stddef.h>
+#include <string.h>
 #include <zephyr/device.h>
 #include <zephyr/kernel.h>
 #include <zephyr/sys/slist.h>
@@ -45,6 +46,10 @@ struct ls_frame_filter {
  *
  * Invoked from the LoRa Star thread when a received frame matches a registered
  * filter.  The callback must not block for long.
+ *
+ * The sender's ACK tells that the frame was received, whatever this returns.
+ * A result it must know is sent back in a frame of its own: e.g. a node that
+ * drives a valve sends the state the valve is in.
  *
  * @param ctx        LoRa Star context.
  * @param frame      Received frame.  Valid only for the duration of the call.
@@ -101,7 +106,10 @@ struct ls_stats {
 	uint32_t rx_no_session;
 	/** DATA/ACK frames dropped: MIC check or decryption failed. */
 	uint32_t rx_mic_errors;
-	/** DATA/ACK frames dropped: frame counter not above the last one. */
+	/**
+	 * DATA/ACK frames dropped as replays: their counter was already seen,
+	 * or is too far below the highest (see @ref ls_session::rx_window).
+	 */
 	uint32_t rx_replays;
 	/** Frames dropped because the LoRa Star event queue was full. */
 	uint32_t rx_queue_full;
@@ -113,6 +121,12 @@ struct ls_stats {
 	uint32_t rx_foreign_net;
 	/** DATA/ACK frames dropped: addressed to another device. */
 	uint32_t rx_not_mine;
+	/** ACK frames dropped: no acknowledged frame counter in their payload. */
+	uint32_t rx_bad_payload;
+	/** Retransmitted DATA acknowledged again, not delivered again. */
+	uint32_t rx_dup_reacked;
+	/** ACKs not sent: too late for the sender's window. */
+	uint32_t tx_ack_late;
 };
 
 /**
@@ -126,8 +140,23 @@ struct ls_stats {
 struct ls_session {
 	/** Session key; valid only while @c active is true. */
 	uint8_t key[LS_NETWORK_KEY_SIZE];
-	/** Counter of the last frame accepted from the peer; 0 after a join. */
+	/** Highest counter of the frames accepted from the peer; 0 after a join. */
 	uint32_t rx_fcnt;
+	/**
+	 * Frames accepted below @c rx_fcnt: bit n set if rx_fcnt - n was
+	 * (bit 0: rx_fcnt itself). A frame up to 31 below the highest is
+	 * accepted once: a retransmission keeps its counter, and frames sent
+	 * meanwhile (ACKs) may have overtaken it.
+	 */
+	uint32_t rx_window;
+	/** Counter of the last DATA accepted from the peer with ACK_REQ. */
+	uint32_t last_req_fcnt;
+	/** ACKs sent again for @c last_req_fcnt (its copies), up to LS_MAX_REACKS. */
+	uint8_t reacks;
+	/** Counter of the last frame sent to the peer; 0 after a join. */
+	uint32_t tx_fcnt;
+	/** Differs for every session started (never 0): see ls_session_start(). */
+	uint32_t gen;
 	/** True once the join handshake completed. */
 	bool active;
 };
@@ -177,12 +206,11 @@ struct ls_ctx {
 	/** @endcond */
 
 	/**
-	 * Monotonic TX frame counter, stamped as FCNT on every transmitted frame.
+	 * Counter of the last frame sent outside a session (PAIR_ACCEPT,
+	 * JOIN_ACCEPT).  The frames of a session use the session's own
+	 * counter, @ref ls_session::tx_fcnt.
 	 *
-	 * Session-scoped RAM state, not persisted: reset to 0 every time the
-	 * join handshake (see lora_star/join.h) establishes a fresh session
-	 * key.  Replay protection comes from the session key being new each
-	 * time, not from FCNT surviving a reboot.
+	 * RAM only: 0 at boot, and again each time a node joins.
 	 */
 	uint32_t fcnt;
 
@@ -376,7 +404,10 @@ struct ls_status {
 	 * or waiting for its turn.
 	 */
 	bool busy;
-	/** Counter of the last frame sent (see @ref ls_ctx::fcnt). */
+	/**
+	 * Counter of the last frame sent: to the coordinator, on a node with
+	 * a session; else outside sessions (see @ref ls_ctx::fcnt).
+	 */
 	uint32_t fcnt;
 	/** Coordinator: nodes in the node table; 0 on a node. */
 	uint16_t nodes;
@@ -603,21 +634,6 @@ struct ls_frame_handler *ls_register_data_cb(struct ls_ctx *ctx, uint16_t dst, l
  * @param handler  Pointer returned by @ref ls_register_frame_cb().
  */
 void ls_unregister_frame_cb(struct ls_ctx *ctx, struct ls_frame_handler *handler);
-
-/**
- * @brief Send an ACK frame to the given destination.
- *
- * Used by the coordinator (or a peer) to acknowledge a DATA frame that was
- * sent with @ref LS_FLAG_ACK_REQ.  The MAC layer stamps SRC and FCNT and
- * authenticates the frame with AES-CMAC using @p dst's current session key.
- * Call from the LoRa Star thread (e.g. a frame handler).
- *
- * @param ctx  LoRa Star context.
- * @param dst  Destination short address (usually the node that sent the DATA).
- * @return 0 on success, -ENOTCONN if @p dst has no active session,
- *         negative errno on other failures.
- */
-int ls_send_ack(struct ls_ctx *ctx, uint16_t dst);
 
 /**
  * @brief Send a DATA frame without waiting for an acknowledgement.

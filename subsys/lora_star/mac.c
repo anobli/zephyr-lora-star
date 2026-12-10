@@ -113,12 +113,13 @@ int ls_mac_send(struct ls_ctx *ctx, struct ls_frame *frame, const uint8_t *key)
 	ls_frame_set_netid(frame,
 			   type == LS_TYPE_PAIR_REQ ? LS_NETID_NONE : ls_get_network_id(ctx));
 
-	if (type == LS_TYPE_DATA || type == LS_TYPE_ACK || type == LS_TYPE_PAIR_ACCEPT ||
-	    type == LS_TYPE_JOIN_ACCEPT) {
+	if ((type == LS_TYPE_DATA || type == LS_TYPE_ACK || type == LS_TYPE_PAIR_ACCEPT ||
+	     type == LS_TYPE_JOIN_ACCEPT) &&
+	    ls_frame_get_fcnt(frame) == 0) {
 		/*
-		 * Pre-increment: FCNT values start at 1, never 0, so the first
-		 * frame of a fresh session (rx_fcnt = 0) is always
-		 * accepted by the strict "fcnt > rx_fcnt" check.
+		 * Unless the caller stamped it (from a session's counter).
+		 * Pre-increment: FCNT values start at 1, never 0, which no
+		 * session accepts.
 		 */
 		ls_frame_set_fcnt(frame, ++ctx->fcnt);
 	}
@@ -249,6 +250,7 @@ static void ls_mac_recv_cb(const struct device *dev, uint8_t *data, uint16_t siz
 	ls_frame_init(&ev.rx);
 	ev.type = LS_EVENT_RX;
 	ev.rx.rssi = rssi;
+	ev.rx.rx_time = k_uptime_get();
 	ev.rx.payload_len = size - LS_OVERHEAD_SIZE;
 	memcpy(ev.rx.buf, data, size);
 

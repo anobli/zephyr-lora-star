@@ -179,7 +179,11 @@ config LORA_STAR_ACK_GUARD_MS
 
 config LORA_STAR_TX_MAX_RETRIES
 	int "Maximum uplink retries before reporting failure"
+	range 0 7
 	default 3
+	help
+	  At most 7: a receiver acknowledges up to LS_MAX_REACKS copies
+	  of a frame.
 
 config LORA_STAR_TX_RETRY_BACKOFF_MS
 	int "Base backoff between retries (ms); uniform jitter [0,base) added"

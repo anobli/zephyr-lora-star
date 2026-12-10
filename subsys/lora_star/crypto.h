@@ -87,7 +87,8 @@ int ls_crypto_netid(const uint8_t key[LS_NETWORK_KEY_SIZE], uint16_t *netid);
  *
  * The CTR nonce is derived deterministically as FCNT (4B LE) || SRC (2B LE) || 0x00…(10B).
  * The nonce does not need to be secret; it only needs to be unique per (key, frame),
- * which is guaranteed by FCNT monotonicity.  Must be called before ls_frame_sign()
+ * which FCNT guarantees: each new frame of a session gets the next value, and a
+ * retransmission the same payload with the same value.  Must be called before ls_frame_sign()
  * to honour encrypt-then-MAC ordering.
  * @param frame Pointer to the frame.
  * @param key   16-byte session key.

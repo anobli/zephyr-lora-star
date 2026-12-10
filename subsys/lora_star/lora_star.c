@@ -7,6 +7,7 @@
 
 #include <psa/crypto.h>
 #include <zephyr/sys/util.h>
+#include <zephyr/sys/byteorder.h>
 #include <mbedtls/constant_time.h>
 #include <zephyr/kernel.h>
 #include <zephyr/random/random.h>
@@ -79,6 +80,13 @@ struct ls_request {
 	uint32_t gen;
 	/** The request, as queued: its frame is sent again on each attempt. */
 	struct ls_event tx;
+	/**
+	 * Frame counter of every attempt (0 until the first): the response
+	 * names it. Stamped again only if the session changed meanwhile
+	 * (@c sess_gen).
+	 */
+	uint32_t fcnt;
+	uint32_t sess_gen;
 };
 
 static struct ls_request ls_req;
@@ -475,15 +483,37 @@ uint32_t ls_resp_window_ms(struct ls_ctx *ctx, size_t sent_len, size_t resp_len)
 
 static struct ls_session *ls_session_get(struct ls_ctx *ctx, uint16_t peer);
 
+void ls_session_start(struct ls_session *session, const uint8_t key[LS_NETWORK_KEY_SIZE])
+{
+	static atomic_t last_gen;
+	atomic_val_t gen;
+
+	do {
+		gen = atomic_inc(&last_gen) + 1;
+	} while ((uint32_t)gen == 0);
+
+	memset(session, 0, sizeof(*session));
+	memcpy(session->key, key, LS_NETWORK_KEY_SIZE);
+	session->gen = (uint32_t)gen;
+	session->active = true;
+}
+
 /*
  * Send the frame of a TX event, signed (and encrypted) with its key: the
  * one given, or, resolved now, its destination's session key.
+ *
+ * *fcnt: the frame counter to send it with, 0 for a new one; returns the
+ * one it was sent with. A frame sent with a session takes the session's
+ * next counter, the session recorded in *sess_gen (if not NULL): a request
+ * sends its frame again with the same counter, unless the session changed.
  */
-static int ls_transmit(struct ls_ctx *ctx, const struct ls_event *ev)
+static int ls_transmit(struct ls_ctx *ctx, const struct ls_event *ev, uint32_t *fcnt,
+		       uint32_t *sess_gen)
 {
 	/* A copy: ls_mac_send() stamps it, and a request is sent again. */
 	struct ls_frame frame = ev->tx.frame;
 	const uint8_t *key = ev->tx.key;
+	int ret;
 
 	if (ev->tx.use_session) {
 		struct ls_session *session = ls_session_get(ctx, ls_frame_get_dst(&frame));
@@ -492,9 +522,19 @@ static int ls_transmit(struct ls_ctx *ctx, const struct ls_event *ev)
 			return -ENOTCONN;
 		}
 		key = session->key;
+		/* A retry after a rejoin takes a counter of the new session. */
+		if (*fcnt == 0 || sess_gen == NULL || *sess_gen != session->gen) {
+			*fcnt = ++session->tx_fcnt;
+			if (sess_gen != NULL) {
+				*sess_gen = session->gen;
+			}
+		}
 	}
 
-	return ls_mac_send(ctx, &frame, key);
+	ls_frame_set_fcnt(&frame, *fcnt);
+	ret = ls_mac_send(ctx, &frame, key);
+	*fcnt = ls_frame_get_fcnt(&frame);
+	return ret;
 }
 
 /* End the request in flight and report ret to its sender. */
@@ -523,7 +563,7 @@ static void ls_request_send_attempt(struct ls_ctx *ctx, struct ls_request *rq)
 	/* Before: the radio receives again as soon as the frame is sent. */
 	ctx->_rx_listen = true;
 
-	ret = ls_transmit(ctx, &rq->tx);
+	ret = ls_transmit(ctx, &rq->tx, &rq->fcnt, &rq->sess_gen);
 	if (ret < 0) {
 		ls_request_finish(ctx, rq, ret);
 		return;
@@ -538,6 +578,7 @@ static void ls_request_start(struct ls_ctx *ctx, struct ls_request *rq, const st
 {
 	rq->tx = *ev;
 	rq->retries_left = CONFIG_LORA_STAR_TX_MAX_RETRIES;
+	rq->fcnt = 0;
 	/*
 	 * An ACK from the coordinator may carry a downlink (ls_coord_send()),
 	 * so a node waits long enough to receive the largest one.
@@ -566,7 +607,7 @@ static void ls_handle_tx(struct ls_ctx *ctx, struct ls_request *rq, const struct
 		return;
 	}
 
-	ret = ls_transmit(ctx, ev);
+	ret = ls_transmit(ctx, ev, &(uint32_t){0}, NULL);
 	if (ev->tx.done_cb) {
 		ev->tx.done_cb(ret, ev->tx.user_data);
 	}
@@ -584,16 +625,61 @@ static struct ls_session *ls_session_get(struct ls_ctx *ctx, uint16_t peer)
 	return (peer == LS_COORD_ADDR && ls_is_session_active(ctx)) ? &ctx->_session : NULL;
 }
 
+enum rx_verdict {
+	RX_ACCEPT,    /* new: deliver it */
+	RX_DUPLICATE, /* a retransmission of the last DATA acknowledged: ACK it again */
+	RX_DROP,
+};
+
+/*
+ * Replay check of an authenticated frame against its session (see
+ * struct ls_session): a counter above the highest moves the window, one
+ * up to 31 below is accepted if not seen yet.
+ */
+static enum rx_verdict ls_rx_replay_check(struct ls_session *session, struct ls_frame *frame)
+{
+	uint32_t fcnt = ls_frame_get_fcnt(frame);
+	uint32_t shift, back;
+
+	if (fcnt == 0) {
+		return RX_DROP;
+	}
+
+	if (fcnt > session->rx_fcnt) {
+		shift = fcnt - session->rx_fcnt;
+		session->rx_window = shift >= 32 ? 0 : session->rx_window << shift;
+		session->rx_window |= BIT(0);
+		session->rx_fcnt = fcnt;
+		return RX_ACCEPT;
+	}
+
+	back = session->rx_fcnt - fcnt;
+	if (back < 32 && !(session->rx_window & BIT(back))) {
+		session->rx_window |= BIT(back);
+		return RX_ACCEPT;
+	}
+
+	/* Its sender did not get the ACK: acknowledge it again, a few times. */
+	if (ls_frame_get_type(frame) == LS_TYPE_DATA &&
+	    (ls_frame_get_flags(frame) & LS_FLAG_ACK_REQ) && fcnt == session->last_req_fcnt &&
+	    session->reacks < LS_MAX_REACKS) {
+		session->reacks++;
+		return RX_DUPLICATE;
+	}
+
+	return RX_DROP;
+}
+
 /*
  * Authenticate, decrypt and replay-check a received DATA/ACK frame.  Done
  * here, in the thread that also installs and drops sessions, so a frame is
  * always checked against one consistent session.
  */
-static bool ls_rx_accept(struct ls_ctx *ctx, struct ls_frame *frame)
+static enum rx_verdict ls_rx_accept(struct ls_ctx *ctx, struct ls_frame *frame)
 {
 	uint16_t src = ls_frame_get_src(frame);
-	uint32_t fcnt = ls_frame_get_fcnt(frame);
 	struct ls_session *session = ls_session_get(ctx, src);
+	enum rx_verdict verdict;
 
 	if (!session) {
 		LOG_WRN("No active session for 0x%04x, dropping frame", src);
@@ -613,28 +699,117 @@ static bool ls_rx_accept(struct ls_ctx *ctx, struct ls_frame *frame)
 							 .key = ctx->network_key,
 						 });
 		}
-		return false;
+		return RX_DROP;
 	}
 
 	if (ls_frame_check_signature(frame, session->key) < 0) {
 		LOG_WRN("MIC check failed, dropping frame");
 		LS_STAT_INC(ctx, rx_mic_errors);
-		return false;
+		return RX_DROP;
 	}
+
+	/* After the MIC check: it moves the peer's counter. */
+	verdict = ls_rx_replay_check(session, frame);
+	if (verdict == RX_DROP) {
+		LOG_WRN("Replayed frame from 0x%04x (fcnt=%u), dropping", src,
+			ls_frame_get_fcnt(frame));
+		LS_STAT_INC(ctx, rx_replays);
+		return RX_DROP;
+	}
+	if (verdict == RX_DUPLICATE) {
+		LS_STAT_INC(ctx, rx_dup_reacked);
+		return RX_DUPLICATE;
+	}
+
 	if (ls_frame_decrypt(frame, session->key) < 0) {
 		LOG_WRN("Decryption failed, dropping frame");
 		LS_STAT_INC(ctx, rx_mic_errors);
-		return false;
+		return RX_DROP;
 	}
 
-	/* After the MIC check: it advances the peer's counter. */
-	if (fcnt <= session->rx_fcnt) {
-		LOG_WRN("Replayed frame from 0x%04x (fcnt=%u), dropping", src, fcnt);
-		LS_STAT_INC(ctx, rx_replays);
+	/* Broadcasts are not acknowledged: nor are their copies. */
+	if (ls_frame_get_type(frame) == LS_TYPE_DATA &&
+	    (ls_frame_get_flags(frame) & LS_FLAG_ACK_REQ) &&
+	    ls_frame_get_dst(frame) != LS_BCAST_ADDR) {
+		session->last_req_fcnt = ls_frame_get_fcnt(frame);
+		session->reacks = 0;
+	}
+
+	return RX_ACCEPT;
+}
+
+/* Debug: when set, received DATA is not acknowledged (ls_set_auto_ack()). */
+static bool auto_ack_off;
+
+int ls_set_auto_ack(struct ls_ctx *ctx, bool on)
+{
+	ARG_UNUSED(ctx);
+	auto_ack_off = !on;
+	return 0;
+}
+
+/*
+ * Acknowledge the DATA frame of a session (frame received with ACK_REQ):
+ * the ACK names its counter, and, from the coordinator, carries the
+ * downlink queued for its sender unless it acknowledges a retransmission.
+ */
+static void ls_send_ack(struct ls_ctx *ctx, struct ls_frame *data, bool again)
+{
+	uint16_t peer = ls_frame_get_src(data);
+	struct ls_session *session = ls_session_get(ctx, peer);
+	uint8_t payload[LS_ACK_FCNT_SIZE + LS_MAX_DOWNLINK_SIZE];
+	size_t downlink_len = 0;
+	ls_send_cb downlink_cb = NULL;
+	void *downlink_ud = NULL;
+	bool has_downlink = false;
+	struct ls_frame ack;
+	int ret;
+
+	if (auto_ack_off || session == NULL) {
+		return;
+	}
+
+	/* The sender stopped listening: sending would only use airtime. */
+	if (data->rx_time != 0 && k_uptime_get() - data->rx_time > LS_ACK_MAX_DELAY_MS) {
+		LOG_WRN("ACK to 0x%04x too late, not sent", peer);
+		LS_STAT_INC(ctx, tx_ack_late);
+		return;
+	}
+
+	sys_put_le32(ls_frame_get_fcnt(data), payload);
+	if (ls_is_coordinator(ctx) && !again) {
+		has_downlink = ls_coord_take_downlink(peer, payload + LS_ACK_FCNT_SIZE,
+						      &downlink_len, &downlink_cb, &downlink_ud);
+	}
+
+	ls_frame_build(&ack, LS_TYPE_ACK, ctx->own_addr, peer,
+		       has_downlink ? LS_FLAG_ACK_PENDING : 0);
+	(void)ls_frame_set_payload(&ack, payload, LS_ACK_FCNT_SIZE + downlink_len);
+	ls_frame_set_fcnt(&ack, ++session->tx_fcnt);
+
+	ret = ls_mac_send(ctx, &ack, session->key);
+
+	if (has_downlink && downlink_cb) {
+		downlink_cb(ret, downlink_ud);
+	}
+}
+
+/*
+ * An ACK's payload starts with the counter it acknowledges: take it out,
+ * so that handlers see the downlink only. False if it has none.
+ */
+static bool ls_ack_take_fcnt(struct ls_frame *frame, uint32_t *acked)
+{
+	uint8_t *payload;
+	size_t len;
+
+	ls_frame_get_payload(frame, &payload, &len);
+	if (len < LS_ACK_FCNT_SIZE) {
 		return false;
 	}
-	session->rx_fcnt = fcnt;
-
+	*acked = sys_get_le32(payload);
+	memmove(payload, payload + LS_ACK_FCNT_SIZE, len - LS_ACK_FCNT_SIZE);
+	frame->payload_len = len - LS_ACK_FCNT_SIZE;
 	return true;
 }
 
@@ -694,33 +869,70 @@ static void ls_handle_rx(struct ls_ctx *ctx, struct ls_request *rq, struct ls_ev
 {
 	struct ls_frame *frame = &ev->rx;
 	enum ls_frame_type frame_type = ls_frame_get_type(frame);
+	bool session_frame = frame_type == LS_TYPE_DATA || frame_type == LS_TYPE_ACK;
+	uint32_t acked = 0;
+	enum rx_verdict verdict = RX_ACCEPT;
+	int64_t start;
 	int ret;
 
 	if (!ls_rx_filter(ctx, frame)) {
 		return;
 	}
 
-	if ((frame_type == LS_TYPE_DATA || frame_type == LS_TYPE_ACK) &&
-	    !ls_rx_accept(ctx, frame)) {
+	if (session_frame) {
+		verdict = ls_rx_accept(ctx, frame);
+		if (verdict == RX_DROP) {
+			return;
+		}
+	}
+
+	/* Already delivered: its sender only missed the ACK. */
+	if (verdict == RX_DUPLICATE) {
+		ls_send_ack(ctx, frame, true);
+		return;
+	}
+
+	if (frame_type == LS_TYPE_ACK && !ls_ack_take_fcnt(frame, &acked)) {
+		LS_STAT_INC(ctx, rx_bad_payload);
 		return;
 	}
 
 	/* Handlers see every frame, the response to a request included. */
+	start = k_uptime_get();
 	ret = ls_dispatch_frame(ctx, frame);
 	if (ret < 0) {
 		LS_STAT_INC(ctx, rx_handler_errors);
 		LOG_WRN("Handler of frame type %u from 0x%04x failed: %d", ls_frame_get_type(frame),
 			ls_frame_get_src(frame), ret);
 	}
+	if (k_uptime_get() - start > LS_ACK_MAX_DELAY_MS / 2) {
+		LOG_WRN("Frame handlers took %lld ms: ACKs may be late", k_uptime_get() - start);
+	}
+
+	/* After the handlers: a downlink they queue rides on the ACK. */
+	if (frame_type == LS_TYPE_DATA && (ls_frame_get_flags(frame) & LS_FLAG_ACK_REQ) &&
+	    ls_frame_get_dst(frame) != LS_BCAST_ADDR) {
+		ls_send_ack(ctx, frame, false);
+	}
 
 	/*
 	 * Checked after the dispatch: a handler may have ended the request.
 	 * A frame that is not the response does not touch the timer, so
-	 * however many come, the window ends on time.
+	 * however many come, the window ends on time. An ACK that names the
+	 * request's frame also ends it during the backoff (a late ACK heard
+	 * with the radio always on): no need to send it again.
 	 */
-	if (rq->state != REQ_WAIT_RESP || frame_type != rq->tx.tx.resp_type ||
+	if (!(rq->state == REQ_WAIT_RESP ||
+	      (rq->state == REQ_BACKOFF && frame_type == LS_TYPE_ACK)) ||
+	    frame_type != rq->tx.tx.resp_type ||
 	    (rq->tx.tx.resp_src != LS_BCAST_ADDR &&
 	     ls_frame_get_src(frame) != rq->tx.tx.resp_src)) {
+		return;
+	}
+
+	/* An ACK answers the frame it names only: not an earlier request. */
+	if (frame_type == LS_TYPE_ACK && acked != rq->fcnt) {
+		LOG_DBG("ACK for fcnt %u, waiting for %u", acked, rq->fcnt);
 		return;
 	}
 
@@ -872,7 +1084,8 @@ static void ls_status_fill(struct ls_ctx *ctx, struct ls_status *status)
 	status->addr = ctx->own_addr;
 	status->network_key_set = ls_is_network_key_set(ctx);
 	status->session_active = ls_is_session_active(ctx);
-	status->fcnt = ctx->fcnt;
+	/* A node's frames to the coordinator; else frames outside sessions. */
+	status->fcnt = ls_is_session_active(ctx) ? ctx->_session.tx_fcnt : ctx->fcnt;
 	status->busy = ls_req.state != REQ_IDLE || ls_deferred_count > 0;
 
 #ifdef CONFIG_LORA_STAR_COORDINATOR
@@ -1158,43 +1371,6 @@ BUILD_ASSERT(sizeof(struct ls_stats) == LS_STATS_COUNT * sizeof(uint32_t),
 /*
  * Public send API
  */
-
-int ls_send_ack(struct ls_ctx *ctx, uint16_t dst)
-{
-	uint8_t downlink[LS_MAX_PAYLOAD_SIZE];
-	size_t downlink_len = 0;
-	ls_send_cb downlink_cb = NULL;
-	void *downlink_cb_ud = NULL;
-	bool has_downlink = false;
-	struct ls_frame frame;
-	struct ls_session *session;
-	int ret;
-
-	session = ls_session_get(ctx, dst);
-	if (!session) {
-		return -ENOTCONN;
-	}
-
-	/* Piggyback the downlink queued with ls_coord_send(), if any. */
-	if (ls_is_coordinator(ctx)) {
-		has_downlink = ls_coord_take_downlink(dst, downlink, &downlink_len, &downlink_cb,
-						      &downlink_cb_ud);
-	}
-
-	ls_frame_build(&frame, LS_TYPE_ACK, ctx->own_addr, dst,
-		       has_downlink ? LS_FLAG_ACK_PENDING : 0);
-	if (has_downlink) {
-		(void)ls_frame_set_payload(&frame, downlink, downlink_len);
-	}
-
-	ret = ls_mac_send(ctx, &frame, session->key);
-
-	if (has_downlink && downlink_cb) {
-		downlink_cb(ret, downlink_cb_ud);
-	}
-
-	return ret;
-}
 
 /* Synchronous-wait helper used by the blocking send variants. */
 struct ls_sync_wait {

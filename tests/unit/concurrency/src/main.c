@@ -29,6 +29,7 @@
 #include <zephyr/sys/byteorder.h>
 #include <zephyr/ztest.h>
 #include "ls_fake_radio.h"
+#include "ls_test_frames.h"
 
 #include <lora_star/lora_star.h>
 #include <lora_star/coord.h>
@@ -146,12 +147,16 @@ static int noop_sync(struct ls_ctx *ctx, void *arg)
 #define RX_FRAMES 1024
 #define RX_PERIOD K_MSEC(10)
 
-/* Valid ACKs from the coordinator, counters increasing; one in 4 damaged. */
+/*
+ * Valid ACKs from the coordinator: rx_frames[n] acknowledges the node's
+ * frame n, with counter n; one in 4 damaged. The ISR sends the one for the
+ * last DATA the node sent, so that requests complete.
+ */
 static struct {
-	uint8_t buf[LS_FRAME_SIZE(0)];
+	uint8_t buf[LS_FRAME_SIZE(LS_ACK_FCNT_SIZE)];
 } rx_frames[RX_FRAMES];
-static uint32_t rx_fcnt;
-static atomic_t rx_next;
+static atomic_t rx_count;
+static atomic_t last_data_fcnt;
 
 static void build_acks(void)
 {
@@ -159,7 +164,8 @@ static void build_acks(void)
 		struct ls_frame f;
 
 		ls_frame_build(&f, LS_TYPE_ACK, LS_COORD_ADDR, NODE_ADDR, 0);
-		ls_frame_set_fcnt(&f, ++rx_fcnt);
+		ls_frame_set_fcnt(&f, i + 1);
+		ls_test_ack_payload(&f, i, NULL, 0);
 		zassert_ok(ls_frame_encrypt(&f, session_key));
 		ls_frame_set_netid(&f, ls_get_network_id(g_ctx));
 		zassert_ok(ls_frame_sign(&f, session_key));
@@ -168,15 +174,16 @@ static void build_acks(void)
 			rx_frames[i].buf[sys_rand32_get() % sizeof(rx_frames[i].buf)] ^= 0x01;
 		}
 	}
-	atomic_set(&rx_next, 0);
+	atomic_clear(&rx_count);
+	atomic_clear(&last_data_fcnt);
 }
 
-/* Runs until the test stops it. */
+/* Runs until the test stops it, or RX_FRAMES were sent. */
 static void rx_timer_fn(struct k_timer *timer)
 {
-	atomic_val_t i = atomic_inc(&rx_next);
+	atomic_val_t i = atomic_get(&last_data_fcnt) % RX_FRAMES;
 
-	if (i >= RX_FRAMES) {
+	if (atomic_inc(&rx_count) >= RX_FRAMES) {
 		k_timer_stop(timer);
 		return;
 	}
@@ -188,31 +195,73 @@ static K_TIMER_DEFINE(rx_timer, rx_timer_fn, NULL);
 
 static atomic_t sent[256];
 static atomic_t fcnt_errors;
-static uint32_t last_tx_fcnt;
 
-/* Counts frames by type; FCNTs of the node's frames must keep increasing. */
+/*
+ * The frames the node sent, by counter: one counter must never carry two
+ * different frames (a retransmission is the same frame). Reset with the
+ * session (a join starts counters from 0 with a new key).
+ */
+#define SEEN_FCNTS 4096
+static struct {
+	uint32_t fcnt;
+	uint32_t crc;
+} seen[SEEN_FCNTS];
+/* Highest counter of a new frame (not a retransmission): new ones go up. */
+static uint32_t max_new_fcnt;
+
+static uint32_t frame_crc(const uint8_t *data, uint32_t len)
+{
+	uint32_t h = 2166136261u;
+
+	for (uint32_t i = 0; i < len; i++) {
+		h = (h ^ data[i]) * 16777619u;
+	}
+	return h;
+}
+
+/* Counts frames by type; checks the counters of the node's DATA and ACKs. */
 static int send_hook(const struct device *dev, uint8_t *data, uint32_t len)
 {
 	struct ls_frame f;
-	uint32_t fcnt;
+	uint32_t fcnt, crc;
+	uint8_t type;
 
 	ARG_UNUSED(dev);
 	if (len < LS_OVERHEAD_SIZE) {
 		return 0;
 	}
-	atomic_inc(&sent[LS_VT_TYPE(data[0])]);
+	type = LS_VT_TYPE(data[0]);
+	atomic_inc(&sent[type]);
 
 	ls_frame_init(&f);
 	memcpy(f.buf, data, MIN(len, sizeof(f.buf)));
 	fcnt = ls_frame_get_fcnt(&f);
-	if (LS_VT_TYPE(data[0]) == LS_TYPE_DATA ||
-	    (LS_VT_TYPE(data[0]) == LS_TYPE_ACK && !ls_is_coordinator(g_ctx))) {
-		if (fcnt <= last_tx_fcnt) {
+	if (type == LS_TYPE_DATA) {
+		atomic_set(&last_data_fcnt, fcnt);
+	}
+	if ((type == LS_TYPE_DATA || type == LS_TYPE_ACK) && !ls_is_coordinator(g_ctx)) {
+		crc = frame_crc(data, len);
+		if (fcnt == 0) {
 			atomic_inc(&fcnt_errors);
+		} else if (seen[fcnt % SEEN_FCNTS].fcnt == fcnt) {
+			if (seen[fcnt % SEEN_FCNTS].crc != crc) {
+				atomic_inc(&fcnt_errors);
+			}
+		} else if (fcnt <= max_new_fcnt) {
+			atomic_inc(&fcnt_errors);
+		} else {
+			max_new_fcnt = fcnt;
 		}
-		last_tx_fcnt = fcnt;
+		seen[fcnt % SEEN_FCNTS].fcnt = fcnt;
+		seen[fcnt % SEEN_FCNTS].crc = crc;
 	}
 	return 0;
+}
+
+static void reset_seen(void)
+{
+	memset(seen, 0, sizeof(seen));
+	max_new_fcnt = 0;
 }
 
 static void reset_sent(void)
@@ -308,7 +357,7 @@ static void conc_before(void *fixture)
 	atomic_clear(&stop);
 	atomic_clear(&worker_failed);
 	atomic_clear(&fcnt_errors);
-	last_tx_fcnt = 0;
+	reset_seen();
 	reset_sent();
 	reset_ops();
 }
@@ -349,13 +398,13 @@ static void __maybe_unused require_coordinator(void)
 	}
 }
 
+/* A new session each time: counters from 0, the frames seen forgotten. */
 static int node_install_session(struct ls_ctx *ctx, void *arg)
 {
 	ARG_UNUSED(arg);
 	ls_set_own_addr(ctx, NODE_ADDR);
-	ctx->_session.active = true;
-	ctx->_session.rx_fcnt = 0;
-	memcpy(ctx->_session.key, session_key, LS_NETWORK_KEY_SIZE);
+	ls_session_start(&ctx->_session, session_key);
+	reset_seen();
 	return 0;
 }
 
@@ -474,7 +523,8 @@ static void end_node_storm(void)
 	k_timer_stop(&rx_timer);
 	wait_idle();
 	check_workers();
-	zassert_equal(atomic_get(&fcnt_errors), 0, "a frame counter was sent twice");
+	zassert_equal(atomic_get(&fcnt_errors), 0,
+		      "a frame counter carried two frames, or went back");
 }
 
 ZTEST(concurrency, test_node_send_storm)
