@@ -162,6 +162,8 @@ struct ls_session {
 	uint32_t gen;
 	/** True once the join handshake completed. */
 	bool active;
+	/** Node: DLSEQ of the last downlink received in this session. */
+	uint8_t dl_seq;
 };
 
 /** @cond INTERNAL */
@@ -523,8 +525,9 @@ int ls_network_key_generate(struct ls_ctx *ctx);
  * @brief Forget the network key.
  *
  * Deletes it from Settings, zeroes it, and drops every session (a node also
- * forgets its address).  The device is then unpaired.  Runs in the LoRa
- * Star thread, the caller waits.  Not from an ISR.
+ * forgets its address, a coordinator cancels the queued downlinks).  The
+ * device is then unpaired.  Runs in the LoRa Star thread, the caller waits.
+ * Not from an ISR.
  *
  * @param ctx  LoRa Star context.
  * @return 0 on success, negative errno if it could not be deleted (nothing
@@ -553,7 +556,9 @@ int ls_session_clear(struct ls_ctx *ctx);
  *
  * A node normally listens only while it waits for a response; with RX
  * always on, it also receives DATA frames the coordinator sends it directly.
- * A coordinator always listens.  Runs in the LoRa Star thread, the caller
+ * It tells the coordinator when it joins: a change made in a session applies
+ * to the downlinks (see @c ls_coord_send()) from the next join.  A
+ * coordinator always listens.  Runs in the LoRa Star thread, the caller
  * waits.  Not from an ISR.
  *
  * @param ctx  LoRa Star context.

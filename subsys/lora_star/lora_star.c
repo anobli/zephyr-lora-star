@@ -520,6 +520,15 @@ static int ls_transmit(struct ls_ctx *ctx, const struct ls_event *ev, uint32_t *
 			return -ENOTCONN;
 		}
 		key = session->key;
+		/*
+		 * A node's DATA confirms the last downlink it got in this
+		 * session: each attempt echoes its DLSEQ (0: none).
+		 */
+		if (!ls_is_coordinator(ctx) && ls_frame_get_type(&frame) == LS_TYPE_DATA) {
+			ls_frame_set_flags(&frame,
+					   (ls_frame_get_flags(&frame) & ~LS_DLSEQ_FLAGS(0x3F)) |
+						   LS_DLSEQ_FLAGS(session->dl_seq));
+		}
 		/* A retry after a rejoin takes a counter of the new session. */
 		if (*fcnt == 0 || sess_gen == NULL || *sess_gen != session->gen) {
 			*fcnt = ++session->tx_fcnt;
@@ -823,11 +832,9 @@ static void ls_send_ack(struct ls_ctx *ctx, struct ls_frame *data, bool again)
 	struct ls_session *session = ls_session_get(ctx, peer);
 	uint8_t payload[LS_ACK_FCNT_SIZE + LS_MAX_DOWNLINK_SIZE];
 	size_t downlink_len = 0;
-	ls_send_cb downlink_cb = NULL;
-	void *downlink_ud = NULL;
 	bool has_downlink = false;
+	uint8_t dlseq = 0;
 	struct ls_frame ack;
-	int ret;
 
 	if (auto_ack_off || session == NULL) {
 		return;
@@ -837,38 +844,49 @@ static void ls_send_ack(struct ls_ctx *ctx, struct ls_frame *data, bool again)
 	if (data->rx_time != 0 && k_uptime_get() - data->rx_time > LS_ACK_MAX_DELAY_MS) {
 		LOG_WRN("ACK to 0x%04x too late, not sent", peer);
 		LS_STAT_INC(ctx, tx_ack_late);
+		/* Its downlink waits for a later one: the uplink counted. */
+		if (ls_is_coordinator(ctx)) {
+			(void)ls_coord_dl_for_ack(peer, !again, 0, payload, &downlink_len, &dlseq);
+		}
 		return;
 	}
 
-	/* The ACK itself first: a downlink that does not fit stays queued. */
+	/*
+	 * The ACK itself first. A downlink that does not fit stays queued,
+	 * the uplink counted all the same: it cannot wait forever.
+	 */
 	if (!ls_dc_fits(ctx, LS_TYPE_ACK, LS_FRAME_SIZE(LS_ACK_FCNT_SIZE))) {
+		if (ls_is_coordinator(ctx)) {
+			(void)ls_coord_dl_for_ack(peer, !again, 0, payload, &downlink_len, &dlseq);
+		}
 		return;
 	}
 
 	sys_put_le32(ls_frame_get_fcnt(data), payload);
-	if (ls_is_coordinator(ctx) && !again) {
+	if (ls_is_coordinator(ctx)) {
 		size_t len = ls_coord_downlink_len(peer);
+		size_t max_len = LS_MAX_DOWNLINK_SIZE;
 
 		/* Within the coordinator's reserve, like its own frames. */
-		if (len > 0 && (!IS_ENABLED(CONFIG_LORA_STAR_DUTY_CYCLE) ||
-				ls_dc_frame_wait_ms(ctx, LS_TYPE_DATA,
-						    LS_FRAME_SIZE(LS_ACK_FCNT_SIZE + len)) == 0)) {
-			has_downlink =
-				ls_coord_take_downlink(peer, payload + LS_ACK_FCNT_SIZE,
-						       &downlink_len, &downlink_cb, &downlink_ud);
+		if (IS_ENABLED(CONFIG_LORA_STAR_DUTY_CYCLE)) {
+			max_len = 0;
+			if (len > 0 &&
+			    ls_dc_frame_wait_ms(ctx, LS_TYPE_DATA,
+						LS_FRAME_SIZE(LS_ACK_FCNT_SIZE + len)) == 0) {
+				max_len = len;
+			}
 		}
+		/* Until it is confirmed: a copy's ACK carries it again too. */
+		has_downlink = ls_coord_dl_for_ack(
+			peer, !again, max_len, payload + LS_ACK_FCNT_SIZE, &downlink_len, &dlseq);
 	}
 
 	ls_frame_build(&ack, LS_TYPE_ACK, ctx->own_addr, peer,
-		       has_downlink ? LS_FLAG_ACK_PENDING : 0);
+		       has_downlink ? (LS_FLAG_ACK_PENDING | LS_DLSEQ_FLAGS(dlseq)) : 0);
 	(void)ls_frame_set_payload(&ack, payload, LS_ACK_FCNT_SIZE + downlink_len);
 	ls_frame_set_fcnt(&ack, ++session->tx_fcnt);
 
-	ret = ls_mac_send(ctx, &ack, session->key);
-
-	if (has_downlink && downlink_cb) {
-		downlink_cb(ret, downlink_ud);
-	}
+	(void)ls_mac_send(ctx, &ack, session->key);
 }
 
 /*
@@ -942,6 +960,36 @@ static bool ls_rx_filter(struct ls_ctx *ctx, struct ls_frame *frame)
 	return true;
 }
 
+/*
+ * A node: does the frame carry a downlink it already got (its confirmation
+ * was lost)? Then an ACK loses it, and a DATA frame is not delivered again
+ * (it is still acknowledged). Else *seq is the DLSEQ to record (0: none).
+ */
+static bool ls_node_downlink_check(struct ls_ctx *ctx, struct ls_frame *frame, uint8_t *seq)
+{
+	uint8_t flags = ls_frame_get_flags(frame);
+	enum ls_frame_type type = ls_frame_get_type(frame);
+	uint8_t s = LS_FLAG_DLSEQ(flags);
+	bool carries = type == LS_TYPE_ACK ? ls_frame_is_ack_downlink(frame) : s != 0;
+
+	*seq = 0;
+	if (!carries || s == 0 || ls_frame_get_src(frame) != LS_COORD_ADDR) {
+		return true;
+	}
+	if (ctx->_session.dl_seq != s) {
+		*seq = s;
+		return true;
+	}
+
+	LOG_DBG("Downlink %u received again, not delivered", s);
+	if (type == LS_TYPE_ACK) {
+		ls_frame_set_flags(frame, flags & ~LS_FLAG_ACK_PENDING);
+		frame->payload_len = 0;
+		return true;
+	}
+	return false;
+}
+
 static void ls_handle_rx(struct ls_ctx *ctx, struct ls_request *rq, struct ls_event *ev)
 {
 	struct ls_frame *frame = &ev->rx;
@@ -949,6 +997,8 @@ static void ls_handle_rx(struct ls_ctx *ctx, struct ls_request *rq, struct ls_ev
 	bool session_frame = frame_type == LS_TYPE_DATA || frame_type == LS_TYPE_ACK;
 	uint32_t acked = 0;
 	enum rx_verdict verdict = RX_ACCEPT;
+	bool deliver = true;
+	uint8_t dlseq = 0;
 	int64_t start;
 	int ret;
 
@@ -963,6 +1013,12 @@ static void ls_handle_rx(struct ls_ctx *ctx, struct ls_request *rq, struct ls_ev
 		}
 	}
 
+	/* A node's uplink may confirm its downlink: before its ACK. */
+	if (ls_is_coordinator(ctx) && frame_type == LS_TYPE_DATA) {
+		ls_coord_dl_uplink(ls_frame_get_src(frame),
+				   LS_FLAG_DLSEQ(ls_frame_get_flags(frame)));
+	}
+
 	/* Already delivered: its sender only missed the ACK. */
 	if (verdict == RX_DUPLICATE) {
 		ls_send_ack(ctx, frame, true);
@@ -974,13 +1030,23 @@ static void ls_handle_rx(struct ls_ctx *ctx, struct ls_request *rq, struct ls_ev
 		return;
 	}
 
+	if (!ls_is_coordinator(ctx) && session_frame) {
+		deliver = ls_node_downlink_check(ctx, frame, &dlseq);
+	}
+
 	/* Handlers see every frame, the response to a request included. */
 	start = k_uptime_get();
-	ret = ls_dispatch_frame(ctx, frame);
-	if (ret < 0) {
-		LS_STAT_INC(ctx, rx_handler_errors);
-		LOG_WRN("Handler of frame type %u from 0x%04x failed: %d", ls_frame_get_type(frame),
-			ls_frame_get_src(frame), ret);
+	if (deliver) {
+		ret = ls_dispatch_frame(ctx, frame);
+		if (ret < 0) {
+			LS_STAT_INC(ctx, rx_handler_errors);
+			LOG_WRN("Handler of frame type %u from 0x%04x failed: %d",
+				ls_frame_get_type(frame), ls_frame_get_src(frame), ret);
+		}
+	}
+	/* After the handlers: the next uplinks confirm it. */
+	if (dlseq != 0) {
+		ctx->_session.dl_seq = dlseq;
 	}
 	if (k_uptime_get() - start > LS_ACK_MAX_DELAY_MS / 2) {
 		LOG_WRN("Frame handlers took %lld ms: ACKs may be late", k_uptime_get() - start);
@@ -1302,6 +1368,10 @@ static int ls_key_update_sync_fn(struct ls_ctx *ctx, void *arg)
 	if (ret == 0) {
 		memcpy(ctx->network_key, arg, LS_NETWORK_KEY_SIZE);
 		ls_drop_sessions(ctx, true);
+		/* Another network: its nodes are not the ones they were for. */
+		if (ls_is_coordinator(ctx)) {
+			ls_coord_cancel_all();
+		}
 	}
 	return ret;
 }
@@ -1347,6 +1417,9 @@ static int ls_key_clear_sync_fn(struct ls_ctx *ctx, void *arg)
 	memset(ctx->network_key, 0, sizeof(ctx->network_key));
 	ctx->network_key_found = false;
 	ls_drop_sessions(ctx, true);
+	if (ls_is_coordinator(ctx)) {
+		ls_coord_cancel_all();
+	}
 	return 0;
 }
 

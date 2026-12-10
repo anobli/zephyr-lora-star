@@ -262,10 +262,6 @@ static void dl_done(int ret, void *user_data)
 ZTEST(coord_table, test_removed_node_downlink_not_inherited)
 {
 	static const uint8_t data[] = {0xD1};
-	uint8_t buf[LS_MAX_PAYLOAD_SIZE];
-	size_t len = sizeof(buf);
-	ls_send_cb cb;
-	void *ud;
 	uint16_t addr;
 
 	fill_table();
@@ -277,7 +273,7 @@ ZTEST(coord_table, test_removed_node_downlink_not_inherited)
 
 	addr = ls_coord_add_node_auto(g_ctx, eui(9), NULL);
 	zassert_not_equal(addr, 0);
-	zassert_false(ls_coord_take_downlink(addr, buf, &len, &cb, &ud),
+	zassert_equal(ls_coord_downlink_len(addr), 0,
 		      "the new node got the removed node's downlink");
 }
 

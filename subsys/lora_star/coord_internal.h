@@ -180,17 +180,53 @@ bool ls_coord_notify_allowed(uint16_t short_addr);
 size_t ls_coord_downlink_len(uint16_t short_addr);
 
 /**
- * @brief Take the downlink queued for a node (used to acknowledge its uplink).
+ * @brief Take note of a verified uplink of a node.
  *
- * @param short_addr Node the ACK goes to.
- * @param buf        Receives the payload; @ref LS_MAX_DOWNLINK_SIZE bytes.
- * @param len        Receives the payload length.
- * @param done_cb    Receives the completion callback.
- * @param user_data  Receives its argument.
- * @return true if a downlink was queued; it is no longer queued after.
+ * It holds the DLSEQ of the last downlink the node got: if that is the one
+ * queued, the downlink is confirmed and ends with 0.  Call from the LoRa Star
+ * thread.
+ *
+ * @param short_addr  Node short address.
+ * @param echo        DLSEQ the uplink holds, 0 if none.
  */
-bool ls_coord_take_downlink(uint16_t short_addr, uint8_t *buf, size_t *len, ls_send_cb *done_cb,
-			    void **user_data);
+void ls_coord_dl_uplink(uint16_t short_addr, uint8_t echo);
+
+/**
+ * @brief Get the downlink to carry on an ACK to a node.
+ *
+ * It stays queued until the node confirms it.  Call from the LoRa Star thread.
+ *
+ * @param short_addr  Node short address.
+ * @param new_uplink  The ACK answers a new uplink (not a copy): counts as an
+ *                    attempt, carried or not; after the last one, the
+ *                    downlink ends with -ETIMEDOUT instead.
+ * @param max_len     Largest downlink the ACK has room for (duty cycle).
+ * @param buf         Receives the downlink.
+ * @param len         Receives its length.
+ * @param seq         Receives its DLSEQ.
+ * @return true if the ACK carries it: @p buf, @p len and @p seq are then set.
+ */
+bool ls_coord_dl_for_ack(uint16_t short_addr, bool new_uplink, size_t max_len, uint8_t *buf,
+			 size_t *len, uint8_t *seq);
+
+/**
+ * @brief Record whether a node keeps its radio receiving (RX_ALWAYS in its
+ *        JOIN_REQ).
+ *
+ * The downlinks of such a node, one already queued included, are sent at once
+ * in a DATA frame.
+ *
+ * @param short_addr  Node short address.
+ * @param on          True if it does.
+ */
+void ls_coord_set_rx_always(uint16_t short_addr, bool on);
+
+/**
+ * @brief Cancel every queued downlink: the network key changed.
+ *
+ * Their callbacks get -ECANCELED.
+ */
+void ls_coord_cancel_all(void);
 
 #else /* !CONFIG_LORA_STAR_COORDINATOR */
 
@@ -234,18 +270,29 @@ static inline size_t ls_coord_downlink_len(uint16_t short_addr)
 	return 0;
 }
 
-/* Coordinator role not built — never called by the ACK path, but keeps it
- * free of #ifdef.
- */
-static inline bool ls_coord_take_downlink(uint16_t short_addr, uint8_t *buf, size_t *len,
-					  ls_send_cb *done_cb, void **user_data)
+/** @brief There is no downlink to confirm. */
+static inline void ls_coord_dl_uplink(uint16_t short_addr, uint8_t echo)
 {
 	ARG_UNUSED(short_addr);
+	ARG_UNUSED(echo);
+}
+
+/** @brief There is no downlink to carry. */
+static inline bool ls_coord_dl_for_ack(uint16_t short_addr, bool new_uplink, size_t max_len,
+				       uint8_t *buf, size_t *len, uint8_t *seq)
+{
+	ARG_UNUSED(short_addr);
+	ARG_UNUSED(new_uplink);
+	ARG_UNUSED(max_len);
 	ARG_UNUSED(buf);
 	ARG_UNUSED(len);
-	ARG_UNUSED(done_cb);
-	ARG_UNUSED(user_data);
+	ARG_UNUSED(seq);
 	return false;
+}
+
+/** @brief There is no downlink to cancel. */
+static inline void ls_coord_cancel_all(void)
+{
 }
 
 #endif /* CONFIG_LORA_STAR_COORDINATOR */

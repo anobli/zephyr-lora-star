@@ -218,6 +218,16 @@ config LORA_STAR_TX_RETRY_BACKOFF_MS
 	int "Base backoff between retries (ms); uniform jitter [0,base) added"
 	default 500
 
+config LORA_STAR_DOWNLINK_MAX_ATTEMPTS
+	int "Uplinks a downlink waits for its confirmation on"
+	default 4
+	range 1 255
+	depends on LORA_STAR_COORDINATOR
+	help
+	  A downlink (ls_coord_send()) not confirmed after this many
+	  uplinks of its node, carried on their ACKs or not, ends with
+	  -ETIMEDOUT.
+
 menu "Duty cycle"
 
 config LORA_STAR_DUTY_CYCLE

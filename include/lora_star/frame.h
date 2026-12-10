@@ -91,6 +91,24 @@ enum ls_frame_type {
 /* FLAGS bits */
 #define LS_FLAG_ACK_REQ     BIT(0) /**< Sender requests an ACK */
 #define LS_FLAG_ACK_PENDING BIT(1) /**< ACK carries a downlink payload */
+/**
+ * JOIN_REQ: the node keeps its radio receiving; the coordinator may send it
+ * DATA frames at any time.
+ */
+#define LS_FLAG_RX_ALWAYS   BIT(2)
+
+/**
+ * Bits 2-7 of a session frame's FLAGS, DLSEQ (1..LS_DLSEQ_MAX): from the
+ * coordinator, the sequence number of the downlink an ACK (with
+ * @ref LS_FLAG_ACK_PENDING) or a DATA frame carries; from a node, in its
+ * DATA frames, the DLSEQ of the last downlink it received (0: none), which
+ * confirms it.
+ */
+#define LS_DLSEQ_MAX         63U
+/** DLSEQ held in the FLAGS byte @p flags. */
+#define LS_FLAG_DLSEQ(flags) (((flags) >> 2) & 0x3FU)
+/** Bits to set in FLAGS for the DLSEQ @p seq. */
+#define LS_DLSEQ_FLAGS(seq)  ((uint8_t)(((seq) & 0x3FU) << 2))
 
 /** Fixed header size in bytes */
 #define LS_HDR_SIZE         (sizeof(struct ls_frame_hdr))

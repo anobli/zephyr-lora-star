@@ -96,9 +96,11 @@ void ls_frame_set_fcnt(struct ls_frame *frame, uint32_t fcnt);
 /**
  * @brief Set the frame flags.
  *
- * Accepted flag bits are:
- *  - @ref LS_FLAG_ACK_REQ    — sender requests an acknowledgement
- *  - @ref LS_FLAG_ACK_PENDING — this ACK carries a downlink payload
+ * Their meaning depends on the frame type:
+ *  - @c LS_FLAG_ACK_REQ: DATA, the sender asks for an ACK
+ *  - @c LS_FLAG_ACK_PENDING: ACK, it carries a downlink
+ *  - @c LS_FLAG_RX_ALWAYS: JOIN_REQ, the node always listens
+ *  - @c LS_DLSEQ_FLAGS: DATA and ACK, number of a downlink
  * @param frame Pointer to the frame.
  * @param flags Bitmask of flags to write.
  */

@@ -821,15 +821,6 @@ ZTEST_SUITE(lora_star_send, NULL, suite_setup, send_before, NULL, NULL);
 
 #define DL_NODE_ADDR 0x0005
 
-/* Confirmed downlinks (until the stack defines them). */
-#ifndef LS_FLAG_DLSEQ
-#define LS_FLAG_DLSEQ(flags) (((flags) >> 2) & 0x3FU)
-#define LS_DLSEQ_FLAGS(seq)  ((uint8_t)(((seq) & 0x3FU) << 2))
-#endif
-#ifndef CONFIG_LORA_STAR_DOWNLINK_MAX_ATTEMPTS
-#define CONFIG_LORA_STAR_DOWNLINK_MAX_ATTEMPTS 4
-#endif
-
 static const uint8_t dl_node_eui[LS_DEV_EUI_SIZE] = {0xD0, 0x01, 0x02, 0x03,
 						     0x04, 0x05, 0x06, 0x07};
 
@@ -897,26 +888,20 @@ static void *downlink_setup(void)
 
 static void downlink_before(void *fixture)
 {
-	uint8_t *payload;
-	size_t len;
-	ls_send_cb cb;
-	void *ud;
-
 	ARG_UNUSED(fixture);
 	ls_fake_radio_reset();
 	g_ctx->role = LS_ROLE_COORDINATOR;
 	ls_set_own_addr(g_ctx, LS_COORD_ADDR);
 	g_ctx->always_on_rx = false;
-	g_dl_done_calls = 0;
-	g_dl_done_ret = 1;
 	k_sem_init(&g_cb_sem, 0, 1);
 
 	zassert_equal(ls_coord_add_node(g_ctx, dl_node_eui, DL_NODE_ADDR, NULL), DL_NODE_ADDR);
 	ls_coord_set_session(DL_NODE_ADDR, test_network_key);
 
 	/* Drop whatever a previous test left queued. */
-	payload = g_rx_payload;
-	(void)ls_coord_take_downlink(DL_NODE_ADDR, payload, &len, &cb, &ud);
+	(void)ls_coord_cancel(g_ctx, DL_NODE_ADDR);
+	g_dl_done_calls = 0;
+	g_dl_done_ret = 1;
 }
 
 /*
@@ -986,12 +971,12 @@ ZTEST(lora_star_downlink, test_ack_carries_queued_downlink)
 	ls_frame_get_payload(&frame, &payload, &len);
 	zassert_equal(len, LS_ACK_FCNT_SIZE + sizeof(data));
 	zassert_mem_equal(payload + LS_ACK_FCNT_SIZE, data, sizeof(data));
+
+	/* Confirmed: the next uplink echoes it; that ACK is a plain one. */
+	ls_fake_radio_reset();
+	dl_uplink_ext(++g_dl_fcnt, LS_FLAG_DLSEQ(ls_frame_get_flags(&frame)));
 	zassert_equal(g_dl_done_calls, 1);
 	zassert_equal(g_dl_done_ret, 0);
-
-	/* Delivered once: the next ACK is a plain one. */
-	ls_fake_radio_reset();
-	dl_uplink();
 	get_sent_frame(&frame, test_network_key);
 	zassert_false(ls_frame_get_flags(&frame) & LS_FLAG_ACK_PENDING);
 	zassert_equal(frame.payload_len, LS_ACK_FCNT_SIZE);
@@ -1214,15 +1199,55 @@ ZTEST(lora_star_downlink, test_node_uplink_echoes_dlseq)
 	zassert_equal(LS_FLAG_DLSEQ(flags), 5, "the downlink is not confirmed");
 }
 
-/* Until the confirmed downlinks: done when sent, not when received. */
-ZTEST_EXPECT_FAIL(lora_star_downlink, test_reack_carries_downlink_again);
-ZTEST_EXPECT_FAIL(lora_star_downlink, test_done_waits_for_confirmation);
-ZTEST_EXPECT_FAIL(lora_star_downlink, test_unconfirmed_downlink_sent_again);
-ZTEST_EXPECT_FAIL(lora_star_downlink, test_timeout_after_max_attempts);
-ZTEST_EXPECT_FAIL(lora_star_downlink, test_remove_after_send_cancels);
-ZTEST_EXPECT_FAIL(lora_star_downlink, test_downlink_survives_rejoin);
-ZTEST_EXPECT_FAIL(lora_star_downlink, test_node_drops_repeated_dlseq);
-ZTEST_EXPECT_FAIL(lora_star_downlink, test_node_uplink_echoes_dlseq);
+/* Cancelled by the application: -ECANCELED, once. */
+ZTEST(lora_star_downlink, test_coord_cancel)
+{
+	static const uint8_t data[] = {0xC5};
+
+	zassert_equal(ls_coord_cancel(g_ctx, 0x0777), -ENOENT);
+	zassert_equal(ls_coord_cancel(g_ctx, DL_NODE_ADDR), -EALREADY);
+	zassert_ok(ls_coord_send(g_ctx, DL_NODE_ADDR, data, sizeof(data), dl_done_cb, NULL));
+	dl_uplink();
+	zassert_ok(ls_coord_cancel(g_ctx, DL_NODE_ADDR));
+	zassert_equal(g_dl_done_calls, 1);
+	zassert_equal(g_dl_done_ret, -ECANCELED);
+	zassert_equal(ls_coord_cancel(g_ctx, DL_NODE_ADDR), -EALREADY);
+
+	/* Its echo, late, confirms nothing. */
+	ls_fake_radio_reset();
+	dl_uplink();
+	zassert_equal(g_dl_done_calls, 1);
+}
+
+/*
+ * A new downlink never takes the DLSEQ the node echoes: a stale echo
+ * would confirm it at once. All around the 6-bit range.
+ */
+ZTEST(lora_star_downlink, test_dlseq_skips_last_echo)
+{
+	static const uint8_t data[] = {0xC6};
+
+	for (uint8_t echo = 1; echo <= LS_DLSEQ_MAX + 1; echo++) {
+		uint8_t seq;
+
+		ls_fake_radio_reset();
+		dl_uplink_ext(++g_dl_fcnt, echo % (LS_DLSEQ_MAX + 1));
+		g_dl_done_calls = 0;
+		zassert_ok(
+			ls_coord_send(g_ctx, DL_NODE_ADDR, data, sizeof(data), dl_done_cb, NULL));
+		ls_fake_radio_reset();
+		dl_uplink_ext(++g_dl_fcnt, echo % (LS_DLSEQ_MAX + 1));
+		seq = dl_carried_seq();
+		zassert_not_equal(seq, echo % (LS_DLSEQ_MAX + 1), "took the echoed DLSEQ");
+		zassert_true(seq >= 1 && seq <= LS_DLSEQ_MAX);
+		zassert_equal(g_dl_done_calls, 0, "confirmed by a stale echo");
+
+		ls_fake_radio_reset();
+		dl_uplink_ext(++g_dl_fcnt, seq);
+		zassert_equal(g_dl_done_calls, 1);
+		zassert_ok(g_dl_done_ret);
+	}
+}
 
 /* A broadcast is not acknowledged, nor are its copies. */
 ZTEST(lora_star_downlink, test_broadcast_not_acknowledged)
@@ -1356,6 +1381,20 @@ ZTEST(lora_star_downlink, test_unaddressed_node_is_not_coordinator)
 	zassert_equal(k_sem_take(&g_cb_sem, K_MSEC(200)), -EAGAIN,
 		      "frame accepted with a coordinator session key");
 	zassert_is_null(ls_fake_radio_get_tx(&len), "an unaddressed node must not answer");
+}
+
+/* A new session (JOIN_ACCEPT): the same DLSEQ is a new downlink again. */
+ZTEST(lora_star_downlink, test_node_redelivers_after_join_accept)
+{
+	static const uint8_t dl[] = {0xAD};
+
+	node_dl_setup();
+	(void)node_uplink_answered(9, dl, sizeof(dl));
+	zassert_ok(k_sem_take(&g_cb_sem, K_NO_WAIT));
+
+	fake_node_session();
+	(void)node_uplink_answered(9, dl, sizeof(dl));
+	zassert_ok(k_sem_take(&g_cb_sem, K_NO_WAIT), "not delivered in the new session");
 }
 
 ZTEST_SUITE(lora_star_downlink, NULL, downlink_setup, downlink_before, NULL, NULL);

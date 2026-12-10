@@ -52,11 +52,6 @@ static const uint8_t test_network_key[LS_NETWORK_KEY_SIZE] = {
  * this is signed directly with the network key — no per-frame derived key,
  * since both sides already share the network key by the time join runs.
  */
-/* A node always listening says so in its JOIN_REQ (until the stack has it). */
-#ifndef LS_FLAG_RX_ALWAYS
-#define LS_FLAG_RX_ALWAYS BIT(2)
-#endif
-
 static void build_join_req_flags(uint8_t *buf, size_t buf_size,
 				 const uint8_t dev_eui[LS_DEV_EUI_SIZE],
 				 const uint8_t node_nonce[LS_JOIN_NONCE_SIZE],
@@ -676,8 +671,44 @@ ZTEST(lora_star_join_coord, test_coord_rx_always_gets_downlink_at_once)
 	(void)ls_call_sync(g_ctx, remove_node_fn, UINT_TO_POINTER(addr));
 }
 
-/* Until RX_ALWAYS: the coordinator waits for the node's uplink. */
-ZTEST_EXPECT_FAIL(lora_star_join_coord, test_coord_rx_always_gets_downlink_at_once);
+static atomic_t g_dl_calls;
+static int g_dl_ret;
+
+static void dl_done(int ret, void *user_data)
+{
+	ARG_UNUSED(user_data);
+	g_dl_ret = ret;
+	atomic_inc(&g_dl_calls);
+}
+
+/*
+ * An RX_ALWAYS node that never acknowledges its direct downlink (out of
+ * range): tried again, then -ETIMEDOUT after the last attempt, with no
+ * uplink from the node.
+ */
+ZTEST(lora_star_join_coord, test_coord_rx_always_downlink_times_out)
+{
+	const uint8_t dev_eui[LS_DEV_EUI_SIZE] = {0xB0, 0, 0, 0, 0, 0, 0, 0x0C};
+	static const uint8_t dl[] = {0xD1};
+	uint8_t rq_buf[LS_FRAME_SIZE(LS_JOIN_REQ_PAYLOAD_SIZE)];
+	uint8_t cnt[LS_JOIN_NONCE_SIZE];
+	uint8_t key[LS_NETWORK_KEY_SIZE];
+	uint16_t addr;
+
+	join_cnt_bytes(1, cnt);
+	build_join_req_flags(rq_buf, sizeof(rq_buf), dev_eui, cnt, test_network_key,
+			     LS_FLAG_RX_ALWAYS);
+	addr = coord_join(rq_buf, sizeof(rq_buf), dev_eui, cnt, key);
+
+	atomic_clear(&g_dl_calls);
+	zassert_ok(ls_coord_send(g_ctx, addr, dl, sizeof(dl), dl_done, NULL));
+	for (int i = 0; i < 600 && atomic_get(&g_dl_calls) == 0; i++) {
+		k_msleep(100);
+	}
+	zassert_equal(atomic_get(&g_dl_calls), 1);
+	zassert_equal(g_dl_ret, -ETIMEDOUT);
+	(void)ls_call_sync(g_ctx, remove_node_fn, UINT_TO_POINTER(addr));
+}
 
 ZTEST_SUITE(lora_star_join_coord, NULL, join_suite_setup, join_before, NULL, NULL);
 
@@ -1075,9 +1106,6 @@ ZTEST(lora_star_join_node, test_node_join_req_rx_always)
 	memcpy(frame.buf, sent, LS_HDR_SIZE);
 	zassert_true(ls_frame_get_flags(&frame) & LS_FLAG_RX_ALWAYS, "RX_ALWAYS not said");
 }
-
-/* Until RX_ALWAYS: the JOIN_REQ does not say it. */
-ZTEST_EXPECT_FAIL(lora_star_join_node, test_node_join_req_rx_always);
 
 ZTEST_SUITE(lora_star_join_node, NULL, join_suite_setup, node_join_before, node_join_after, NULL);
 

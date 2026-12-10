@@ -60,27 +60,32 @@ struct coord_node *ls_coord_find_node(uint16_t short_addr);
 struct coord_node *ls_coord_find_node_by_eui(const uint8_t dev_eui[LS_DEV_EUI_SIZE]);
 
 /**
- * @brief Queue a downlink for a node, to piggyback on the next ACK.
+ * @brief Queue a confirmed downlink for a node.
  *
- * The payload is sent in the next ACK the coordinator sends to the node
- * (sent by the stack), with @ref LS_FLAG_ACK_PENDING set; the node delivers
- * it to its DATA callbacks.  Use it for nodes that only listen right after
- * their own uplinks; a node that keeps its radio in RX can be sent a DATA
- * frame directly with @ref ls_send_data_async() instead.
+ * The payload rides on the ACKs the coordinator sends to the node (with
+ * @ref LS_FLAG_ACK_PENDING and its DLSEQ in the flags), until the node
+ * confirms it: its next uplinks echo the DLSEQ of the last downlink it got.
+ * So the confirmation takes one more uplink from the node.  A node always
+ * listening (RX_ALWAYS in its JOIN_REQ, taken at each join) is sent it at
+ * once in a DATA frame, which its ACK confirms; if that fails, the ACKs
+ * carry it.  Within the duty cycle: an ACK that has no room for it leaves
+ * it queued.
  *
- * At most one downlink is queued per node.  Delivery is at most once: the
- * ACK carrying it is not acknowledged, so if it is lost, so is the downlink.
+ * At most one downlink is queued per node.  It survives a new join of the
+ * node.  Delivery is at least once: a node that joins again between
+ * receiving it and confirming it gets it again.
  *
  * @param ctx        LoRa Star context.
  * @param short_addr Destination node.
  * @param data       Payload, copied.
  * @param len        Payload length, 1 to @ref LS_MAX_DOWNLINK_SIZE bytes.
- * @param done_cb    Called once the ACK carrying the downlink was sent, with
- *                   that send's result; may be NULL.  Runs in the LoRa Star
- *                   thread, like the stack's ACKs.  0 means sent, not
- *                   received: the ACK may be lost, and its copies (for the
- *                   node's retries) do not carry the downlink again.  On a
- *                   failed send the downlink is dropped.
+ * @param done_cb    Called once, in the LoRa Star thread (it may queue the
+ *                   next downlink): 0 when the node confirmed it,
+ *                   -ETIMEDOUT when @c CONFIG_LORA_STAR_DOWNLINK_MAX_ATTEMPTS
+ *                   uplinks of the node did not lead to a confirmation (the
+ *                   node may still have it), -ECANCELED when cancelled
+ *                   (ls_coord_cancel(), the node removed, the network key
+ *                   changed).  May be NULL.
  * @param user_data  Forwarded to @p done_cb.
  * @return 0 if queued, -EINVAL on a bad argument, -EWOULDBLOCK from an
  *         ISR, -ENOENT if @p short_addr is not in the node table, -EBUSY if a
@@ -89,6 +94,17 @@ struct coord_node *ls_coord_find_node_by_eui(const uint8_t dev_eui[LS_DEV_EUI_SI
  */
 int ls_coord_send(struct ls_ctx *ctx, uint16_t short_addr, const uint8_t *data, size_t len,
 		  ls_send_cb done_cb, void *user_data);
+
+/**
+ * @brief Cancel the downlink queued for a node: its callback gets
+ *        -ECANCELED.  Any thread, not an ISR.
+ *
+ * @param ctx         LoRa Star context.
+ * @param short_addr  Node whose downlink to cancel.
+ * @return 0, -EWOULDBLOCK from an ISR, -ENOENT if @p short_addr is not in the
+ *         node table, -EALREADY if no downlink is queued for it.
+ */
+int ls_coord_cancel(struct ls_ctx *ctx, uint16_t short_addr);
 
 #endif /* CONFIG_LORA_STAR_COORDINATOR */
 

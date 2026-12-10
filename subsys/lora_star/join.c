@@ -200,6 +200,12 @@ accept:
 		return ret;
 	}
 
+	/*
+	 * As this join says (a node may change it between joins). After the
+	 * JOIN_ACCEPT is queued: a downlink sent at once follows it.
+	 */
+	ls_coord_set_rx_always(short_addr, ls_frame_get_flags(frame) & LS_FLAG_RX_ALWAYS);
+
 	if (again) {
 		LOG_INF("Node 0x%04x: JOIN_ACCEPT sent again", short_addr);
 		return 0;
@@ -495,20 +501,23 @@ int ls_join_start(struct ls_ctx *ctx, const uint8_t dev_eui[LS_DEV_EUI_SIZE],
 	window_ms = ls_mac_airtime_ms(ctx, LS_FRAME_SIZE(LS_JOIN_ACCEPT_PAYLOAD_SIZE)) +
 		    CONFIG_LORA_STAR_ACK_GUARD_MS;
 
-	ret = ls_send_async(ctx, &(struct ls_send_req){
-					 .type = LS_TYPE_JOIN_REQ,
-					 .src = src,
-					 .dst = LS_BCAST_ADDR,
-					 .payload = (const uint8_t *)&rq,
-					 .payload_len = LS_JOIN_REQ_PAYLOAD_SIZE,
-					 .key = ctx->network_key,
-					 .resp_type = LS_TYPE_JOIN_ACCEPT,
-					 .resp_src = LS_COORD_ADDR,
-					 .timeout_ms = window_ms,
-					 .resp_cb = ls_join_accept_cb,
-					 .done_cb = ls_join_on_done,
-					 .user_data = st,
-				 });
+	ret = ls_send_async(ctx,
+			    &(struct ls_send_req){
+				    .type = LS_TYPE_JOIN_REQ,
+				    /* The coordinator may then send it downlinks at any time. */
+				    .flags = ctx->always_on_rx ? LS_FLAG_RX_ALWAYS : 0,
+				    .src = src,
+				    .dst = LS_BCAST_ADDR,
+				    .payload = (const uint8_t *)&rq,
+				    .payload_len = LS_JOIN_REQ_PAYLOAD_SIZE,
+				    .key = ctx->network_key,
+				    .resp_type = LS_TYPE_JOIN_ACCEPT,
+				    .resp_src = LS_COORD_ADDR,
+				    .timeout_ms = window_ms,
+				    .resp_cb = ls_join_accept_cb,
+				    .done_cb = ls_join_on_done,
+				    .user_data = st,
+			    });
 	if (ret < 0) {
 		atomic_clear(&st->busy);
 	}

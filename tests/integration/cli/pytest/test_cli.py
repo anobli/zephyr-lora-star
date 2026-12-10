@@ -116,6 +116,10 @@ def test_downlink_in_ack(testbed):
 
     node.event(r'rx type=ack src=0x0000 .* len=2 data=beef')
     node.event(rf'send id={send_id} result=ok')
+
+    # Confirmed by the node's next uplink, which echoes it.
+    send_id = node.get('send 0x0000 02 ack', 'id')
+    node.event(rf'send id={send_id} result=ok')
     coord.event(rf'downlink id={dl_id} result=ok')
 
 

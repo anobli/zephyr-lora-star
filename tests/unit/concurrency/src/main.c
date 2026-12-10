@@ -642,8 +642,7 @@ static int dl_churn(struct ls_ctx *ctx, void *arg)
 	uint8_t eui[LS_DEV_EUI_SIZE];
 	uint8_t buf[LS_MAX_PAYLOAD_SIZE];
 	size_t len;
-	ls_send_cb cb;
-	void *ud;
+	uint8_t seq;
 
 	ARG_UNUSED(arg);
 
@@ -661,16 +660,14 @@ static int dl_churn(struct ls_ctx *ctx, void *arg)
 		}
 		break;
 	default:
-		/* What ls_send_ack() does. */
-		if (ls_coord_take_downlink(addr, buf, &len, &cb, &ud)) {
+		/* What the ACK of an uplink does, then the node's next uplink. */
+		if (ls_coord_dl_for_ack(addr, true, LS_MAX_DOWNLINK_SIZE, buf, &len, &seq)) {
 			int op = sys_get_le16(buf);
 
 			if (len == 2 && op < MAX_OPS) {
 				atomic_set(&op_taken_gen[op], atomic_get(&dl_gen[idx]) + 1);
 			}
-			if (cb != NULL) {
-				cb(0, ud);
-			}
+			ls_coord_dl_uplink(addr, seq);
 		}
 		break;
 	}

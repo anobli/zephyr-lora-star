@@ -135,13 +135,14 @@ static void dc_before(void *fixture)
 	ls_reset_stats(g_ctx);
 }
 
-/* A DATA frame from src to the coordinator, asking for an ACK. */
-static void inject_uplink(uint16_t src, uint32_t fcnt)
+/* A DATA frame from src to the coordinator, asking for an ACK, echoing seq. */
+static void inject_uplink_echo(uint16_t src, uint32_t fcnt, uint8_t seq)
 {
 	static const uint8_t data[] = {0x42};
 	struct ls_frame frame;
 
-	ls_frame_build(&frame, LS_TYPE_DATA, src, LS_COORD_ADDR, LS_FLAG_ACK_REQ);
+	ls_frame_build(&frame, LS_TYPE_DATA, src, LS_COORD_ADDR,
+		       LS_FLAG_ACK_REQ | LS_DLSEQ_FLAGS(seq));
 	ls_frame_set_fcnt(&frame, fcnt);
 	zassert_ok(ls_frame_set_payload(&frame, data, sizeof(data)));
 	zassert_ok(ls_frame_encrypt(&frame, test_key));
@@ -150,6 +151,11 @@ static void inject_uplink(uint16_t src, uint32_t fcnt)
 	ls_fake_radio_set_rx(frame.buf, LS_FRAME_SIZE(sizeof(data)), -50, 5);
 	ls_fake_radio_trigger_rx();
 	k_msleep(50);
+}
+
+static void inject_uplink(uint16_t src, uint32_t fcnt)
+{
+	inject_uplink_echo(src, fcnt, 0);
 }
 
 /* ---------------------------------------------------------------------- */
@@ -302,6 +308,8 @@ static void dl_done_cb(int ret, void *user_data)
 ZTEST(lora_star_dc_enforce, test_downlink_waits)
 {
 	static const uint8_t dl[] = {1, 2, 3, 4, 5};
+	struct ls_frame ack;
+	const uint8_t *tx;
 	uint32_t len;
 
 	become_coordinator();
@@ -319,8 +327,14 @@ ZTEST(lora_star_dc_enforce, test_downlink_waits)
 	ls_fake_radio_reset();
 	zassert_ok(ls_set_rx_always_on(g_ctx, true));
 	inject_uplink(NODE_ADDR, 2);
-	zassert_not_null(ls_fake_radio_get_tx(&len));
+	tx = ls_fake_radio_get_tx(&len);
+	zassert_not_null(tx);
 	zassert_equal(len, LS_FRAME_SIZE(LS_ACK_FCNT_SIZE + sizeof(dl)));
+	ls_frame_init(&ack);
+	memcpy(ack.buf, tx, LS_HDR_SIZE);
+
+	/* The node's next uplink confirms it. */
+	inject_uplink_echo(NODE_ADDR, 3, LS_FLAG_DLSEQ(ls_frame_get_flags(&ack)));
 	zassert_equal(atomic_get(&dl_done), 1);
 	zassert_ok(dl_ret);
 }
