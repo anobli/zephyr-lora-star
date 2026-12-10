@@ -333,6 +333,20 @@ int ls_coord_send(struct ls_ctx *ctx, uint16_t short_addr, const uint8_t *data, 
 	return ret;
 }
 
+size_t ls_coord_downlink_len(uint16_t short_addr)
+{
+	struct coord_downlink *dl;
+	size_t len = 0;
+
+	k_mutex_lock(&coord_downlinks_lock, K_FOREVER);
+	dl = ls_coord_downlink_of(short_addr);
+	if (dl != NULL && dl->queued) {
+		len = dl->len;
+	}
+	k_mutex_unlock(&coord_downlinks_lock);
+	return len;
+}
+
 bool ls_coord_take_downlink(uint16_t short_addr, uint8_t *buf, size_t *len, ls_send_cb *done_cb,
 			    void **user_data)
 {

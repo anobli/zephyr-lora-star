@@ -125,7 +125,8 @@ struct ls_send_req {
 	/**
 	 * Called once the frame was sent (no response wanted), or the request
 	 * ended: 0 on success, what @c resp_cb returned, -ETIMEDOUT when all
-	 * attempts got no response, -EBUSY when too many requests wait,
+	 * attempts got no response, -EAGAIN when an attempt did not fit in
+	 * the duty cycle, -EBUSY when too many requests wait,
 	 * -ECANCELED when the request is cancelled, -ENOTCONN when @c key is
 	 * NULL and the session was dropped meanwhile, negative errno on other
 	 * failures.  May be NULL.
@@ -142,28 +143,24 @@ struct ls_send_req {
  * invokes @c req->done_cb when the send has completed (or failed).
  * Safe to call from any context including ISRs and the system workqueue.
  *
- * Frame type determines MAC behaviour:
+ * What is done to the frame when it is sent depends on its type:
  *
- * - DATA / ACK: stamps FCNT from @p ctx->fcnt (pre-increment, so the first
- *   value sent is 1), AES-128-CTR encrypts the payload, then AES-CMAC signs
- *   the frame, with @c key or the destination's session key (the node's
- *   session with the coordinator, or the coordinator's session with the
- *   addressed node).
+ * - DATA / ACK, usually with @c key NULL: takes the next counter of the
+ *   session with @c dst (a retry keeps its counter), then is encrypted and
+ *   signed with the key of that session.
  *
- * - PAIR_ACCEPT / JOIN_ACCEPT: stamps FCNT from @p ctx->fcnt
- *   (pre-increment), then AES-CMAC signs the frame with @c key, which must
- *   be supplied explicitly (there is no destination session to resolve yet
- *   — that is what these frames are establishing).  No encryption.
+ * - PAIR_ACCEPT / JOIN_ACCEPT: takes the next value of @c ctx->fcnt, then is
+ *   signed with @c key.
  *
- * - PAIR_REQ / JOIN_REQ: leaves FCNT at 0 (caller convention), then
- *   AES-CMAC signs the frame with @c key (also required explicitly).  No
- *   encryption.
+ * - PAIR_REQ / JOIN_REQ / SESSION_UNKNOWN / COORD_HELLO: has the counter 0,
+ *   and is signed with @c key.
  *
  * @param ctx  LoRa Star context.
  * @param req  The frame; copied, may be released on return.
- * @return 0 if the event was enqueued, -ENOMSG / -EAGAIN if the queue is
- *         full, -ENOTCONN if @c key is NULL and @c dst has no active
- *         session, -EINVAL on invalid arguments.
+ * @return 0 if the event was enqueued, -ENOMSG if the queue is full,
+ *         -ENOTCONN if @c key is NULL and @c dst has no active session,
+ *         -EINVAL on invalid arguments.  @c req->done_cb is called only when
+ *         0 is returned.
  */
 int ls_send_async(struct ls_ctx *ctx, const struct ls_send_req *req);
 

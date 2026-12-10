@@ -52,6 +52,11 @@ struct ls_dc_band_state {
 struct ls_dc {
 	/** Airtime spent on each band. */
 	struct ls_dc_band_state band[LS_DC_BAND_COUNT];
+	/**
+	 * Airtime of the coordinator's notices (SESSION_UNKNOWN, HELLO),
+	 * which have a limit of their own.  Counted in band[] too.
+	 */
+	struct ls_dc_band_state notice;
 };
 /** @endcond */
 
@@ -93,17 +98,24 @@ struct ls_ctx;
 int ls_dc_get(struct ls_ctx *ctx, struct ls_dc_info *info);
 
 /**
- * @brief Least time until a frame fits in the duty cycle.
+ * @brief Least time until a DATA frame fits in the duty cycle.
+ *
+ * The rule the stack applies when it sends one (with
+ * @c CONFIG_LORA_STAR_DUTY_CYCLE): on a node, the frame and one ACK the
+ * node may owe the coordinator must fit; on the coordinator, the frame
+ * must leave @c CONFIG_LORA_STAR_DC_COORD_RESERVE_PERCENT of the limit
+ * free (for its ACKs and replies).  Each retry of a frame asking for an
+ * ACK is checked the same way when it is due: a retry that does not fit
+ * ends the send with -EAGAIN.
  *
  * Only the duty cycle: the radio may still be busy then.
  *
- * @param ctx      LoRa Star context.
- * @param len      Application payload length, in bytes.
- * @param ack_req  The frame asks for an ACK: its retries are counted too.
+ * @param ctx  LoRa Star context.
+ * @param len  Application payload length, in bytes.
  * @return The wait in ms, 0 if it fits now; UINT32_MAX if it never fits
  *         (larger than the hourly limit, or @p len above
  *         @ref LS_MAX_PAYLOAD_SIZE), or on error (no context, ISR).
  */
-uint32_t ls_dc_wait_ms(struct ls_ctx *ctx, size_t len, bool ack_req);
+uint32_t ls_dc_wait_ms(struct ls_ctx *ctx, size_t len);
 
 #endif /* LORA_STAR_DUTY_CYCLE_H_ */

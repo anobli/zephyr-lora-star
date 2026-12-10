@@ -515,6 +515,22 @@ int ls_join_start(struct ls_ctx *ctx, const uint8_t dev_eui[LS_DEV_EUI_SIZE],
 	return ret;
 }
 
+/* A join the duty cycle refused: again once its JOIN_REQ fits. */
+static void ls_join_hello_join_done(struct ls_ctx *ctx, int result, void *user_data)
+{
+	uint32_t wait;
+
+	ARG_UNUSED(user_data);
+
+	if (result != -EAGAIN) {
+		return;
+	}
+	wait = ls_dc_wait_ms(ctx, LS_JOIN_REQ_PAYLOAD_SIZE);
+	wait = MIN(wait, 60U * 60U * 1000U);
+	LOG_INF("Join after COORD_HELLO in %u ms (duty cycle)", wait);
+	k_work_reschedule(&hello_join.work, K_MSEC(wait + 1));
+}
+
 /* In the LoRa Star thread, like the other joins. */
 static void ls_join_hello_join_call(struct ls_ctx *ctx, void *arg)
 {
@@ -524,7 +540,7 @@ static void ls_join_hello_join_call(struct ls_ctx *ctx, void *arg)
 	ARG_UNUSED(arg);
 
 	ls_get_dev_eui(dev_eui);
-	ret = ls_join_start(ctx, dev_eui, NULL, NULL);
+	ret = ls_join_start(ctx, dev_eui, ls_join_hello_join_done, NULL);
 	if (ret < 0 && ret != -EBUSY) {
 		LOG_WRN("Join failed to start: %d", ret);
 	}

@@ -220,6 +220,35 @@ config LORA_STAR_TX_RETRY_BACKOFF_MS
 
 menu "Duty cycle"
 
+config LORA_STAR_DUTY_CYCLE
+	bool "Keep within the EU868 duty cycle"
+	default y
+	help
+	  Refuse (-EAGAIN) a frame that would take the device over its
+	  hourly airtime limit on the band it sends on: with the
+	  default sub-bands, 1 % for a node and 10 % for the coordinator.
+	  The airtime is counted either way (see ls_dc_get()).  Disable
+	  only for tests.
+
+config LORA_STAR_DC_COORD_RESERVE_PERCENT
+	int "Share of the coordinator's limit kept for its replies (%)"
+	default 20
+	range 0 90
+	depends on LORA_STAR_COORDINATOR
+	help
+	  The coordinator's own sends, and the downlinks its ACKs carry, must
+	  leave this much of its hourly limit free: its ACKs, JOIN_ACCEPTs
+	  and PAIR_ACCEPTs use it.
+
+config LORA_STAR_DC_NOTICE_PERCENT
+	int "Most of the coordinator's limit its notices may take (%)"
+	default 10
+	range 1 100
+	depends on LORA_STAR_COORDINATOR
+	help
+	  Bounds the airtime of SESSION_UNKNOWN and COORD_HELLO, which
+	  frames from others trigger.
+
 config LORA_STAR_DC_LOW_PERCENT
 	int "Duty cycle used above which the level is LOW (%)"
 	default 80

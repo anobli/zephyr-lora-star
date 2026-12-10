@@ -500,15 +500,6 @@ void ls_session_start(struct ls_session *session, const uint8_t key[LS_NETWORK_K
 	session->active = true;
 }
 
-/*
- * Send the frame of a TX event, signed (and encrypted) with its key: the
- * one given, or, resolved now, its destination's session key.
- *
- * *fcnt: the frame counter to send it with, 0 for a new one; returns the
- * one it was sent with. A frame sent with a session takes the session's
- * next counter, the session recorded in *sess_gen (if not NULL): a request
- * sends its frame again with the same counter, unless the session changed.
- */
 static int ls_transmit(struct ls_ctx *ctx, const struct ls_event *ev, uint32_t *fcnt,
 		       uint32_t *sess_gen)
 {
@@ -516,6 +507,11 @@ static int ls_transmit(struct ls_ctx *ctx, const struct ls_event *ev, uint32_t *
 	struct ls_frame frame = ev->tx.frame;
 	const uint8_t *key = ev->tx.key;
 	int ret;
+
+	/* Each attempt: a retry that no longer fits ends the request. */
+	if (!ls_dc_fits(ctx, ls_frame_get_type(&frame), LS_FRAME_SIZE(frame.payload_len))) {
+		return -EAGAIN;
+	}
 
 	if (ev->tx.use_session) {
 		struct ls_session *session = ls_session_get(ctx, ls_frame_get_dst(&frame));
@@ -604,7 +600,11 @@ static void ls_request_finish(struct ls_ctx *ctx, struct ls_request *rq, int ret
 	/* An uplink of the node's session, acknowledged or not. */
 	if (!ls_is_coordinator(ctx) && rq->tx.tx.use_session &&
 	    ls_frame_get_type(&rq->tx.tx.frame) == LS_TYPE_DATA) {
-		ls_join_uplink_result(ctx, ret);
+		/* A retry the duty cycle refused: the attempt before timed out. */
+		bool timed_out =
+			ret == -EAGAIN && rq->retries_left < CONFIG_LORA_STAR_TX_MAX_RETRIES;
+
+		ls_join_uplink_result(ctx, timed_out ? -ETIMEDOUT : ret);
 	}
 #endif
 
@@ -840,10 +840,23 @@ static void ls_send_ack(struct ls_ctx *ctx, struct ls_frame *data, bool again)
 		return;
 	}
 
+	/* The ACK itself first: a downlink that does not fit stays queued. */
+	if (!ls_dc_fits(ctx, LS_TYPE_ACK, LS_FRAME_SIZE(LS_ACK_FCNT_SIZE))) {
+		return;
+	}
+
 	sys_put_le32(ls_frame_get_fcnt(data), payload);
 	if (ls_is_coordinator(ctx) && !again) {
-		has_downlink = ls_coord_take_downlink(peer, payload + LS_ACK_FCNT_SIZE,
-						      &downlink_len, &downlink_cb, &downlink_ud);
+		size_t len = ls_coord_downlink_len(peer);
+
+		/* Within the coordinator's reserve, like its own frames. */
+		if (len > 0 && (!IS_ENABLED(CONFIG_LORA_STAR_DUTY_CYCLE) ||
+				ls_dc_frame_wait_ms(ctx, LS_TYPE_DATA,
+						    LS_FRAME_SIZE(LS_ACK_FCNT_SIZE + len)) == 0)) {
+			has_downlink =
+				ls_coord_take_downlink(peer, payload + LS_ACK_FCNT_SIZE,
+						       &downlink_len, &downlink_cb, &downlink_ud);
+		}
 	}
 
 	ls_frame_build(&ack, LS_TYPE_ACK, ctx->own_addr, peer,

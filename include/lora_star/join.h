@@ -53,6 +53,7 @@
  *
  * @param ctx       LoRa Star context.
  * @param result    0 on success, -ETIMEDOUT if all retries were exhausted,
+ *                  -EAGAIN if a JOIN_REQ did not fit in the duty cycle,
  *                  another negative errno on hard failure.
  * @param user_data Opaque pointer supplied to @ref ls_join_start().
  */

@@ -172,6 +172,14 @@ void ls_coord_clear_sessions(void);
 bool ls_coord_notify_allowed(uint16_t short_addr);
 
 /**
+ * @brief Length of the downlink queued for a node.
+ *
+ * @param short_addr  Node short address.
+ * @return The length in bytes, 0 if there is none.
+ */
+size_t ls_coord_downlink_len(uint16_t short_addr);
+
+/**
  * @brief Take the downlink queued for a node (used to acknowledge its uplink).
  *
  * @param short_addr Node the ACK goes to.
@@ -217,6 +225,13 @@ static inline bool ls_coord_notify_allowed(uint16_t short_addr)
 {
 	ARG_UNUSED(short_addr);
 	return false;
+}
+
+/** @brief No downlink is queued. */
+static inline size_t ls_coord_downlink_len(uint16_t short_addr)
+{
+	ARG_UNUSED(short_addr);
+	return 0;
 }
 
 /* Coordinator role not built — never called by the ACK path, but keeps it

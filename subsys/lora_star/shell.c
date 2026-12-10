@@ -40,6 +40,7 @@
 #endif
 
 #include "coord_internal.h"
+#include "duty_cycle_internal.h"
 #include "event.h"
 #include "mac.h"
 
@@ -506,6 +507,40 @@ static int cmd_netkey(const struct shell *sh, size_t argc, char **argv)
 	return print_kcv(sh, ctx);
 }
 
+static int cmd_dc(const struct shell *sh, size_t argc, char **argv)
+{
+	static const char *const levels[] = {"ok", "low", "full"};
+	struct ls_ctx *ctx = ls_get_ctx();
+	struct ls_dc_info dc;
+	int ret;
+
+	BUILD_ASSERT(ARRAY_SIZE(levels) == LS_DC_LEVEL_COUNT);
+	use_shell(sh);
+
+	if (argc > 2 || (argc == 2 && strcmp(argv[1], "reset") != 0)) {
+		return fail(sh, -EINVAL, "usage: dc [reset]");
+	}
+	if (argc == 2) {
+		if (!IS_ENABLED(CONFIG_LORA_STAR_SHELL_DEBUG)) {
+			return fail(sh, -ENOTSUP, "dc reset needs CONFIG_LORA_STAR_SHELL_DEBUG");
+		}
+		ret = ls_dc_reset(ctx);
+		if (ret < 0) {
+			return fail(sh, ret, "stack not initialised");
+		}
+	}
+
+	ret = ls_dc_get(ctx, &dc);
+	if (ret < 0) {
+		return fail(sh, ret, "stack not initialised");
+	}
+	shell_print(sh, "duty_used: %u", dc.used_ms);
+	shell_print(sh, "duty_limit: %u", dc.limit_ms);
+	shell_print(sh, "duty_level: %s", levels[dc.level]);
+	shell_print(sh, "duty_enforced: %s", yes_no(IS_ENABLED(CONFIG_LORA_STAR_DUTY_CYCLE)));
+	return done(sh);
+}
+
 static int cmd_stats(const struct shell *sh, size_t argc, char **argv)
 {
 	struct ls_ctx *ctx = ls_get_ctx();
@@ -538,6 +573,7 @@ static int cmd_stats(const struct shell *sh, size_t argc, char **argv)
 	shell_print(sh, "rx_bad_payload: %u", s.rx_bad_payload);
 	shell_print(sh, "rx_dup_reacked: %u", s.rx_dup_reacked);
 	shell_print(sh, "tx_ack_late: %u", s.tx_ack_late);
+	shell_print(sh, "tx_dc_refused: %u", s.tx_dc_refused);
 	return done(sh);
 }
 
@@ -1102,6 +1138,7 @@ SHELL_STATIC_SUBCMD_SET_CREATE(
 			LS_CMD(rx, "[on|off]: keep the radio receiving", cmd_rx),
 	LS_COND_CMD(CONFIG_LORA_STAR_COORDINATOR, nodes, NODES_HELP, cmd_nodes)
 		LS_CMD(stats, "[reset]: traffic counters", cmd_stats),
+	LS_CMD(dc, "[reset]: duty cycle (reset: forget the airtime spent, for tests only)", cmd_dc),
 	LS_COND_CMD(CONFIG_LORA_STAR_SHELL_DEBUG, raw,
 		    "tx <hex> | rx on|off: send bytes as they are, print every frame received",
 		    cmd_raw) LS_CMD(factory_reset,

@@ -1700,7 +1700,7 @@ ZTEST(lora_star_status, test_duty_cycle_accounting)
 	g_ctx->role = LS_ROLE_NODE;
 	zassert_ok(ls_dc_get(g_ctx, &node));
 	zassert_equal(node.used_ms, node0.used_ms);
-	zassert_equal(ls_dc_wait_ms(g_ctx, LS_MAX_PAYLOAD_SIZE + 1, false), UINT32_MAX);
+	zassert_equal(ls_dc_wait_ms(g_ctx, LS_MAX_PAYLOAD_SIZE + 1), UINT32_MAX);
 	zassert_equal(ls_dc_get(g_ctx, NULL), -EINVAL);
 }
 
@@ -1715,13 +1715,6 @@ static int dc_add_fn(struct ls_ctx *ctx, void *arg)
 	struct dc_add *a = arg;
 
 	ls_dc_state_restore(&ctx->_dc.band[LS_DC_BAND_G1], a->ms, 1, a->now);
-	return 0;
-}
-
-static int dc_clear_fn(struct ls_ctx *ctx, void *arg)
-{
-	ARG_UNUSED(arg);
-	memset(&ctx->_dc, 0, sizeof(ctx->_dc));
 	return 0;
 }
 
@@ -1746,16 +1739,16 @@ ZTEST(lora_star_status, test_duty_cycle_levels)
 				 .now = now}));
 	zassert_ok(ls_dc_get(g_ctx, &info));
 	zassert_equal(info.level, LS_DC_LOW);
-	zassert_equal(ls_dc_wait_ms(g_ctx, 1, false), 0);
+	zassert_equal(ls_dc_wait_ms(g_ctx, 1), 0);
 
 	/* Full: not even a 1-byte frame fits, for about an hour. */
 	zassert_ok(ls_call_sync(g_ctx, dc_add_fn, &(struct dc_add){.ms = 36000, .now = now}));
 	zassert_ok(ls_dc_get(g_ctx, &info));
 	zassert_equal(info.level, LS_DC_FULL);
-	zassert_true(ls_dc_wait_ms(g_ctx, 1, false) > 59 * 60 * 1000U);
+	zassert_true(ls_dc_wait_ms(g_ctx, 1) > 59 * 60 * 1000U);
 
 	/* As a new init does: the other tests send freely. */
-	zassert_ok(ls_call_sync(g_ctx, dc_clear_fn, NULL));
+	zassert_ok(ls_dc_reset(g_ctx));
 }
 
 ZTEST_SUITE(lora_star_status, NULL, status_setup, status_before, NULL, NULL);

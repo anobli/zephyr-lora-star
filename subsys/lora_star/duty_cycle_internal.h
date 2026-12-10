@@ -12,6 +12,16 @@
 #define LS_DUTY_CYCLE_INTERNAL_H
 
 #include <lora_star/duty_cycle.h>
+#include <lora_star/frame.h>
+
+/**
+ * @brief Forget the airtime spent, as a reboot does.  For tests only: the
+ *        legal limit is no longer kept.
+ *
+ * @param ctx  LoRa Star context.
+ * @return 0, -ENODEV if ls_init() was not called, -EWOULDBLOCK from an ISR.
+ */
+int ls_dc_reset(struct ls_ctx *ctx);
 
 /**
  * @brief Band a frequency belongs to.
@@ -140,5 +150,31 @@ uint32_t ls_dc_fit_ms(const struct ls_dc *dc, enum ls_dc_band band, uint32_t nee
  * @param ctx  LoRa Star context.
  */
 void ls_dc_init(struct ls_ctx *ctx);
+
+/**
+ * @brief Least wait until this device may send a frame.
+ *
+ * Replies (ACKs, accepts) may use all of the limit. The other frames leave
+ * room for them, and the coordinator's notices also have a limit of their own.
+ *
+ * @param ctx        LoRa Star context.
+ * @param type       Type of the frame.
+ * @param frame_len  Length of the whole frame, in bytes.
+ * @return The wait in ms, 0 if the frame fits now, UINT32_MAX if it never
+ *         does.
+ */
+uint32_t ls_dc_frame_wait_ms(struct ls_ctx *ctx, enum ls_frame_type type, size_t frame_len);
+
+/**
+ * @brief May this device send a frame now?
+ *
+ * A frame refused is counted in @ref ls_stats::tx_dc_refused.
+ *
+ * @param ctx        LoRa Star context.
+ * @param type       Type of the frame.
+ * @param frame_len  Length of the whole frame, in bytes.
+ * @return true if it fits, or without @c CONFIG_LORA_STAR_DUTY_CYCLE.
+ */
+bool ls_dc_fits(struct ls_ctx *ctx, enum ls_frame_type type, size_t frame_len);
 
 #endif /* LS_DUTY_CYCLE_INTERNAL_H */

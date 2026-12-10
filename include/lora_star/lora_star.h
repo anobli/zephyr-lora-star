@@ -128,6 +128,8 @@ struct ls_stats {
 	uint32_t rx_dup_reacked;
 	/** ACKs not sent: too late for the sender's window. */
 	uint32_t tx_ack_late;
+	/** Frames not sent: they did not fit in the duty cycle. */
+	uint32_t tx_dc_refused;
 };
 
 /**
@@ -673,9 +675,10 @@ void ls_unregister_frame_cb(struct ls_ctx *ctx, struct ls_frame_handler *handler
  * @param dst   Destination short address.
  * @param data  Application payload buffer.
  * @param len   Payload length in bytes.
- * @return 0 on success, -EDEADLK from the LoRa Star thread (e.g. a frame
- *         callback: use @ref ls_send_data_async()), -EWOULDBLOCK from an
- *         ISR, negative errno on other failures.
+ * @return 0 on success, -EAGAIN if it does not fit in the duty cycle (see
+ *         ls_dc_wait_ms()), -EDEADLK from the LoRa Star thread (e.g. a
+ *         frame callback: use @ref ls_send_data_async()), -EWOULDBLOCK from
+ *         an ISR, negative errno on other failures.
  */
 int ls_send_data(struct ls_ctx *ctx, uint16_t dst, const uint8_t *data, size_t len);
 
@@ -699,7 +702,8 @@ int ls_send_data(struct ls_ctx *ctx, uint16_t dst, const uint8_t *data, size_t l
  * @param data  Application payload buffer.
  * @param len   Payload length in bytes.
  * @return 0 on ACK received, -ETIMEDOUT if all retries are exhausted,
- *         -EDEADLK from the LoRa Star thread (e.g. a frame callback: use
+ *         -EAGAIN if an attempt did not fit in the duty cycle (see
+ *         ls_dc_wait_ms()), -EDEADLK from the LoRa Star thread (e.g. a frame callback: use
  *         @ref ls_send_data_ack_async()), -EWOULDBLOCK from an ISR,
  *         negative errno on other failures.
  */
@@ -711,9 +715,16 @@ int ls_send_data_ack(struct ls_ctx *ctx, uint16_t dst, const uint8_t *data, size
  * Invoked from the LoRa Star thread once the send has completed (or
  * failed).  The callback must not block for long.
  *
- * @param ret        0 on success, negative errno on failure, or -ETIMEDOUT
- *                   when @ref ls_send_data_ack_async() exhausts all retries.
- * @param user_data  Opaque pointer supplied at registration time.
+ * @param ret        0 on success, or:
+ *                   -ETIMEDOUT when no attempt of a frame sent with
+ *                   @ref ls_send_data_ack_async() got an ACK,
+ *                   -EAGAIN when the frame (or a retry) did not fit in the
+ *                   duty cycle: nothing more was sent,
+ *                   -ENOTCONN when the session ended before the frame was
+ *                   sent,
+ *                   -EBUSY when too many frames already wait for their ACK,
+ *                   another negative errno when the radio failed.
+ * @param user_data  Opaque pointer given with the callback.
  */
 typedef void (*ls_send_cb)(int ret, void *user_data);
 
@@ -742,10 +753,10 @@ int ls_send_data_async(struct ls_ctx *ctx, uint16_t dst, const uint8_t *data, si
 /**
  * @brief Send a DATA frame and wait for an ACK (async).
  *
- * Convenience wrapper around ls_send_async().  Copies @p data into the
- * internal TX queue and returns immediately.  @p done_cb is invoked from the
- * LoRa Star thread with the result (0 on ACK received, -ETIMEDOUT after all
- * retries, negative errno on other failures).
+ * Copies @p data into the event queue and returns immediately.  @p done_cb is
+ * called from the LoRa Star thread with the result (see @ref ls_send_cb): 0
+ * once the ACK is received.  One such frame is in flight at a time: the next
+ * ones wait for it to end, up to 4 of them.
  *
  * Safe to call from any context including ISRs, GPIO callbacks, and the
  * system workqueue.

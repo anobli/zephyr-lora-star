@@ -67,7 +67,7 @@ int ls_mac_rx_update(struct ls_ctx *ctx)
 }
 
 /* Transmit with RX stopped, then receive again if wanted. */
-static int ls_mac_radio_tx(struct ls_ctx *ctx, uint8_t *buf, size_t len)
+static int ls_mac_radio_tx(struct ls_ctx *ctx, uint8_t *buf, size_t len, bool notice)
 {
 	bool coord = ls_is_coordinator(ctx);
 	/* Before the send, which blocks for the airtime. */
@@ -86,8 +86,12 @@ static int ls_mac_radio_tx(struct ls_ctx *ctx, uint8_t *buf, size_t len)
 	ret = ls_radio_tx(ctx->radio_dev, buf, len, &on_air);
 	/* Counted if it may have gone on air, even on error. */
 	if (on_air) {
-		ls_dc_record(&ctx->_dc, ls_dc_band_of(ls_radio_tx_frequency(coord)),
-			     ls_mac_airtime_ms(ctx, len), start);
+		uint32_t air = ls_mac_airtime_ms(ctx, len);
+
+		ls_dc_record(&ctx->_dc, ls_dc_band_of(ls_radio_tx_frequency(coord)), air, start);
+		if (notice) {
+			ls_dc_state_record(&ctx->_dc.notice, air, start);
+		}
 	}
 	if (ret < 0) {
 		LS_STAT_INC(ctx, tx_errors);
@@ -153,7 +157,8 @@ int ls_mac_send(struct ls_ctx *ctx, struct ls_frame *frame, const uint8_t *key)
 		}
 	}
 
-	return ls_mac_radio_tx(ctx, frame->buf, LS_FRAME_SIZE(frame->payload_len));
+	return ls_mac_radio_tx(ctx, frame->buf, LS_FRAME_SIZE(frame->payload_len),
+			       type == LS_TYPE_SESSION_UNKNOWN || type == LS_TYPE_COORD_HELLO);
 }
 
 int ls_mac_send_raw(struct ls_ctx *ctx, const uint8_t *data, size_t len)
@@ -173,7 +178,7 @@ int ls_mac_send_raw(struct ls_ctx *ctx, const uint8_t *data, size_t len)
 	/* The radio API takes a non-const buffer. */
 	memcpy(buf, data, len);
 
-	return ls_mac_radio_tx(ctx, buf, len);
+	return ls_mac_radio_tx(ctx, buf, len, false);
 }
 
 /* Receive monitor: sees every frame the radio delivers, before any check. */

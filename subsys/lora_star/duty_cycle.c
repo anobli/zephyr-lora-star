@@ -188,18 +188,90 @@ uint32_t ls_dc_fit_ms(const struct ls_dc *dc, enum ls_dc_band band, uint32_t nee
  * The duty cycle of this device
  */
 
+/* What a frame may use of the device's hourly airtime. */
+enum dc_class {
+	/* ACKs and accepts: up to the limit. */
+	DC_PRIO,
+	/* The coordinator's notices: also capped on their own. */
+	DC_NOTICE,
+	/* The rest: some room left for the replies. */
+	DC_STD,
+};
+
+static enum dc_class ls_dc_class_of(enum ls_frame_type type)
+{
+	switch (type) {
+	case LS_TYPE_ACK:
+	case LS_TYPE_JOIN_ACCEPT:
+	case LS_TYPE_PAIR_ACCEPT:
+		return DC_PRIO;
+	case LS_TYPE_SESSION_UNKNOWN:
+	case LS_TYPE_COORD_HELLO:
+		return DC_NOTICE;
+	default:
+		return DC_STD;
+	}
+}
+
 static enum ls_dc_band ls_dc_tx_band(struct ls_ctx *ctx)
 {
 	return ls_dc_band_of(ls_radio_tx_frequency(ls_is_coordinator(ctx)));
 }
 
-/* Airtime a frame of len payload bytes takes, its retries included. */
-static uint32_t ls_dc_need_ms(struct ls_ctx *ctx, size_t len, bool ack_req)
+/*
+ * Least wait until a frame of frame_len bytes of this class fits: the
+ * coordinator's own frames leave its reserve free, a node's leave room
+ * for one ACK it may owe; notices also stay within their cap.
+ */
+uint32_t ls_dc_frame_wait_ms(struct ls_ctx *ctx, enum ls_frame_type type, size_t frame_len)
 {
-	uint32_t one = ls_mac_airtime_ms(ctx, LS_FRAME_SIZE(len));
+	enum dc_class class = ls_dc_class_of(type);
+	enum ls_dc_band band = ls_dc_tx_band(ctx);
+	uint32_t need = ls_mac_airtime_ms(ctx, frame_len);
+	uint32_t floor = 0;
+	int64_t now = k_uptime_get();
+	uint32_t wait;
 
-	return ack_req ? one * (1U + CONFIG_LORA_STAR_TX_MAX_RETRIES) : one;
+	if (class == DC_STD) {
+#ifdef CONFIG_LORA_STAR_COORDINATOR
+		if (ls_is_coordinator(ctx)) {
+			floor = (uint32_t)((uint64_t)ls_dc_limit_ms(band) *
+					   CONFIG_LORA_STAR_DC_COORD_RESERVE_PERCENT / 100U);
+		}
+#endif
+		if (!ls_is_coordinator(ctx)) {
+			floor = ls_mac_airtime_ms(ctx, LS_FRAME_SIZE(LS_ACK_FCNT_SIZE));
+		}
+	}
+
+	wait = ls_dc_fit_ms(&ctx->_dc, band, need + floor, now);
+
+#ifdef CONFIG_LORA_STAR_COORDINATOR
+	if (class == DC_NOTICE) {
+		uint32_t cap = (uint32_t)((uint64_t)ls_dc_limit_ms(band) *
+					  CONFIG_LORA_STAR_DC_NOTICE_PERCENT / 100U);
+
+		wait = MAX(wait, ls_dc_state_fit_ms(&ctx->_dc.notice, cap, need, now));
+	}
+#endif
+	return wait;
 }
+
+/* The frame fits in the duty cycle now (always, without enforcement). */
+bool ls_dc_fits(struct ls_ctx *ctx, enum ls_frame_type type, size_t frame_len)
+{
+	if (!IS_ENABLED(CONFIG_LORA_STAR_DUTY_CYCLE) ||
+	    ls_dc_frame_wait_ms(ctx, type, frame_len) == 0) {
+		return true;
+	}
+	LS_STAT_INC(ctx, tx_dc_refused);
+	LOG_DBG("Frame type 0x%02x does not fit in the duty cycle", type);
+	return false;
+}
+
+/*
+ * Duty cycle: the application's view
+ */
 
 static int ls_dc_get_fn(struct ls_ctx *ctx, void *arg)
 {
@@ -209,7 +281,8 @@ static int ls_dc_get_fn(struct ls_ctx *ctx, void *arg)
 
 	info->used_ms = ls_dc_used_ms(&ctx->_dc, band, now);
 	info->limit_ms = ls_dc_limit_ms(band);
-	if (ls_dc_fit_ms(&ctx->_dc, band, ls_dc_need_ms(ctx, 1, false), now) > 0) {
+	/* Not even the smallest frame, at the highest priority. */
+	if (ls_dc_fit_ms(&ctx->_dc, band, ls_mac_airtime_ms(ctx, LS_FRAME_SIZE(1)), now) > 0) {
 		info->level = LS_DC_FULL;
 	} else if ((uint64_t)info->used_ms * 100U >=
 		   (uint64_t)info->limit_ms * CONFIG_LORA_STAR_DC_LOW_PERCENT) {
@@ -231,7 +304,6 @@ int ls_dc_get(struct ls_ctx *ctx, struct ls_dc_info *info)
 
 struct dc_wait_arg {
 	size_t len;
-	bool ack_req;
 	uint32_t wait_ms;
 };
 
@@ -239,14 +311,13 @@ static int ls_dc_wait_fn(struct ls_ctx *ctx, void *arg)
 {
 	struct dc_wait_arg *a = arg;
 
-	a->wait_ms = ls_dc_fit_ms(&ctx->_dc, ls_dc_tx_band(ctx),
-				  ls_dc_need_ms(ctx, a->len, a->ack_req), k_uptime_get());
+	a->wait_ms = ls_dc_frame_wait_ms(ctx, LS_TYPE_DATA, LS_FRAME_SIZE(a->len));
 	return 0;
 }
 
-uint32_t ls_dc_wait_ms(struct ls_ctx *ctx, size_t len, bool ack_req)
+uint32_t ls_dc_wait_ms(struct ls_ctx *ctx, size_t len)
 {
-	struct dc_wait_arg a = {.len = len, .ack_req = ack_req, .wait_ms = UINT32_MAX};
+	struct dc_wait_arg a = {.len = len, .wait_ms = UINT32_MAX};
 
 	if (len > LS_MAX_PAYLOAD_SIZE) {
 		return UINT32_MAX;
@@ -255,6 +326,18 @@ uint32_t ls_dc_wait_ms(struct ls_ctx *ctx, size_t len, bool ack_req)
 		return UINT32_MAX;
 	}
 	return a.wait_ms;
+}
+
+static int ls_dc_reset_fn(struct ls_ctx *ctx, void *arg)
+{
+	ARG_UNUSED(arg);
+	memset(&ctx->_dc, 0, sizeof(ctx->_dc));
+	return 0;
+}
+
+int ls_dc_reset(struct ls_ctx *ctx)
+{
+	return ls_call_sync(ctx, ls_dc_reset_fn, NULL);
 }
 
 void ls_dc_init(struct ls_ctx *ctx)

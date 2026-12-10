@@ -12,6 +12,8 @@ common:
   # Test profile: SF7 keeps response windows short.
   extra_configs:
     - CONFIG_LORA_STAR_MODEM_SF=7
+    # Duty cycle not enforced: these tests send freely.
+    - CONFIG_LORA_STAR_DUTY_CYCLE=n
   harness: pytest
 tests:
   lora_star.integration.cli:
