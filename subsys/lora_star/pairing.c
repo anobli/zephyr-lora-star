@@ -501,14 +501,19 @@ static int ls_pairing_pair_accept_cb(struct ls_ctx *ctx, struct ls_frame *frame,
 	memset(pair_ctx->_priv_key, 0, sizeof(pair_ctx->_priv_key));
 	memset(pair_ctx->_pub_key, 0, sizeof(pair_ctx->_pub_key));
 
+	/*
+	 * Saved first: a key that would be gone after a reboot is not used.
+	 * The pairing fails; the node stays as it was.
+	 */
+	ret = ls_storage_save_network_key(network_key);
+	if (ret < 0) {
+		LOG_ERR("Failed to save the network key: %d", ret);
+		memset(network_key, 0, sizeof(network_key));
+		goto fail;
+	}
+
 	ls_set_network_key(ctx, network_key);
 	memset(network_key, 0, sizeof(network_key));
-
-	ret = ls_storage_save_network_key(ctx);
-	if (ret < 0) {
-		/* Usable until reboot: report it, but let the join go ahead. */
-		LOG_WRN("Failed to save the network key: %d", ret);
-	}
 
 	LOG_INF("Paired — network key received");
 	return 0;

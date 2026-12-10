@@ -172,12 +172,11 @@ struct ls_node_pairing_ctx {
 /**
  * @brief Start node pairing asynchronously.
  *
- * Submits the pairing sequence to the internal TX thread and returns
- * immediately.  The sequence generates an ephemeral ECDH keypair, broadcasts
- * a PAIR_REQ, and waits for a valid PAIR_ACCEPT.  On success it calls
- * @ref ls_set_network_key() on @p ctx, persists the key to Settings, and
- * starts the join handshake (see lora_star/join.h).  Retries up to
- * @c CONFIG_LORA_STAR_TX_MAX_RETRIES times with backoff.
+ * Generates an ephemeral ECDH keypair and a nonce, queues a PAIR_REQ and
+ * returns.  The LoRa Star thread broadcasts it, up to
+ * @c CONFIG_LORA_STAR_TX_MAX_RETRIES times more, until a valid PAIR_ACCEPT
+ * comes.  It then saves the network key to Settings, uses it, and joins (see
+ * lora_star/join.h).
  *
  * The result is delivered via @p cb (if non-NULL) from the LoRa Star thread.
  *

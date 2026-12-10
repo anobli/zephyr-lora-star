@@ -106,7 +106,8 @@ static int ls_coord_store_node(struct ls_ctx *ctx, const uint8_t dev_eui[LS_DEV_
 			       uint16_t short_addr)
 {
 	struct ls_coord_ctx *coord = ls_coord_get();
-	int slot;
+	struct ls_node_record rec;
+	int slot, ret;
 
 	slot = ls_coord_alloc_slot(coord);
 	if (slot < 0) {
@@ -115,20 +116,34 @@ static int ls_coord_store_node(struct ls_ctx *ctx, const uint8_t dev_eui[LS_DEV_
 	}
 
 	/*
+	 * Saved first, then added: a node that would be gone after a reboot
+	 * (its address given to another one) is not added.
+	 *
 	 * Keep every address in use below next_addr: auto-assignment then
 	 * never hands it out again, and a factory reset finds its record.
+	 * Saved before the record: an address saved as used but whose
+	 * record could not be is only skipped, never given twice.
 	 */
 	if (short_addr >= coord->next_addr) {
+		ret = ls_storage_coord_save_next_addr(ctx, short_addr + 1);
+		if (ret < 0) {
+			LOG_ERR("Cannot save the next address: %d", ret);
+			return ret;
+		}
 		coord->next_addr = short_addr + 1;
-		ls_storage_coord_save_next_addr(ctx, coord->next_addr);
+	}
+
+	memset(&rec, 0, sizeof(rec));
+	memcpy(rec.dev_eui, dev_eui, LS_DEV_EUI_SIZE);
+	ret = ls_storage_coord_save_node(short_addr, &rec);
+	if (ret < 0) {
+		LOG_ERR("Cannot save node 0x%04x: %d", short_addr, ret);
+		return ret;
 	}
 
 	coord->nodes[slot].active = true;
 	coord->nodes[slot].short_addr = short_addr;
-	memset(&coord->nodes[slot].rec, 0, sizeof(coord->nodes[slot].rec));
-	memcpy(coord->nodes[slot].rec.dev_eui, dev_eui, LS_DEV_EUI_SIZE);
-
-	ls_storage_coord_save_node(short_addr, &coord->nodes[slot].rec);
+	coord->nodes[slot].rec = rec;
 	return short_addr;
 }
 
@@ -284,11 +299,19 @@ int ls_coord_remove_node(struct ls_ctx *ctx, uint16_t short_addr)
 	struct coord_downlink *dl;
 	ls_send_cb done_cb = NULL;
 	void *user_data = NULL;
+	int ret;
 
 	ARG_UNUSED(ctx);
 
 	if (node == NULL) {
 		return -ENOENT;
+	}
+
+	/* Erased first: a node that would be back after a reboot stays. */
+	ret = ls_storage_coord_delete_node(short_addr);
+	if (ret < 0 && ret != -ENOENT) {
+		LOG_ERR("Cannot erase node 0x%04x: %d", short_addr, ret);
+		return ret;
 	}
 
 	k_mutex_lock(&coord_downlinks_lock, K_FOREVER);
@@ -301,7 +324,6 @@ int ls_coord_remove_node(struct ls_ctx *ctx, uint16_t short_addr)
 	k_mutex_unlock(&coord_downlinks_lock);
 
 	memset(node, 0, sizeof(*node));
-	(void)ls_storage_coord_delete_node(short_addr);
 
 	if (done_cb != NULL) {
 		done_cb(-ECANCELED, user_data);

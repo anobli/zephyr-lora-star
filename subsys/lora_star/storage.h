@@ -34,12 +34,15 @@ int ls_storage_init(void);
 int ls_storage_load_network_key(struct ls_ctx *ctx);
 
 /**
- * @brief Save @p ctx->network_key to Settings.
+ * @brief Save a network key to Settings.
  *
- * @param ctx  LoRa Star context.
+ * Save first, then use: a key that could not be saved must not be used
+ * (it would be gone after a reboot).
+ *
+ * @param key  The key.
  * @return 0 on success, negative errno on failure.
  */
-int ls_storage_save_network_key(struct ls_ctx *ctx);
+int ls_storage_save_network_key(const uint8_t key[LS_NETWORK_KEY_SIZE]);
 
 /**
  * @brief Delete the network key from Settings.

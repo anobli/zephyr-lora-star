@@ -24,10 +24,8 @@ void ls_session_start(struct ls_session *session, const uint8_t key[LS_NETWORK_K
 /**
  * @brief Set the network key.
  *
- * Called by the pairing application after the network key has been received
- * and decrypted from the PAIR_ACCEPT. The key is subsequently used to
- * bootstrap the join handshake (see lora_star/join.h) — not for DATA/ACK
- * traffic directly, which uses a session key derived during that handshake.
+ * In RAM only: a node that pairs saves the key it received first, then sets
+ * it here and joins with it (see lora_star/join.h).
  *
  * @param ctx  LoRa Star context.
  * @param key  16-byte network key.

@@ -136,9 +136,9 @@ int ls_storage_load_network_key(struct ls_ctx *ctx)
 	return ret;
 }
 
-int ls_storage_save_network_key(struct ls_ctx *ctx)
+int ls_storage_save_network_key(const uint8_t key[LS_NETWORK_KEY_SIZE])
 {
-	return settings_save_one(KEY_COMMON_NETKEY, ctx->network_key, LS_NETWORK_KEY_SIZE);
+	return settings_save_one(KEY_COMMON_NETKEY, key, LS_NETWORK_KEY_SIZE);
 }
 
 int ls_storage_delete_network_key(void)

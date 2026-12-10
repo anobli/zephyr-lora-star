@@ -273,7 +273,7 @@ int ls_init_coord(struct ls_ctx *ctx)
 		if (st != PSA_SUCCESS) {
 			return -EIO;
 		}
-		ret = ls_storage_save_network_key(ctx);
+		ret = ls_storage_save_network_key(ctx->network_key);
 		if (ret < 0) {
 			memset(ctx->network_key, 0, sizeof(ctx->network_key));
 			return ret;
@@ -1217,20 +1217,13 @@ int ls_network_key_kcv(struct ls_ctx *ctx, uint8_t kcv[LS_KCV_SIZE])
 
 static int ls_key_update_sync_fn(struct ls_ctx *ctx, void *arg)
 {
-	uint8_t old[LS_NETWORK_KEY_SIZE];
 	int ret;
 
-	memcpy(old, ctx->network_key, sizeof(old));
-	memcpy(ctx->network_key, arg, LS_NETWORK_KEY_SIZE);
-
-	ret = ls_storage_save_network_key(ctx);
-	if (ret < 0) {
-		memcpy(ctx->network_key, old, sizeof(old));
-	} else {
+	ret = ls_storage_save_network_key(arg);
+	if (ret == 0) {
+		memcpy(ctx->network_key, arg, LS_NETWORK_KEY_SIZE);
 		ls_drop_sessions(ctx, true);
 	}
-
-	memset(old, 0, sizeof(old));
 	return ret;
 }
 

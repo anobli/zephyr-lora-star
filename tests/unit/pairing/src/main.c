@@ -700,9 +700,6 @@ ZTEST(lora_star_pairing_node, test_node_pairing_flash_failure)
 	zassert_false(st.busy, "a join started");
 }
 
-/* Fails until a failed flash write fails the pairing (A3). */
-ZTEST_EXPECT_FAIL(lora_star_pairing_node, test_node_pairing_flash_failure);
-
 ZTEST_SUITE(lora_star_pairing_node, NULL, node_setup, node_before, node_after, NULL);
 
 #endif /* CONFIG_LORA_STAR_NODE */

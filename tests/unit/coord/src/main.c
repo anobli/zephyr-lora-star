@@ -344,8 +344,4 @@ ZTEST(coord_table, test_remove_node_flash_failure)
 	zassert_equal(active_nodes(), 1);
 }
 
-/* Fail until a failed flash write fails the operation (A3). */
-ZTEST_EXPECT_FAIL(coord_table, test_add_node_flash_failure);
-ZTEST_EXPECT_FAIL(coord_table, test_remove_node_flash_failure);
-
 ZTEST_SUITE(coord_table, NULL, coord_setup, coord_before, coord_after, NULL);

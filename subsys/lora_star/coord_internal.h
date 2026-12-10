@@ -22,7 +22,8 @@
  * Automatic addresses then continue after the highest address given. A node
  * already in the table keeps its address: @p short_addr is ignored.
  *
- * The record is persisted to Settings before returning.
+ * The record is saved to Settings first: if it cannot be, the node is not
+ * added.
  *
  * @param ctx         LoRa Star context.
  * @param dev_eui     Node DevEUI.
@@ -31,7 +32,8 @@
  * @param is_known    Optional output: true if the node was in the table
  *                    already. May be NULL.
  * @return The node's short address, -EINVAL on a bad argument, -EEXIST if
- *         another node has @p short_addr, -ENOSPC if the table is full.
+ *         another node has @p short_addr, -ENOSPC if the table is full, or
+ *         the Settings error if it cannot be saved.
  */
 int ls_coord_add_node(struct ls_ctx *ctx, const uint8_t dev_eui[LS_DEV_EUI_SIZE],
 		      uint16_t short_addr, bool *is_known);
@@ -41,14 +43,16 @@ int ls_coord_add_node(struct ls_ctx *ctx, const uint8_t dev_eui[LS_DEV_EUI_SIZE]
  *
  * For a node that joins: one already in the table gets its address back.
  *
- * The record is persisted to Settings before returning.
+ * The record is saved to Settings first: if it cannot be, the node is not
+ * added.
  *
  * @param ctx         LoRa Star context.
  * @param dev_eui     Node DevEUI.
  * @param is_known    Optional output: true if the node was in the table
  *                    already. May be NULL.
  * @return The node's short address, -EINVAL on a bad argument, -ENOSPC if
- *         the table is full or no address is left.
+ *         the table is full or no address is left, or the Settings error if
+ *         it cannot be saved.
  */
 int ls_coord_add_node_auto(struct ls_ctx *ctx, const uint8_t dev_eui[LS_DEV_EUI_SIZE],
 			   bool *is_known);
@@ -63,7 +67,8 @@ int ls_coord_add_node_auto(struct ls_ctx *ctx, const uint8_t dev_eui[LS_DEV_EUI_
  *
  * @param ctx         LoRa Star context.
  * @param short_addr  Address of the node to remove.
- * @return 0 on success, -ENOENT if no node has that address.
+ * @return 0 on success, -ENOENT if no node has that address, or the
+ *         Settings error if its record cannot be erased (the node stays).
  */
 int ls_coord_remove_node(struct ls_ctx *ctx, uint16_t short_addr);
 
