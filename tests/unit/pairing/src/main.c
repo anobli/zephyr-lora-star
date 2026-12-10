@@ -12,13 +12,19 @@
 #include <zephyr/drivers/lora.h>
 #include <zephyr/drivers/flash/flash_simulator.h>
 #include "ls_fake_radio.h"
+#include "ls_test_frames.h"
 
 #include <lora_star/lora_star.h>
 #include <lora_star/frame.h>
 #include <lora_star/coord.h>
 #include <lora_star/pairing.h>
+#include <lora_star/join.h>
+
+#include "coord_internal.h"
 #include "crypto.h"
+#include "event.h"
 #include "frame_internal.h"
+#include "join_internal.h"
 #include "lora_star_internal.h"
 #include "pairing_internal.h"
 
@@ -303,13 +309,8 @@ static void coord_after(void *fixture)
 	 */
 	k_msleep(100);
 
-	if (g_pair_ctx._pairing_open) {
-		ls_unregister_frame_cb(g_ctx, g_pair_ctx._pair_req_hdl);
-		g_pair_ctx._pair_req_hdl = NULL;
-		g_pair_ctx._pairing_open = false;
-		g_pair_ctx._cb = NULL;
-		k_work_cancel_delayable(&g_pair_ctx._close_work);
-	}
+	/* Whatever state the window is in (-EALREADY: closed already). */
+	(void)ls_pairing_coord_stop(&g_pair_ctx);
 }
 
 ZTEST(lora_star_pairing_coord, test_coord_init_next_addr)
@@ -505,6 +506,211 @@ ZTEST(lora_star_pairing_coord, test_trigger_cancel)
 	zassert_equal(g_pair_result, -ECANCELED);
 
 	zassert_equal(ls_pairing_cancel(), -EALREADY);
+}
+
+/*
+ * Pairing window: one node at a time, done once it joined
+ */
+
+/* A PAIR_REQ from dev_eui, at a strong RSSI. */
+static void inject_pair_req(const uint8_t dev_eui[LS_DEV_EUI_SIZE],
+			    const uint8_t node_pub[LS_PUBKEY_SIZE],
+			    const uint8_t nonce[LS_NONCE_SIZE])
+{
+	static uint8_t buf[LS_FRAME_SIZE(LS_PAIR_REQ_PAYLOAD_SIZE)];
+
+	build_pair_req(buf, sizeof(buf), dev_eui, node_pub, nonce);
+	ls_fake_radio_reset();
+	ls_fake_radio_set_rx(buf, sizeof(buf), -40, 5);
+	ls_fake_radio_trigger_rx();
+}
+
+/* Did the coordinator send a frame of this type within ms? */
+static bool sent_within(uint8_t type, int ms)
+{
+	for (int t = 0; t < ms; t += 10) {
+		uint32_t len;
+		const uint8_t *tx = ls_fake_radio_get_tx(&len);
+
+		if (tx != NULL && tx[0] == LS_VT(type)) {
+			return true;
+		}
+		k_msleep(10);
+	}
+	return false;
+}
+
+/*
+ * A node joins with join_cnt: true if a JOIN_ACCEPT came back; then *addr
+ * and key are its address and session key.
+ */
+static bool node_joins(const uint8_t dev_eui[LS_DEV_EUI_SIZE], uint32_t join_cnt, uint16_t *addr,
+		       uint8_t key[LS_NETWORK_KEY_SIZE])
+{
+	static uint8_t buf[LS_FRAME_SIZE(LS_JOIN_REQ_PAYLOAD_SIZE)];
+	const struct ls_join_accept_payload *ra;
+	const uint8_t *tx;
+	uint32_t len;
+
+	ls_test_join_req(buf, sizeof(buf), dev_eui, join_cnt, g_ctx->network_key,
+			 ls_get_network_id(g_ctx), 0);
+	ls_fake_radio_reset();
+	ls_fake_radio_set_rx(buf, sizeof(buf), -40, 5);
+	ls_fake_radio_trigger_rx();
+	if (!sent_within(LS_TYPE_JOIN_ACCEPT, 500)) {
+		return false;
+	}
+	tx = ls_fake_radio_get_tx(&len);
+	ra = (const struct ls_join_accept_payload *)(tx + LS_HDR_SIZE);
+	*addr = sys_get_le16(ra->short_addr);
+	ls_test_session_key(g_ctx->network_key, dev_eui, join_cnt, ra->coord_nonce, key);
+	return true;
+}
+
+/* The node uses its session: an uplink, with ACK_REQ. */
+static void node_uplink(uint16_t addr, uint32_t fcnt, const uint8_t key[LS_NETWORK_KEY_SIZE])
+{
+	struct ls_frame frame;
+
+	ls_test_uplink(&frame, addr, fcnt, LS_FLAG_ACK_REQ, key, ls_get_network_id(g_ctx));
+	ls_fake_radio_reset();
+	ls_fake_radio_set_rx(frame.buf, LS_FRAME_SIZE(1), -40, 5);
+	ls_fake_radio_trigger_rx();
+	k_msleep(100);
+}
+
+/* The node pairs (PAIR_ACCEPT sent to it). */
+static void node_pairs(const uint8_t dev_eui[LS_DEV_EUI_SIZE], const uint8_t nonce[LS_NONCE_SIZE])
+{
+	uint8_t node_pub[LS_PUBKEY_SIZE], node_priv[LS_PUBKEY_SIZE];
+
+	zassert_ok(test_ecdh_gen_keypair(node_pub, node_priv));
+	inject_pair_req(dev_eui, node_pub, nonce);
+	zassert_true(sent_within(LS_TYPE_PAIR_ACCEPT, 1000), "no PAIR_ACCEPT");
+}
+
+static int remove_node_fn(struct ls_ctx *ctx, void *arg)
+{
+	return ls_coord_remove_node(ctx, (uint16_t)POINTER_TO_UINT(arg));
+}
+
+/* Until the pairing window is fixed (protocol v2 step 15). */
+ZTEST_EXPECT_FAIL(lora_star_pairing_coord, test_coord_retry_answered);
+ZTEST_EXPECT_FAIL(lora_star_pairing_coord, test_coord_reports_after_join);
+ZTEST_EXPECT_FAIL(lora_star_pairing_coord, test_coord_other_eui_refused);
+ZTEST_EXPECT_FAIL(lora_star_pairing_coord, test_pair_resets_floor_record);
+ZTEST_EXPECT_FAIL(lora_star_pairing_coord, test_pair_resets_floor_tomb);
+ZTEST_EXPECT_FAIL(lora_star_pairing_coord, test_coord_new_nonce_answered);
+
+/* The node missed the PAIR_ACCEPT and sends its PAIR_REQ again: answered. */
+ZTEST(lora_star_pairing_coord, test_coord_retry_answered)
+{
+	static const uint8_t eui[LS_DEV_EUI_SIZE] = {0xA1, 0, 0, 0, 0, 0, 0, 0x01};
+	uint8_t node_pub[LS_PUBKEY_SIZE], node_priv[LS_PUBKEY_SIZE];
+	uint8_t nonce[LS_NONCE_SIZE] = {0x21, 0x22, 0x23, 0x24};
+
+	zassert_ok(test_ecdh_gen_keypair(node_pub, node_priv));
+	inject_pair_req(eui, node_pub, nonce);
+	zassert_true(sent_within(LS_TYPE_PAIR_ACCEPT, 1000), "no PAIR_ACCEPT");
+
+	inject_pair_req(eui, node_pub, nonce);
+	zassert_true(sent_within(LS_TYPE_PAIR_ACCEPT, 1000), "the retry was not answered");
+	zassert_equal(g_pair_calls, 0, "done before the node joined");
+}
+
+/* Success only once the node joined and used its session. */
+ZTEST(lora_star_pairing_coord, test_coord_reports_after_join)
+{
+	static const uint8_t eui[LS_DEV_EUI_SIZE] = {0xA1, 0, 0, 0, 0, 0, 0, 0x02};
+	uint8_t nonce[LS_NONCE_SIZE] = {0x31, 0x32, 0x33, 0x34};
+	uint8_t key[LS_NETWORK_KEY_SIZE];
+	uint16_t addr;
+
+	node_pairs(eui, nonce);
+	zassert_equal(k_sem_take(&g_join_sem, K_MSEC(300)), -EAGAIN, "done before the node joined");
+	zassert_true(ls_pairing_in_progress() || g_pair_calls == 0);
+
+	zassert_true(node_joins(eui, 1, &addr, key), "the paired node could not join");
+	node_uplink(addr, 1, key);
+	zassert_ok(k_sem_take(&g_join_sem, K_MSEC(1000)), "not done once the node joined");
+	zassert_equal(g_pair_calls, 1);
+	zassert_ok(g_pair_result);
+	zassert_mem_equal(g_paired_eui, eui, LS_DEV_EUI_SIZE);
+}
+
+/*
+ * The node restarted its pairing (new keys, new nonce): the coordinator
+ * answers that one, with its own key exchange.
+ */
+ZTEST(lora_star_pairing_coord, test_coord_new_nonce_answered)
+{
+	static const uint8_t eui[LS_DEV_EUI_SIZE] = {0xA1, 0, 0, 0, 0, 0, 0, 0x07};
+	uint8_t node_pub[LS_PUBKEY_SIZE], node_priv[LS_PUBKEY_SIZE];
+	uint8_t nonce2[LS_NONCE_SIZE] = {0x81, 0x82, 0x83, 0x84};
+	uint8_t nonce1[LS_NONCE_SIZE] = {0x91, 0x92, 0x93, 0x94};
+	uint8_t network_key[LS_NETWORK_KEY_SIZE];
+
+	node_pairs(eui, nonce1);
+
+	zassert_ok(test_ecdh_gen_keypair(node_pub, node_priv));
+	inject_pair_req(eui, node_pub, nonce2);
+	zassert_true(sent_within(LS_TYPE_PAIR_ACCEPT, 1000), "the new request was not answered");
+	decrypt_pair_accept(node_priv, eui, nonce2, network_key);
+	zassert_mem_equal(network_key, g_ctx->network_key, LS_NETWORK_KEY_SIZE);
+}
+
+/* While one node pairs, another is not answered; the first one still is. */
+ZTEST(lora_star_pairing_coord, test_coord_other_eui_refused)
+{
+	static const uint8_t eui1[LS_DEV_EUI_SIZE] = {0xA1, 0, 0, 0, 0, 0, 0, 0x03};
+	static const uint8_t eui2[LS_DEV_EUI_SIZE] = {0xA1, 0, 0, 0, 0, 0, 0, 0x04};
+	uint8_t pub1[LS_PUBKEY_SIZE], priv1[LS_PUBKEY_SIZE];
+	uint8_t pub2[LS_PUBKEY_SIZE], priv2[LS_PUBKEY_SIZE];
+	uint8_t nonce1[LS_NONCE_SIZE] = {0x41, 0x42, 0x43, 0x44};
+	uint8_t nonce2[LS_NONCE_SIZE] = {0x51, 0x52, 0x53, 0x54};
+
+	zassert_ok(test_ecdh_gen_keypair(pub1, priv1));
+	zassert_ok(test_ecdh_gen_keypair(pub2, priv2));
+	inject_pair_req(eui1, pub1, nonce1);
+	zassert_true(sent_within(LS_TYPE_PAIR_ACCEPT, 1000), "no PAIR_ACCEPT");
+
+	inject_pair_req(eui2, pub2, nonce2);
+	zassert_false(sent_within(LS_TYPE_PAIR_ACCEPT, 500), "another node paired meanwhile");
+
+	inject_pair_req(eui1, pub1, nonce1);
+	zassert_true(sent_within(LS_TYPE_PAIR_ACCEPT, 1000),
+		     "the first node is no longer answered");
+}
+
+/*
+ * An erased node pairs again: its JoinCnt starts over at 1, below the one
+ * the coordinator knows. The pairing resets that floor.
+ */
+ZTEST(lora_star_pairing_coord, test_pair_resets_floor_record)
+{
+	static const uint8_t eui[LS_DEV_EUI_SIZE] = {0xA1, 0, 0, 0, 0, 0, 0, 0x05};
+	uint8_t nonce[LS_NONCE_SIZE] = {0x61, 0x62, 0x63, 0x64};
+	uint8_t key[LS_NETWORK_KEY_SIZE];
+	uint16_t addr;
+
+	zassert_true(node_joins(eui, 5, &addr, key));
+	node_pairs(eui, nonce);
+	zassert_true(node_joins(eui, 1, &addr, key), "the floor was not reset");
+}
+
+/* The same for a node that was removed (its JoinCnt kept as a tombstone). */
+ZTEST(lora_star_pairing_coord, test_pair_resets_floor_tomb)
+{
+	static const uint8_t eui[LS_DEV_EUI_SIZE] = {0xA1, 0, 0, 0, 0, 0, 0, 0x06};
+	uint8_t nonce[LS_NONCE_SIZE] = {0x71, 0x72, 0x73, 0x74};
+	uint8_t key[LS_NETWORK_KEY_SIZE];
+	uint16_t addr;
+
+	zassert_true(node_joins(eui, 5, &addr, key));
+	zassert_ok(ls_call_sync(g_ctx, remove_node_fn, UINT_TO_POINTER(addr)));
+	zassert_false(node_joins(eui, 5, &addr, key), "a removed node joined with its old JoinCnt");
+	node_pairs(eui, nonce);
+	zassert_true(node_joins(eui, 1, &addr, key), "the floor was not reset");
 }
 
 ZTEST_SUITE(lora_star_pairing_coord, NULL, pairing_suite_setup, coord_before, coord_after, NULL);
