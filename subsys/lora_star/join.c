@@ -14,6 +14,7 @@
 #include <lora_star/lora_star.h>
 #include <lora_star/coord.h>
 #include <lora_star/join.h>
+#include <lora_star/duty_cycle.h>
 
 #include "coord_internal.h"
 #include "crypto.h"
@@ -21,6 +22,7 @@
 #include "join_internal.h"
 #include "lora_star_internal.h"
 #include "mac.h"
+#include "pairing_internal.h"
 #include "storage.h"
 
 LOG_MODULE_REGISTER(ls_join, CONFIG_LORA_STAR_LOG_LEVEL);
@@ -132,9 +134,14 @@ static int ls_join_req_cb(struct ls_ctx *ctx, struct ls_frame *frame, void *user
 		goto accept;
 	}
 
-	/* Replayed, or for a join it can no longer answer (it rebooted). */
-	if (join_cnt == 0 || (node != NULL && join_cnt <= node->rec.join_cnt) ||
-	    (node == NULL && join_cnt <= ls_storage_coord_load_tomb(rq->dev_eui))) {
+	/*
+	 * Replayed, or for a join it can no longer answer (it rebooted). Not
+	 * for the node being paired: erased, it starts over.
+	 */
+	if (join_cnt == 0 ||
+	    (!ls_pairing_floor_waived(rq->dev_eui) &&
+	     ((node != NULL && join_cnt <= node->rec.join_cnt) ||
+	      (node == NULL && join_cnt <= ls_storage_coord_load_tomb(rq->dev_eui))))) {
 		LOG_WRN("JOIN_REQ with old JoinCnt %u — ignoring", join_cnt);
 		return -EALREADY;
 	}
@@ -212,6 +219,7 @@ accept:
 	}
 
 	LOG_INF("Node 0x%04x %s", short_addr, is_known ? "joined again" : "registered");
+	ls_pairing_node_joined(short_addr);
 
 	ls_notify(ctx, &(struct ls_notify){
 			       .type = LS_NOTIFY_NODE_JOIN,
@@ -313,6 +321,93 @@ struct join_node_state {
 };
 
 static struct join_node_state node_state;
+
+/*
+ * The join after a pairing (LoRa Star thread): waits for the join in flight,
+ * if any (it uses the network key of before), then confirms the pairing.
+ */
+static struct {
+	bool pending;
+	uint8_t dev_eui[LS_DEV_EUI_SIZE];
+} pair_join;
+
+static void ls_join_pair_confirm_send(struct ls_ctx *ctx, bool again);
+
+static void ls_join_pair_confirm_done(int ret, void *user_data)
+{
+	/* Refused by the duty cycle: once more, when it fits. */
+	if (ret == -EAGAIN && user_data == NULL) {
+		ls_join_pair_confirm_send(node_state.ctx, true);
+		return;
+	}
+	if (ret < 0) {
+		LOG_WRN("Pairing confirmation not acknowledged: %d", ret);
+	}
+}
+
+/* System work queue: ls_dc_wait_ms() cannot run in the LoRa Star thread. */
+static void ls_join_pair_confirm_work_fn(struct k_work *work)
+{
+	struct k_work_delayable *dwork = k_work_delayable_from_work(work);
+	uint32_t wait_ms = ls_dc_wait_ms(node_state.ctx, 0);
+
+	if (wait_ms == UINT32_MAX) {
+		LOG_WRN("Pairing confirmation does not fit the duty cycle");
+		return;
+	}
+	if (wait_ms > 0) {
+		k_work_reschedule(dwork, K_MSEC(wait_ms));
+		return;
+	}
+	ls_join_pair_confirm_send(node_state.ctx, false);
+}
+
+static K_WORK_DELAYABLE_DEFINE(pair_confirm_work, ls_join_pair_confirm_work_fn);
+static bool pair_confirm_retried;
+
+/*
+ * The coordinator's pairing ends once the new session is used: an empty
+ * uplink, not given to its application. again: the duty cycle refused it:
+ * sent once more, when it fits.
+ */
+static void ls_join_pair_confirm_send(struct ls_ctx *ctx, bool again)
+{
+	int ret;
+
+	if (again) {
+		k_work_reschedule(&pair_confirm_work, K_NO_WAIT);
+		return;
+	}
+	ret = ls_send_data_ack_async(ctx, LS_COORD_ADDR, NULL, 0, ls_join_pair_confirm_done,
+				     pair_confirm_retried ? UINT_TO_POINTER(1) : NULL);
+	pair_confirm_retried = true;
+	if (ret < 0) {
+		LOG_WRN("Pairing confirmation not sent: %d", ret);
+	}
+}
+
+static void ls_join_pair_join_done(struct ls_ctx *ctx, int ret, void *user_data)
+{
+	ARG_UNUSED(user_data);
+
+	if (ret < 0) {
+		return;
+	}
+	pair_confirm_retried = false;
+	ls_join_pair_confirm_send(ctx, false);
+}
+
+int ls_join_after_pairing(struct ls_ctx *ctx, const uint8_t dev_eui[LS_DEV_EUI_SIZE])
+{
+	int ret = ls_join_start(ctx, dev_eui, ls_join_pair_join_done, NULL);
+
+	if (ret == -EBUSY) {
+		memcpy(pair_join.dev_eui, dev_eui, LS_DEV_EUI_SIZE);
+		pair_join.pending = true;
+		return 0;
+	}
+	return ret;
+}
 
 /*
  * BootCnt of the coordinator's last boot the node knows of (JOIN_ACCEPT,
@@ -439,6 +534,15 @@ static void ls_join_on_done(int ret, void *user_data)
 				   .result = ret,
 				   .addr = ret == 0 ? st->ctx->own_addr : LS_ADDR_UNASSIGNED,
 			   });
+
+	/* A pairing ended while it ran: its own join now. */
+	if (pair_join.pending && !atomic_get(&st->busy)) {
+		pair_join.pending = false;
+		ret = ls_join_after_pairing(st->ctx, pair_join.dev_eui);
+		if (ret < 0) {
+			LOG_WRN("Join after pairing failed to start: %d", ret);
+		}
+	}
 }
 
 int ls_join_start(struct ls_ctx *ctx, const uint8_t dev_eui[LS_DEV_EUI_SIZE],

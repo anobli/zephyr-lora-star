@@ -247,6 +247,8 @@ static uint8_t g_paired_eui[LS_DEV_EUI_SIZE];
 
 static int g_pair_result;
 static int g_pair_calls;
+static bool g_paired_eui_null;
+static uint16_t g_next_addr_at_init;
 
 static void test_pairing_cb(struct ls_ctx *ctx, int result, const uint8_t *dev_eui, void *user_data)
 {
@@ -255,12 +257,13 @@ static void test_pairing_cb(struct ls_ctx *ctx, int result, const uint8_t *dev_e
 
 	g_pair_result = result;
 	g_pair_calls++;
-	if (result < 0) {
-		return;
+	g_paired_eui_null = dev_eui == NULL;
+	if (dev_eui != NULL) {
+		memcpy(g_paired_eui, dev_eui, LS_DEV_EUI_SIZE);
 	}
-
-	memcpy(g_paired_eui, dev_eui, LS_DEV_EUI_SIZE);
-	k_sem_give(&g_join_sem);
+	if (result == 0) {
+		k_sem_give(&g_join_sem);
+	}
 }
 
 static void *pairing_suite_setup(void)
@@ -276,6 +279,7 @@ static void *pairing_suite_setup(void)
 
 	ret = ls_pairing_coord_init(g_ctx, &g_pair_ctx);
 	zassert_equal(ret, 0, "ls_pairing_coord_init failed: %d", ret);
+	g_next_addr_at_init = ls_coord_get()->next_addr;
 
 	return NULL;
 }
@@ -315,9 +319,9 @@ static void coord_after(void *fixture)
 
 ZTEST(lora_star_pairing_coord, test_coord_init_next_addr)
 {
-	zassert_equal(ls_coord_get()->next_addr, LS_ADDR_MIN,
+	zassert_equal(g_next_addr_at_init, LS_ADDR_MIN,
 		      "next_addr should be LS_ADDR_MIN after init, got 0x%04x",
-		      ls_coord_get()->next_addr);
+		      g_next_addr_at_init);
 }
 
 ZTEST(lora_star_pairing_coord, test_coord_init_network_key_nonzero)
@@ -402,6 +406,8 @@ ZTEST(lora_star_pairing_coord, test_coord_join_bad_mic)
 	zassert_equal(ret, -EAGAIN, "PAIR_REQ with corrupted MIC must be rejected");
 }
 
+static bool sent_within(uint8_t type, int ms);
+
 ZTEST(lora_star_pairing_coord, test_coord_pair_valid_req)
 {
 	uint8_t node_pub[LS_PUBKEY_SIZE], node_priv[LS_PUBKEY_SIZE];
@@ -419,14 +425,11 @@ ZTEST(lora_star_pairing_coord, test_coord_pair_valid_req)
 	ls_fake_radio_set_rx(jr_buf, sizeof(jr_buf), -40, 5);
 	ls_fake_radio_trigger_rx();
 
-	ret = k_sem_take(&g_join_sem, K_MSEC(1000));
-	zassert_equal(ret, 0, "pairing callback did not fire within timeout");
-	zassert_mem_equal(g_paired_eui, test_dev_eui, LS_DEV_EUI_SIZE,
-			  "callback must report the DevEUI of the PAIR_REQ");
+	zassert_true(sent_within(LS_TYPE_PAIR_ACCEPT, 1000), "no PAIR_ACCEPT");
 
-	/* ls_pairing_close_window() runs before the callback: the window is shut */
-	zassert_false(g_pair_ctx._pairing_open,
-		      "pairing window must close right after a PAIR_ACCEPT is sent");
+	/* Open until the node joins. */
+	zassert_true(g_pair_ctx._pairing_open);
+	zassert_equal(g_pair_calls, 0);
 
 	decrypt_pair_accept(node_priv, test_dev_eui, nonce, network_key);
 	zassert_mem_equal(network_key, g_ctx->network_key, LS_NETWORK_KEY_SIZE,
@@ -452,10 +455,9 @@ ZTEST(lora_star_pairing_coord, test_coord_pair_adds_no_node)
 	build_pair_req(jr_buf, sizeof(jr_buf), test_dev_eui, node_pub, nonce);
 	ls_fake_radio_set_rx(jr_buf, sizeof(jr_buf), -40, 5);
 	ls_fake_radio_trigger_rx();
-	ret = k_sem_take(&g_join_sem, K_MSEC(1000));
-	zassert_equal(ret, 0, "first pairing did not complete");
+	zassert_true(sent_within(LS_TYPE_PAIR_ACCEPT, 1000), "first pairing did not answer");
 
-	k_sem_init(&g_join_sem, 0, 1);
+	zassert_ok(ls_pairing_coord_stop(&g_pair_ctx));
 	ret = ls_pairing_coord_start(&g_pair_ctx, test_pairing_cb, NULL);
 	zassert_equal(ret, 0, "re-open pairing failed: %d", ret);
 
@@ -463,10 +465,10 @@ ZTEST(lora_star_pairing_coord, test_coord_pair_adds_no_node)
 	zassert_equal(ret, 0);
 	memset(jr_buf, 0, sizeof(jr_buf));
 	build_pair_req(jr_buf, sizeof(jr_buf), test_dev_eui, node_pub, nonce2);
+	ls_fake_radio_reset();
 	ls_fake_radio_set_rx(jr_buf, sizeof(jr_buf), -40, 5);
 	ls_fake_radio_trigger_rx();
-	ret = k_sem_take(&g_join_sem, K_MSEC(1000));
-	zassert_equal(ret, 0, "second pairing did not complete");
+	zassert_true(sent_within(LS_TYPE_PAIR_ACCEPT, 1000), "second pairing did not answer");
 
 	zassert_equal(coord->next_addr, next_addr_before, "pairing must not allocate an address");
 	for (i = 0; i < CONFIG_LORA_STAR_MAX_NODES; i++) {
@@ -594,14 +596,6 @@ static int remove_node_fn(struct ls_ctx *ctx, void *arg)
 	return ls_coord_remove_node(ctx, (uint16_t)POINTER_TO_UINT(arg));
 }
 
-/* Until the pairing window is fixed (protocol v2 step 15). */
-ZTEST_EXPECT_FAIL(lora_star_pairing_coord, test_coord_retry_answered);
-ZTEST_EXPECT_FAIL(lora_star_pairing_coord, test_coord_reports_after_join);
-ZTEST_EXPECT_FAIL(lora_star_pairing_coord, test_coord_other_eui_refused);
-ZTEST_EXPECT_FAIL(lora_star_pairing_coord, test_pair_resets_floor_record);
-ZTEST_EXPECT_FAIL(lora_star_pairing_coord, test_pair_resets_floor_tomb);
-ZTEST_EXPECT_FAIL(lora_star_pairing_coord, test_coord_new_nonce_answered);
-
 /* The node missed the PAIR_ACCEPT and sends its PAIR_REQ again: answered. */
 ZTEST(lora_star_pairing_coord, test_coord_retry_answered)
 {
@@ -713,7 +707,174 @@ ZTEST(lora_star_pairing_coord, test_pair_resets_floor_tomb)
 	zassert_true(node_joins(eui, 1, &addr, key), "the floor was not reset");
 }
 
-ZTEST_SUITE(lora_star_pairing_coord, NULL, pairing_suite_setup, coord_before, coord_after, NULL);
+/* A pairing cancelled before the node joined leaves its floor as it was. */
+ZTEST(lora_star_pairing_coord, test_cancelled_pairing_keeps_floor)
+{
+	static const uint8_t eui[LS_DEV_EUI_SIZE] = {0xA1, 0, 0, 0, 0, 0, 0, 0x08};
+	uint8_t nonce[LS_NONCE_SIZE] = {0xA1, 0xA2, 0xA3, 0xA4};
+	uint8_t key[LS_NETWORK_KEY_SIZE];
+	uint16_t addr;
+
+	zassert_true(node_joins(eui, 5, &addr, key));
+	node_pairs(eui, nonce);
+	zassert_ok(ls_pairing_coord_stop(&g_pair_ctx));
+	zassert_equal(g_pair_result, -ECANCELED);
+	zassert_false(node_joins(eui, 1, &addr, key), "the floor was reset by a cancelled pairing");
+}
+
+/* The node joined, but uses its old session: not done yet. */
+ZTEST(lora_star_pairing_coord, test_old_session_not_done)
+{
+	static const uint8_t eui[LS_DEV_EUI_SIZE] = {0xA1, 0, 0, 0, 0, 0, 0, 0x09};
+	uint8_t nonce[LS_NONCE_SIZE] = {0xB1, 0xB2, 0xB3, 0xB4};
+	uint8_t old_key[LS_NETWORK_KEY_SIZE], key[LS_NETWORK_KEY_SIZE];
+	uint16_t addr;
+
+	zassert_true(node_joins(eui, 5, &addr, old_key));
+	node_uplink(addr, 1, old_key);
+	node_pairs(eui, nonce);
+	zassert_true(node_joins(eui, 6, &addr, key));
+	node_uplink(addr, 2, old_key);
+	zassert_equal(g_pair_calls, 0, "done on the old session");
+	node_uplink(addr, 1, key);
+	zassert_equal(g_pair_calls, 1);
+	zassert_ok(g_pair_result);
+}
+
+/*
+ * An old JOIN_REQ of the node, replayed while it pairs, is accepted (its
+ * floor is waived): the node's real join still is, and completes it.
+ */
+ZTEST(lora_star_pairing_coord, test_replayed_join_does_not_lock_out)
+{
+	static const uint8_t eui[LS_DEV_EUI_SIZE] = {0xA1, 0, 0, 0, 0, 0, 0, 0x0B};
+	uint8_t nonce[LS_NONCE_SIZE] = {0xD1, 0xD2, 0xD3, 0xD4};
+	uint8_t key[LS_NETWORK_KEY_SIZE], replay_key[LS_NETWORK_KEY_SIZE];
+	uint16_t addr;
+
+	zassert_true(node_joins(eui, 5, &addr, key));
+	node_pairs(eui, nonce);
+	zassert_true(node_joins(eui, 3, &addr, replay_key), "replay of JoinCnt 3");
+	zassert_true(node_joins(eui, 1, &addr, key), "the real node was locked out");
+	node_uplink(addr, 1, key);
+	zassert_equal(g_pair_calls, 1);
+	zassert_ok(g_pair_result);
+}
+
+static atomic_t g_app_data;
+
+static int app_data_cb(struct ls_ctx *ctx, struct ls_frame *frame, void *user_data)
+{
+	ARG_UNUSED(ctx);
+	ARG_UNUSED(frame);
+	ARG_UNUSED(user_data);
+	atomic_inc(&g_app_data);
+	return 0;
+}
+
+/*
+ * The node's empty uplink confirms its pairing: acknowledged, not given to
+ * the application.
+ */
+ZTEST(lora_star_pairing_coord, test_empty_uplink_confirms)
+{
+	static const struct ls_frame_filter filter = {
+		.type = LS_TYPE_DATA,
+		.src = LS_BCAST_ADDR,
+		.dst = LS_BCAST_ADDR,
+	};
+	static const uint8_t eui[LS_DEV_EUI_SIZE] = {0xA1, 0, 0, 0, 0, 0, 0, 0x0C};
+	uint8_t nonce[LS_NONCE_SIZE] = {0xE1, 0xE2, 0xE3, 0xE4};
+	uint8_t key[LS_NETWORK_KEY_SIZE];
+	struct ls_frame_handler *hdl;
+	struct ls_frame frame;
+	uint16_t addr;
+
+	node_pairs(eui, nonce);
+	zassert_true(node_joins(eui, 1, &addr, key));
+
+	hdl = ls_register_frame_cb(g_ctx, &filter, app_data_cb, NULL);
+	zassert_not_null(hdl);
+	atomic_clear(&g_app_data);
+
+	ls_frame_build(&frame, LS_TYPE_DATA, addr, LS_COORD_ADDR, LS_FLAG_ACK_REQ);
+	ls_frame_set_fcnt(&frame, 1);
+	zassert_ok(ls_frame_encrypt(&frame, key));
+	ls_frame_set_netid(&frame, ls_get_network_id(g_ctx));
+	zassert_ok(ls_frame_sign(&frame, key));
+	ls_fake_radio_reset();
+	ls_fake_radio_set_rx(frame.buf, LS_FRAME_SIZE(0), -40, 5);
+	ls_fake_radio_trigger_rx();
+
+	zassert_true(sent_within(LS_TYPE_ACK, 500), "not acknowledged");
+	ls_unregister_frame_cb(g_ctx, hdl);
+	zassert_equal(atomic_get(&g_app_data), 0, "given to the application");
+	zassert_equal(g_pair_calls, 1);
+	zassert_ok(g_pair_result);
+}
+
+/* This suite needs a long window; the timeout suite a short one. */
+#define SHORT_WINDOW (CONFIG_LORA_STAR_PAIRING_WINDOW_S <= 5)
+
+static void coord_long_before(void *fixture)
+{
+	if (SHORT_WINDOW) {
+		ztest_test_skip();
+	}
+	coord_before(fixture);
+}
+
+ZTEST_SUITE(lora_star_pairing_coord, NULL, pairing_suite_setup, coord_long_before, coord_after,
+	    NULL);
+
+/* The paired node never joins: -ETIMEDOUT, with its DevEUI, after one more window. */
+ZTEST(lora_star_pairing_timeout, test_timeout_names_the_node)
+{
+	static const uint8_t eui[LS_DEV_EUI_SIZE] = {0xA1, 0, 0, 0, 0, 0, 0, 0x0A};
+	uint8_t nonce[LS_NONCE_SIZE] = {0xC1, 0xC2, 0xC3, 0xC4};
+	int64_t start;
+
+	k_msleep(MSEC_PER_SEC * CONFIG_LORA_STAR_PAIRING_WINDOW_S / 2);
+	start = k_uptime_get();
+	node_pairs(eui, nonce);
+	k_msleep(MSEC_PER_SEC * CONFIG_LORA_STAR_PAIRING_WINDOW_S * 3 / 4);
+	zassert_equal(g_pair_calls, 0, "closed before its join could come");
+
+	for (int i = 0; i < 100 && g_pair_calls == 0; i++) {
+		k_msleep(100);
+	}
+	zassert_equal(g_pair_calls, 1);
+	zassert_equal(g_pair_result, -ETIMEDOUT);
+	zassert_mem_equal(g_paired_eui, eui, LS_DEV_EUI_SIZE);
+	zassert_true(k_uptime_get() - start <= 2 * MSEC_PER_SEC * CONFIG_LORA_STAR_PAIRING_WINDOW_S,
+		     "open more than two windows");
+}
+
+/* No node asked: -ETIMEDOUT, no DevEUI. */
+ZTEST(lora_star_pairing_timeout, test_timeout_no_request)
+{
+	for (int i = 0; i < 100 && g_pair_calls == 0; i++) {
+		k_msleep(100);
+	}
+	zassert_equal(g_pair_calls, 1);
+	zassert_equal(g_pair_result, -ETIMEDOUT);
+	zassert_true(g_paired_eui_null);
+}
+
+static void *timeout_setup(void)
+{
+	return g_ctx != NULL ? NULL : pairing_suite_setup();
+}
+
+static void coord_short_before(void *fixture)
+{
+	if (!SHORT_WINDOW) {
+		ztest_test_skip();
+	}
+	coord_before(fixture);
+}
+
+ZTEST_SUITE(lora_star_pairing_timeout, NULL, timeout_setup, coord_short_before, coord_after, NULL);
 
 #ifdef CONFIG_LORA_STAR_NODE
 

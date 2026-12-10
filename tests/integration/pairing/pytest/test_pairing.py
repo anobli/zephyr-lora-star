@@ -35,11 +35,12 @@ def pair(coord, node) -> str:
     node.cmd('pair')
     timeout = node.timing.pairing_s
     eui = node.event(r'pair result=ok eui=([0-9a-f]{16})', timeout).group(1)
-    coord.event(rf'pair result=ok eui={eui}')
 
     # Pairing only hands out the network key: the address comes from the join.
     addr = node.event(rf'join result=ok addr={ADDR}').group(1)
     coord.event(rf'node_join addr={addr} eui={eui}')
+    # Done on the coordinator once the node's empty uplink confirms it.
+    coord.event(rf'pair result=ok eui={eui}', node.timing.queued_request_s)
     return addr
 
 

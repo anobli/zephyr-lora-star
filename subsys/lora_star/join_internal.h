@@ -128,6 +128,19 @@ int ls_join_node_init(struct ls_ctx *ctx);
  */
 void ls_join_uplink_result(struct ls_ctx *ctx, int result);
 
+/**
+ * @brief Join with the network key a pairing gave.
+ *
+ * A join in flight, with the previous key, is cancelled first.  Once joined,
+ * the node sends an empty uplink: it confirms the pairing to the coordinator,
+ * which closes its pairing window.  Call from the LoRa Star thread.
+ *
+ * @param ctx      LoRa Star context.
+ * @param dev_eui  This device's DevEUI.
+ * @return 0, or an error of ls_join_start().
+ */
+int ls_join_after_pairing(struct ls_ctx *ctx, const uint8_t dev_eui[LS_DEV_EUI_SIZE]);
+
 #endif /* CONFIG_LORA_STAR_NODE */
 
 #endif /* LS_JOIN_INTERNAL_H */

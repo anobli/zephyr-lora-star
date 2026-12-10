@@ -79,6 +79,22 @@ struct ls_coord_pairing_ctx {
 	uint8_t _priv_key[LS_PUBKEY_SIZE];
 	/** Its public key, sent in the PAIR_ACCEPT. */
 	uint8_t _pub_key[LS_PUBKEY_SIZE];
+	/* Uptime the window opened at: it stays open 2 windows at most. */
+	int64_t _opened_at;
+	/** A node was sent the key: the window waits for it to join. */
+	bool _pending;
+	/** DevEUI of that node. */
+	uint8_t _dev_eui[LS_DEV_EUI_SIZE];
+	/** Public key of its PAIR_REQ: the same in a retry. */
+	uint8_t _req_pub[LS_PUBKEY_SIZE];
+	/** Nonce of its PAIR_REQ: the same in a retry. */
+	uint8_t _req_nonce[LS_NONCE_SIZE];
+	/** The answer, sent again for each retry. */
+	struct ls_pair_accept_payload _accept;
+	/** Pairing key the answer is signed with. */
+	uint8_t _accept_key[LS_NETWORK_KEY_SIZE];
+	/** Number of times the answer was sent again. */
+	uint8_t _resends;
 	/** Ends the window. */
 	struct k_work_delayable _close_work;
 	/** Handler of the PAIR_REQs, while the window is open. */
@@ -108,9 +124,14 @@ int ls_pairing_coord_init(struct ls_ctx *ctx, struct ls_coord_pairing_ctx *pair_
  *
  * Generates an ephemeral ECDH keypair, registers a PAIR_REQ frame handler,
  * and schedules the @c CONFIG_LORA_STAR_PAIRING_WINDOW_S auto-close timer.
- * The window closes after the first PAIR_ACCEPT is sent, when the timer
- * fires, or on @ref ls_pairing_coord_stop(); @p cb is then called, from the LoRa Star thread, with
- * the outcome.  Call @ref ls_pairing_coord_start() again to re-open.
+ * One node is paired per window: once it was sent the network key, the
+ * window answers only its PAIR_REQs (again, for its retries) and waits for
+ * it to join, for one more window at least, two in all at most.  Until it
+ * joins, its JoinCnt floor is waived: an erased node starts over at 1.
+ * The window closes once it joined and used its new session, when the
+ * timer fires, or on @ref ls_pairing_coord_stop(); @p cb is then called,
+ * from the LoRa Star thread, with the outcome.  Call
+ * @ref ls_pairing_coord_start() again to re-open.
  *
  * @param pair_ctx  Coordinator pairing context (must have been initialized
  *                  with @ref ls_pairing_coord_init()).
@@ -134,6 +155,70 @@ int ls_pairing_coord_start(struct ls_coord_pairing_ctx *pair_ctx, ls_pairing_cb 
 int ls_pairing_coord_stop(struct ls_coord_pairing_ctx *pair_ctx);
 
 #endif /* CONFIG_LORA_STAR_COORDINATOR */
+
+#if defined(CONFIG_LORA_STAR_COORDINATOR) && defined(CONFIG_LORA_STAR_PAIRING)
+
+/**
+ * @brief Check whether a node may join with a JoinCnt lower than its last one.
+ *
+ * True for the node an open pairing window sent the key to: if its flash was
+ * erased, it lost its JoinCnt and counts again from a lower one.  Its join
+ * then stores the new JoinCnt, as any join does.  Call from the LoRa Star
+ * thread.
+ *
+ * @param dev_eui  DevEUI of the node.
+ * @return true if any JoinCnt is accepted from it.
+ */
+bool ls_pairing_floor_waived(const uint8_t dev_eui[LS_DEV_EUI_SIZE]);
+
+/**
+ * @brief Tell the pairing window that a join of a node was accepted.
+ *
+ * If it is the node the window waits for, the window closes once the node uses
+ * its new session (@ref ls_pairing_session_used()).  Call from the LoRa Star
+ * thread.
+ *
+ * @param short_addr  Node short address.
+ */
+void ls_pairing_node_joined(uint16_t short_addr);
+
+/**
+ * @brief Tell the pairing window that a frame of a node was verified.
+ *
+ * Closes the window with success if it waits for that node, and the session is
+ * that of a join made since the node was sent the key.  Call from the LoRa
+ * Star thread.
+ *
+ * @param short_addr  Node short address.
+ * @param session     Session the frame was verified with.
+ */
+void ls_pairing_session_used(uint16_t short_addr, const struct ls_session *session);
+
+#else
+
+/* No pairing window in this build. */
+
+/** @brief No node is being paired. */
+static inline bool ls_pairing_floor_waived(const uint8_t dev_eui[LS_DEV_EUI_SIZE])
+{
+	ARG_UNUSED(dev_eui);
+	return false;
+}
+
+/** @brief No window waits for the node. */
+static inline void ls_pairing_node_joined(uint16_t short_addr)
+{
+	ARG_UNUSED(short_addr);
+}
+
+/** @brief No window waits for the node. */
+static inline void ls_pairing_session_used(uint16_t short_addr, const struct ls_session *session)
+{
+	ARG_UNUSED(short_addr);
+	ARG_UNUSED(session);
+}
+
+#endif /* CONFIG_LORA_STAR_COORDINATOR && CONFIG_LORA_STAR_PAIRING */
 
 /*
  * Node side

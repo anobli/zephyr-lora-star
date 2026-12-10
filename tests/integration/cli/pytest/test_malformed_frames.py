@@ -144,7 +144,8 @@ def test_coordinator_answers_a_correct_pair_req(testbed):
     from lsharness.crypto import kcv
 
     assert kcv(key) == coord.get('netkey', 'kcv')
-    coord.event(r'pair result=ok eui=2000000100000000')
+    # It never joins: the coordinator's pairing is not done.
+    assert not coord.seen(r'\[ls\] pair result=')
 
 
 @pytest.mark.needs_crypto

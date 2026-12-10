@@ -19,6 +19,7 @@
 
 #include "crypto.h"
 #include "event.h"
+#include "join_internal.h"
 #include "lora_star_internal.h"
 #include "mac.h"
 #include "pairing_internal.h"
@@ -180,28 +181,101 @@ static int ls_pairing_hkdf_pairing_key(const uint8_t shared[LS_PUBKEY_SIZE],
 #ifdef CONFIG_LORA_STAR_COORDINATOR
 
 /*
- * Close the window and report its outcome.  dev_eui identifies the node the
- * network key was sent to when result is 0.  The callback is detached before
- * it runs, so it may open a new window.
+ * The window waiting for the node it paired (LoRa Star thread only): the
+ * node's JoinCnt floor is waived until the window closes; its first verified
+ * frame in a session of a join made meanwhile closes it. Any of its
+ * joins will do: an old JOIN_REQ, replayed, may come before the real one.
  */
-static void ls_pairing_close_window(struct ls_coord_pairing_ctx *pair_ctx, int result,
-				    const uint8_t *dev_eui)
+static struct {
+	/* NULL when no node is waited for. */
+	struct ls_coord_pairing_ctx *pair_ctx;
+	bool joined;
+	uint16_t addr;
+	uint32_t gen;
+} pair_watch;
+
+/* PAIR_ACCEPTs sent again for the retries of the node being paired. */
+#define PAIRING_MAX_RESENDS 8
+
+/*
+ * Close the window and report its outcome, with the DevEUI of the node the
+ * network key was sent to, if any.  The callback is detached before it
+ * runs, so it may open a new window.
+ */
+static void ls_pairing_close_window(struct ls_coord_pairing_ctx *pair_ctx, int result)
 {
 	ls_pairing_cb cb = pair_ctx->_cb;
 	void *cb_ud = pair_ctx->_cb_ud;
+	uint8_t dev_eui[LS_DEV_EUI_SIZE];
+	bool pending = pair_ctx->_pending;
 
+	memcpy(dev_eui, pair_ctx->_dev_eui, sizeof(dev_eui));
 	ls_unregister_frame_cb(pair_ctx->_ctx, pair_ctx->_pair_req_hdl);
+	memset(&pair_watch, 0, sizeof(pair_watch));
 	pair_ctx->_pair_req_hdl = NULL;
 	pair_ctx->_pairing_open = false;
+	pair_ctx->_pending = false;
 	k_work_cancel_delayable(&pair_ctx->_close_work);
 	pair_ctx->_cb = NULL;
 	pair_ctx->_cb_ud = NULL;
+	memset(pair_ctx->_priv_key, 0, sizeof(pair_ctx->_priv_key));
+	memset(pair_ctx->_pub_key, 0, sizeof(pair_ctx->_pub_key));
+	memset(pair_ctx->_accept_key, 0, sizeof(pair_ctx->_accept_key));
+	memset(&pair_ctx->_accept, 0, sizeof(pair_ctx->_accept));
 
 	LOG_INF("Pairing window closed");
 
 	if (cb) {
-		cb(pair_ctx->_ctx, result, result == 0 ? dev_eui : NULL, cb_ud);
+		cb(pair_ctx->_ctx, result, pending ? dev_eui : NULL, cb_ud);
 	}
+}
+
+bool ls_pairing_floor_waived(const uint8_t dev_eui[LS_DEV_EUI_SIZE])
+{
+	return pair_watch.pair_ctx != NULL &&
+	       memcmp(pair_watch.pair_ctx->_dev_eui, dev_eui, LS_DEV_EUI_SIZE) == 0;
+}
+
+void ls_pairing_node_joined(uint16_t short_addr)
+{
+	struct coord_node *node = ls_coord_find_node(short_addr);
+
+	if (node == NULL || pair_watch.joined || !ls_pairing_floor_waived(node->rec.dev_eui)) {
+		return;
+	}
+	/*
+	 * Sessions only get newer: this one (pending while its old one works)
+	 * and those of its later joins.
+	 */
+	pair_watch.joined = true;
+	pair_watch.addr = short_addr;
+	pair_watch.gen = node->pending.active ? node->pending.gen : node->session.gen;
+}
+
+void ls_pairing_session_used(uint16_t short_addr, const struct ls_session *session)
+{
+	if (pair_watch.joined && pair_watch.addr == short_addr && session->gen >= pair_watch.gen) {
+		LOG_INF("Paired node joined");
+		ls_pairing_close_window(pair_watch.pair_ctx, 0);
+	}
+}
+
+/* Send the PAIR_ACCEPT the window holds for the node being paired. */
+static int ls_pairing_send_accept(struct ls_ctx *ctx, struct ls_coord_pairing_ctx *pair_ctx)
+{
+	/*
+	 * Signed with the ephemeral pairing key.  The node verifies this MIC
+	 * using the same derived key, which authenticates the coordinator and
+	 * binds the PAIR_ACCEPT to the specific ECDH exchange.
+	 */
+	return ls_send_async(ctx, &(struct ls_send_req){
+					  .type = LS_TYPE_PAIR_ACCEPT,
+					  .src = LS_COORD_ADDR,
+					  .dst = LS_BCAST_ADDR,
+					  .payload = (const uint8_t *)&pair_ctx->_accept,
+					  .payload_len = LS_PAIR_ACCEPT_PAYLOAD_SIZE,
+					  .key = pair_ctx->_accept_key,
+				  });
 }
 
 /* Runs in the LoRa Star thread, like everything else that closes a window. */
@@ -217,7 +291,7 @@ static void ls_pairing_timeout_call(struct ls_ctx *ctx, void *arg)
 		return;
 	}
 
-	ls_pairing_close_window(pair_ctx, -ETIMEDOUT, NULL);
+	ls_pairing_close_window(pair_ctx, -ETIMEDOUT);
 }
 
 static void ls_pairing_close_work_handler(struct k_work *work)
@@ -242,7 +316,6 @@ static int ls_pairing_pair_req_cb(struct ls_ctx *ctx, struct ls_frame *frame, vo
 	uint8_t pairing_key[LS_NETWORK_KEY_SIZE];
 	uint8_t enc_buf[LS_NETWORK_KEY_SIZE];
 	uint8_t ctr_nonce[LS_CTR_NONCE_SIZE];
-	struct ls_pair_accept_payload ja;
 	int ret;
 
 	if (!pair_ctx->_pairing_open) {
@@ -277,6 +350,28 @@ static int ls_pairing_pair_req_cb(struct ls_ctx *ctx, struct ls_frame *frame, vo
 		return ret;
 	}
 
+	if (pair_ctx->_pending) {
+		/* One node per window: the one sent the key. */
+		if (memcmp(jr->dev_eui, pair_ctx->_dev_eui, LS_DEV_EUI_SIZE) != 0) {
+			LOG_WRN("PAIR_REQ from another node while one pairs — ignoring");
+			return -EBUSY;
+		}
+		/* Its retry (it missed our answer): the same answer. */
+		if (memcmp(jr->node_pub_key, pair_ctx->_req_pub, LS_PUBKEY_SIZE) == 0 &&
+		    memcmp(jr->nonce, pair_ctx->_req_nonce, LS_NONCE_SIZE) == 0) {
+			if (pair_ctx->_resends >= PAIRING_MAX_RESENDS) {
+				return 0;
+			}
+			pair_ctx->_resends++;
+			ret = ls_pairing_send_accept(ctx, pair_ctx);
+			if (ret < 0) {
+				LOG_ERR("PAIR_ACCEPT enqueue failed");
+			}
+			return ret;
+		}
+		/* Else it started over: answer that request instead. */
+	}
+
 	/*
 	 * Compute the X25519 shared secret from our ephemeral private key and
 	 * the node's ephemeral public key.  Both sides compute the same value.
@@ -289,9 +384,9 @@ static int ls_pairing_pair_req_cb(struct ls_ctx *ctx, struct ls_frame *frame, vo
 
 	/*
 	 * Derive the ephemeral pairing key via HKDF.  This key is used only
-	 * for this PAIR_ACCEPT: to encrypt the payload and sign the frame.
-	 * It is discarded after; the network key inside the payload is what
-	 * the node will use for all subsequent DATA/ACK frames.
+	 * for the PAIR_ACCEPT: to encrypt the payload and sign the frame.
+	 * It is discarded when the window closes; the network key inside the
+	 * payload is what the node joins with.
 	 */
 	ret = ls_pairing_hkdf_pairing_key(shared, jr->dev_eui, jr->nonce, pairing_key);
 	memset(shared, 0, sizeof(shared));
@@ -315,36 +410,43 @@ static int ls_pairing_pair_req_cb(struct ls_ctx *ctx, struct ls_frame *frame, vo
 		return ret;
 	}
 
-	memcpy(ja.coord_pub_key, pair_ctx->_pub_key, LS_PUBKEY_SIZE);
-	memcpy(ja.enc_payload, enc_buf, sizeof(enc_buf));
-
-	/*
-	 * Sign with the ephemeral pairing key.  The node verifies this MIC
-	 * using the same derived key, which authenticates the coordinator and
-	 * binds the PAIR_ACCEPT to the specific ECDH exchange.
-	 */
-	ret = ls_send_async(ctx, &(struct ls_send_req){
-					 .type = LS_TYPE_PAIR_ACCEPT,
-					 .src = LS_COORD_ADDR,
-					 .dst = LS_BCAST_ADDR,
-					 .payload = (const uint8_t *)&ja,
-					 .payload_len = LS_PAIR_ACCEPT_PAYLOAD_SIZE,
-					 .key = pairing_key,
-				 });
+	memcpy(pair_ctx->_accept.coord_pub_key, pair_ctx->_pub_key, LS_PUBKEY_SIZE);
+	memcpy(pair_ctx->_accept.enc_payload, enc_buf, sizeof(enc_buf));
+	memset(enc_buf, 0, sizeof(enc_buf));
+	memcpy(pair_ctx->_accept_key, pairing_key, sizeof(pairing_key));
 	memset(pairing_key, 0, sizeof(pairing_key));
+	memcpy(pair_ctx->_req_pub, jr->node_pub_key, LS_PUBKEY_SIZE);
+	memcpy(pair_ctx->_req_nonce, jr->nonce, LS_NONCE_SIZE);
+	pair_ctx->_resends = 0;
+
+	ret = ls_pairing_send_accept(ctx, pair_ctx);
 	if (ret < 0) {
+		/* Its retry gets the answer. */
 		LOG_ERR("PAIR_ACCEPT enqueue failed");
-		return ret;
 	}
 
-	memset(pair_ctx->_priv_key, 0, sizeof(pair_ctx->_priv_key));
-	memset(pair_ctx->_pub_key, 0, sizeof(pair_ctx->_pub_key));
+	if (!pair_ctx->_pending) {
+		int64_t left_ms = pair_ctx->_opened_at +
+				  2 * MSEC_PER_SEC * CONFIG_LORA_STAR_PAIRING_WINDOW_S -
+				  k_uptime_get();
+		int64_t wait_ms =
+			MIN(left_ms, (int64_t)MSEC_PER_SEC * CONFIG_LORA_STAR_PAIRING_WINDOW_S);
+
+		pair_ctx->_pending = true;
+		memcpy(pair_ctx->_dev_eui, jr->dev_eui, LS_DEV_EUI_SIZE);
+		memset(&pair_watch, 0, sizeof(pair_watch));
+		pair_watch.pair_ctx = pair_ctx;
+
+		/* A window at least for it to join; two windows in all at most. */
+		if (wait_ms >
+		    k_ticks_to_ms_floor64(k_work_delayable_remaining_get(&pair_ctx->_close_work))) {
+			k_work_reschedule(&pair_ctx->_close_work, K_MSEC(MAX(wait_ms, 0)));
+		}
+	}
 
 	LOG_INF("Network key sent to %02x%02x%02x%02x%02x%02x%02x%02x", jr->dev_eui[0],
 		jr->dev_eui[1], jr->dev_eui[2], jr->dev_eui[3], jr->dev_eui[4], jr->dev_eui[5],
 		jr->dev_eui[6], jr->dev_eui[7]);
-
-	ls_pairing_close_window(pair_ctx, 0, jr->dev_eui);
 
 	return 0;
 }
@@ -388,6 +490,8 @@ int ls_pairing_coord_start(struct ls_coord_pairing_ctx *pair_ctx, ls_pairing_cb 
 
 	pair_ctx->_cb = cb;
 	pair_ctx->_cb_ud = user_data;
+	pair_ctx->_pending = false;
+	pair_ctx->_opened_at = k_uptime_get();
 	pair_ctx->_pairing_open = true;
 	k_work_schedule(&pair_ctx->_close_work, K_SECONDS(CONFIG_LORA_STAR_PAIRING_WINDOW_S));
 
@@ -405,7 +509,7 @@ static int ls_pairing_coord_stop_sync(struct ls_ctx *ctx, void *arg)
 		return -EALREADY;
 	}
 
-	ls_pairing_close_window(pair_ctx, -ECANCELED, NULL);
+	ls_pairing_close_window(pair_ctx, -ECANCELED);
 	return 0;
 }
 
@@ -546,7 +650,7 @@ static void ls_pairing_node_on_done(int ret, void *user_data)
 	atomic_clear(&pair_ctx->_busy);
 
 	if (result == 0) {
-		int join_ret = ls_join_start(pair_ctx->_ctx, pair_ctx->dev_eui, NULL, NULL);
+		int join_ret = ls_join_after_pairing(pair_ctx->_ctx, pair_ctx->dev_eui);
 
 		if (join_ret < 0) {
 			LOG_WRN("Automatic join failed to start: %d", join_ret);

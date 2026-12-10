@@ -20,9 +20,10 @@ def pair(coord: Device, node: Device, open_window: bool = True) -> str:
         coord.cmd('pair')
     node.cmd('pair')
     eui = node.event(rf'pair result=ok eui={EUI}', node.timing.pairing_s).group(1)
-    coord.event(rf'pair result=ok eui={eui}')
     addr = node.event(rf'join result=ok addr={ADDR}', node.timing.queued_request_s).group(1)
     coord.event(rf'node_join addr={addr} eui={eui}')
+    # Done on the coordinator once the node's empty uplink confirms it.
+    coord.event(rf'pair result=ok eui={eui}', node.timing.queued_request_s)
     return addr
 
 

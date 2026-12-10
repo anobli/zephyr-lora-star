@@ -29,11 +29,11 @@
  * handshake (see lora_star/join.h), reported to notification listeners
  * (see @ref ls_notify_register()).
  *
- * On a coordinator, @p result is 0 when the network key was sent to a node
- * (PAIR_ACCEPT queued), -ETIMEDOUT when the window closed with no request,
- * or another negative errno on failure.  @p dev_eui is that node's.  The
- * node shows up in the node table, with an address, once it joins
- * (@ref LS_NOTIFY_NODE_JOIN).
+ * On a coordinator, @p result is 0 once the node the network key was sent
+ * to joined and used its new session (it is then in the node table, see
+ * also @ref LS_NOTIFY_NODE_JOIN), -ETIMEDOUT when the window closed first
+ * (@p dev_eui is that node's, or NULL if no node asked), or another
+ * negative errno on failure.
  *
  * On a node, @p result is 0 when the network key was received and saved,
  * -ETIMEDOUT if all retries were exhausted, or another negative errno on
@@ -43,7 +43,8 @@
  *
  * @param ctx        LoRa Star context.
  * @param result     0 on success, negative errno on failure.
- * @param dev_eui    DevEUI of the paired node (8 bytes), or NULL on failure.
+ * @param dev_eui    DevEUI of the paired node (8 bytes), or NULL when no
+ *                   node was sent the key.
  *                   Valid only for the duration of the call.
  * @param user_data  Opaque pointer given with the callback.
  */

@@ -28,6 +28,7 @@
 #include "join_internal.h"
 #include "lora_star_internal.h"
 #include "mac.h"
+#include "pairing_internal.h"
 #include "radio.h"
 #include "storage.h"
 
@@ -808,6 +809,9 @@ static enum rx_verdict ls_rx_accept(struct ls_ctx *ctx, struct ls_frame *frame)
 		session->reacks = 0;
 	}
 
+	if (ls_is_coordinator(ctx)) {
+		ls_pairing_session_used(src, session);
+	}
 	return RX_ACCEPT;
 }
 
@@ -1032,6 +1036,11 @@ static void ls_handle_rx(struct ls_ctx *ctx, struct ls_request *rq, struct ls_ev
 
 	if (!ls_is_coordinator(ctx) && session_frame) {
 		deliver = ls_node_downlink_check(ctx, frame, &dlseq);
+	}
+
+	/* An empty uplink only confirms a pairing: not for the application. */
+	if (ls_is_coordinator(ctx) && frame_type == LS_TYPE_DATA && frame->payload_len == 0) {
+		deliver = false;
 	}
 
 	/* Handlers see every frame, the response to a request included. */

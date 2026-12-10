@@ -12,6 +12,9 @@ common:
     - native_sim
 tests:
   lora_star.unit.pairing: {}
+  lora_star.unit.pairing.timeout:
+    extra_configs:
+      - CONFIG_LORA_STAR_PAIRING_WINDOW_S=2
   lora_star.unit.pairing.dual:
     extra_configs:
       - CONFIG_LORA_STAR_ROLE_DUAL=y
