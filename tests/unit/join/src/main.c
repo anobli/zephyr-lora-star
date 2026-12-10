@@ -52,9 +52,27 @@ static const uint8_t test_network_key[LS_NETWORK_KEY_SIZE] = {
  * this is signed directly with the network key — no per-frame derived key,
  * since both sides already share the network key by the time join runs.
  */
+/* A node always listening says so in its JOIN_REQ (until the stack has it). */
+#ifndef LS_FLAG_RX_ALWAYS
+#define LS_FLAG_RX_ALWAYS BIT(2)
+#endif
+
+static void build_join_req_flags(uint8_t *buf, size_t buf_size,
+				 const uint8_t dev_eui[LS_DEV_EUI_SIZE],
+				 const uint8_t node_nonce[LS_JOIN_NONCE_SIZE],
+				 const uint8_t network_key[LS_NETWORK_KEY_SIZE], uint8_t flags);
+
 static void build_join_req(uint8_t *buf, size_t buf_size, const uint8_t dev_eui[LS_DEV_EUI_SIZE],
 			   const uint8_t node_nonce[LS_JOIN_NONCE_SIZE],
 			   const uint8_t network_key[LS_NETWORK_KEY_SIZE])
+{
+	build_join_req_flags(buf, buf_size, dev_eui, node_nonce, network_key, 0);
+}
+
+static void build_join_req_flags(uint8_t *buf, size_t buf_size,
+				 const uint8_t dev_eui[LS_DEV_EUI_SIZE],
+				 const uint8_t node_nonce[LS_JOIN_NONCE_SIZE],
+				 const uint8_t network_key[LS_NETWORK_KEY_SIZE], uint8_t flags)
 {
 	struct ls_join_req_payload rq;
 	struct ls_frame frame;
@@ -71,7 +89,7 @@ static void build_join_req(uint8_t *buf, size_t buf_size, const uint8_t dev_eui[
 	ls_frame_set_src(&frame, LS_BCAST_ADDR);
 	ls_frame_set_dst(&frame, LS_BCAST_ADDR);
 	ls_frame_set_fcnt(&frame, 0);
-	ls_frame_set_flags(&frame, 0);
+	ls_frame_set_flags(&frame, flags);
 	ls_frame_set_payload(&frame, (const uint8_t *)&rq, LS_JOIN_REQ_PAYLOAD_SIZE);
 
 	ls_frame_set_netid(&frame, ls_get_network_id(g_ctx));
@@ -624,7 +642,42 @@ ZTEST(lora_star_join_coord, test_join_accept_carries_boot_cnt)
 	zassert_equal(sys_get_le32(ra->boot_cnt), saved);
 }
 
-/* Fail until the R2 fix: pending sessions, SESSION_UNKNOWN on MIC failure. */
+/*
+ * A node always listening (RX_ALWAYS in its JOIN_REQ) is sent its downlink
+ * at once, in a DATA frame, not on the ACK of its next uplink.
+ */
+ZTEST(lora_star_join_coord, test_coord_rx_always_gets_downlink_at_once)
+{
+	const uint8_t dev_eui[LS_DEV_EUI_SIZE] = {0xB0, 0, 0, 0, 0, 0, 0, 0x0B};
+	static const uint8_t dl[] = {0xD0, 0x0D};
+	uint8_t rq_buf[LS_FRAME_SIZE(LS_JOIN_REQ_PAYLOAD_SIZE)];
+	uint8_t cnt[LS_JOIN_NONCE_SIZE];
+	uint8_t key[LS_NETWORK_KEY_SIZE];
+	const uint8_t *sent = NULL;
+	struct ls_frame frame;
+	uint16_t addr;
+
+	join_cnt_bytes(1, cnt);
+	build_join_req_flags(rq_buf, sizeof(rq_buf), dev_eui, cnt, test_network_key,
+			     LS_FLAG_RX_ALWAYS);
+	addr = coord_join(rq_buf, sizeof(rq_buf), dev_eui, cnt, key);
+
+	ls_fake_radio_reset();
+	zassert_ok(ls_coord_send(g_ctx, addr, dl, sizeof(dl), NULL, NULL));
+	for (int i = 0; i < 100 && sent == NULL; i++) {
+		k_msleep(1);
+		sent = ls_fake_radio_get_tx(NULL);
+	}
+	zassert_not_null(sent, "downlink waits for an uplink");
+	ls_frame_init(&frame);
+	memcpy(frame.buf, sent, LS_HDR_SIZE);
+	zassert_equal(ls_frame_get_type(&frame), LS_TYPE_DATA);
+	zassert_equal(ls_frame_get_dst(&frame), addr);
+	(void)ls_call_sync(g_ctx, remove_node_fn, UINT_TO_POINTER(addr));
+}
+
+/* Until RX_ALWAYS: the coordinator waits for the node's uplink. */
+ZTEST_EXPECT_FAIL(lora_star_join_coord, test_coord_rx_always_gets_downlink_at_once);
 
 ZTEST_SUITE(lora_star_join_coord, NULL, join_suite_setup, join_before, NULL, NULL);
 
@@ -1006,6 +1059,25 @@ ZTEST(lora_star_join_node, test_node_hello_boot_cnt)
 }
 
 /* Fail until the R2 fix: notices name a frame, rejoin after timeouts. */
+
+/* A node always listening says so in its JOIN_REQ. */
+ZTEST(lora_star_join_node, test_node_join_req_rx_always)
+{
+	struct ls_frame frame;
+	const uint8_t *sent;
+
+	zassert_ok(ls_set_rx_always_on(g_ctx, true));
+	zassert_ok(ls_join_start(g_ctx, node_eui, join_done, NULL));
+	k_msleep(10);
+	sent = ls_fake_radio_get_tx(NULL);
+	zassert_true(join_req_sent(), "no JOIN_REQ");
+	ls_frame_init(&frame);
+	memcpy(frame.buf, sent, LS_HDR_SIZE);
+	zassert_true(ls_frame_get_flags(&frame) & LS_FLAG_RX_ALWAYS, "RX_ALWAYS not said");
+}
+
+/* Until RX_ALWAYS: the JOIN_REQ does not say it. */
+ZTEST_EXPECT_FAIL(lora_star_join_node, test_node_join_req_rx_always);
 
 ZTEST_SUITE(lora_star_join_node, NULL, join_suite_setup, node_join_before, node_join_after, NULL);
 
