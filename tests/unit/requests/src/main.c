@@ -196,7 +196,8 @@ ZTEST(requests, test_send_error_on_retry)
 	fake_lora_send_fake.custom_fake = send_fail_second;
 	zassert_ok(start_join_req());
 
-	k_msleep(WINDOW_MS + BACKOFF_MAX_MS + 10);
+	/* Window and backoff timers, each up to a tick late. */
+	k_msleep(WINDOW_MS + BACKOFF_MAX_MS + 2 * k_ticks_to_ms_ceil32(1) + 10);
 	zassert_equal(atomic_get(&done_calls), 1, "the failed attempt ends the request");
 	zassert_equal(done_ret, -EIO);
 	zassert_ok(ls_get_status(g_ctx, &st));
