@@ -1199,7 +1199,8 @@ static void st_become_node(void)
 }
 
 /* Inject a DATA frame from src to the coordinator, signed and encrypted with key. */
-static void st_inject_data(uint16_t src, uint32_t fcnt, const uint8_t *key)
+/* Returns the frame's MIC (little-endian). */
+static uint32_t st_inject_data_flags(uint16_t src, uint32_t fcnt, const uint8_t *key, uint8_t flags)
 {
 	static const uint8_t data[] = {0x42};
 	struct ls_frame frame;
@@ -1209,7 +1210,7 @@ static void st_inject_data(uint16_t src, uint32_t fcnt, const uint8_t *key)
 	ls_frame_set_src(&frame, src);
 	ls_frame_set_dst(&frame, LS_COORD_ADDR);
 	ls_frame_set_fcnt(&frame, fcnt);
-	ls_frame_set_flags(&frame, 0);
+	ls_frame_set_flags(&frame, flags);
 	zassert_ok(ls_frame_set_payload(&frame, data, sizeof(data)));
 	zassert_ok(ls_frame_encrypt(&frame, key));
 	ls_frame_set_netid(&frame, ls_get_network_id(g_ctx));
@@ -1217,6 +1218,12 @@ static void st_inject_data(uint16_t src, uint32_t fcnt, const uint8_t *key)
 	ls_fake_radio_set_rx(frame.buf, LS_FRAME_SIZE(sizeof(data)), -50, 5);
 	ls_fake_radio_trigger_rx();
 	k_msleep(50);
+	return sys_get_le32(frame.buf + LS_FRAME_SIZE(sizeof(data)) - LS_MIC_SIZE);
+}
+
+static void st_inject_data(uint16_t src, uint32_t fcnt, const uint8_t *key)
+{
+	(void)st_inject_data_flags(src, fcnt, key, 0);
 }
 
 static void status_before(void *fixture)
@@ -1616,27 +1623,32 @@ ZTEST(lora_star_status, test_session_unknown_reply)
 	const uint16_t addr = 0x000E;
 	struct ls_frame sent;
 	const uint8_t *tx;
-	uint32_t len;
+	uint32_t len, mic;
 
 	g_ctx->role = LS_ROLE_COORDINATOR;
 	ls_set_own_addr(g_ctx, LS_COORD_ADDR);
 	ls_set_network_key(g_ctx, test_network_key);
 	zassert_equal(ls_coord_add_node(g_ctx, eui, addr, NULL), addr);
 
+	/* Not asking for an ACK: the node is not listening. */
 	st_inject_data(addr, 1, test_network_key);
+	zassert_is_null(ls_fake_radio_get_tx(NULL), "notice for a frame without ACK_REQ");
 
+	mic = st_inject_data_flags(addr, 2, test_network_key, LS_FLAG_ACK_REQ);
 	tx = ls_fake_radio_get_tx(&len);
 	zassert_not_null(tx, "no SESSION_UNKNOWN sent");
-	zassert_equal(len, LS_FRAME_SIZE(0));
+	zassert_equal(len, LS_FRAME_SIZE(LS_MIC_SIZE));
+	zassert_equal(sys_get_le32(tx + LS_HDR_SIZE), mic, "the notice must echo the MIC");
 	ls_frame_init(&sent);
 	memcpy(sent.buf, tx, len);
+	sent.payload_len = LS_MIC_SIZE;
 	zassert_equal(ls_frame_get_type(&sent), LS_TYPE_SESSION_UNKNOWN);
 	zassert_equal(ls_frame_get_dst(&sent), addr);
 	zassert_ok(ls_frame_check_signature(&sent, test_network_key));
 
 	/* Within the cooldown: no second notice. */
 	ls_fake_radio_reset();
-	st_inject_data(addr, 2, test_network_key);
+	(void)st_inject_data_flags(addr, 3, test_network_key, LS_FLAG_ACK_REQ);
 	zassert_is_null(ls_fake_radio_get_tx(NULL), "notice not rate-limited");
 }
 

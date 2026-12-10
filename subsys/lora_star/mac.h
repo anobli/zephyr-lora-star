@@ -71,18 +71,16 @@ int ls_mac_rx_update(struct ls_ctx *ctx);
 /**
  * @brief Start asynchronous frame reception.
  *
- * Configures the radio for async RX.  Each received frame of a valid size is
- * pushed as-is into @p ctx->_msgq.  The LoRa Star thread then authenticates,
- * decrypts and replay-checks DATA and ACK frames against the sender's
- * session.  A frame with no session is dropped; if this is the coordinator
- * and the sender is a known node, a rate-limited SESSION_UNKNOWN notice is
- * sent back (see lora_star/join.h).  PAIR/JOIN/SESSION_UNKNOWN/
- * COORD_HELLO frames are left to their handlers, which verify their own MIC.
+ * Each received frame of a valid size is pushed as-is into @c ctx->_msgq.
+ * The LoRa Star thread then handles it: it verifies, decrypts and
+ * replay-checks DATA and ACK frames with the sender's session.  On the
+ * coordinator, a DATA frame asking for an ACK that cannot be verified gets a
+ * SESSION_UNKNOWN notice back (see ls_coord_notify_allowed()).  The other
+ * frame types are verified by their handlers.
  *
- * Does nothing if already receiving.  Low level: the LoRa Star thread
- * stops receiving again after its next event unless it wants to receive
- * (see @ref ls_mac_rx_update()).  Applications use
- * @ref ls_set_rx_always_on() instead.  Call from the LoRa Star thread.
+ * Does nothing if already receiving.  The LoRa Star thread stops receiving
+ * again after its next event unless it wants to receive: to keep receiving,
+ * use @ref ls_set_rx_always_on().  Call from the LoRa Star thread.
  *
  * @param ctx  LoRa Star context.
  * @return 0 on success, negative errno on failure.

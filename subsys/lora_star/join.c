@@ -324,6 +324,8 @@ static int ls_join_accept_cb(struct ls_ctx *ctx, struct ls_frame *frame, void *u
 	ls_session_start(&ctx->_session, session_key);
 	memset(session_key, 0, sizeof(session_key));
 	ctx->fcnt = 0;
+	/* Notices about frames of the previous session are not about this one. */
+	ls_sent_mics_clear(ctx);
 
 	/* RAM only: the coordinator assigns it again on every join. */
 	ls_set_own_addr(ctx, short_addr);
@@ -467,6 +469,18 @@ static int ls_recovery_notice_cb(struct ls_ctx *ctx, struct ls_frame *frame, voi
 		LOG_WRN("%s MIC mismatch — ignoring",
 			type == LS_TYPE_COORD_HELLO ? "COORD_HELLO" : "SESSION_UNKNOWN");
 		return ret;
+	}
+
+	/* About one of our frames: not a late copy, nor a replay. */
+	if (type == LS_TYPE_SESSION_UNKNOWN) {
+		uint8_t *payload;
+		size_t len;
+
+		ls_frame_get_payload(frame, &payload, &len);
+		if (len != LS_MIC_SIZE || !ls_sent_mic_take(ctx, payload)) {
+			LOG_WRN("SESSION_UNKNOWN about another frame — ignoring");
+			return -ENOENT;
+		}
 	}
 
 	LOG_INF("%s received — joining",

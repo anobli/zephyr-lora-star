@@ -205,6 +205,27 @@ uint32_t ls_resp_window_ms(struct ls_ctx *ctx, size_t sent_len, size_t resp_len)
 int ls_set_auto_ack(struct ls_ctx *ctx, bool on);
 
 /**
+ * @brief Check that a SESSION_UNKNOWN is about a frame of this session.
+ *
+ * The notice holds the MIC of the frame it answers: it is looked for among
+ * those of the last DATA frames this node sent in its session, and forgotten
+ * once found, so that a copy of the notice has no effect.  Call from the LoRa
+ * Star thread.
+ *
+ * @param ctx  LoRa Star context.
+ * @param mic  MIC the notice holds.
+ * @return true if it was found.
+ */
+bool ls_sent_mic_take(struct ls_ctx *ctx, const uint8_t mic[LS_MIC_SIZE]);
+
+/**
+ * @brief Forget the MICs of the frames sent: a new session starts.
+ *
+ * @param ctx  LoRa Star context.
+ */
+void ls_sent_mics_clear(struct ls_ctx *ctx);
+
+/**
  * @brief Hook the shell up to a freshly initialised stack.
  *
  * Registers the callbacks that print asynchronous events (received frames,

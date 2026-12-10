@@ -256,6 +256,13 @@ struct ls_ctx {
 	bool _rx_coord;
 	/** A request waits for its response: receive. */
 	bool _rx_listen;
+	/**
+	 * MICs of the node's last DATA frames sent: a SESSION_UNKNOWN names
+	 * one of them (see ls_sent_mic_take()).
+	 */
+	uint8_t _sent_mics[4][LS_MIC_SIZE];
+	/** Entry of @c _sent_mics the next DATA frame goes to. */
+	uint8_t _sent_mic_next;
 	/** @endcond */
 };
 

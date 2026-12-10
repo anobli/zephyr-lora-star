@@ -87,8 +87,9 @@ int ls_join_coord_init(struct ls_ctx *ctx);
  * node, and make it join again:
  *
  *  - LS_TYPE_SESSION_UNKNOWN: sent by the coordinator, addressed to this
- *    node specifically, when it rejects one of our DATA/ACK frames for lack
- *    of an active session. Only reaches us the next time we transmit.
+ *    node, when it cannot verify a DATA frame of this node asking for an ACK.
+ *    It holds the MIC of that frame: the node ignores one about a frame it
+ *    did not send in this session (see ls_sent_mic_take()).
  *  - LS_TYPE_COORD_HELLO: broadcast by the coordinator a few times right
  *    after it boots. Only reaches us if we happen to be listening at that
  *    moment (e.g. @c ctx->always_on_rx or an open RX window).

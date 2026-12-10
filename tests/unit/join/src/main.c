@@ -603,7 +603,6 @@ ZTEST(lora_star_join_coord, test_removed_node_tombstone)
 }
 
 /* Fail until the R2 fix: pending sessions, SESSION_UNKNOWN on MIC failure. */
-ZTEST_EXPECT_FAIL(lora_star_join_coord, test_mic_failure_gets_session_unknown);
 
 ZTEST_SUITE(lora_star_join_coord, NULL, join_suite_setup, join_before, NULL, NULL);
 
@@ -823,6 +822,34 @@ ZTEST(lora_star_join_node, test_node_ignores_unrelated_session_unknown)
 	zassert_true(ls_is_session_active(g_ctx));
 }
 
+/* A SESSION_UNKNOWN naming the node's last uplink: it joins again. */
+ZTEST(lora_star_join_node, test_node_rejoins_on_its_session_unknown)
+{
+	static const uint8_t up[] = {0x03};
+	uint8_t trig_mic[LS_MIC_SIZE];
+	struct ls_frame notice;
+	const uint8_t *sent;
+	uint32_t len;
+
+	node_session(0x0046);
+	zassert_ok(ls_set_rx_always_on(g_ctx, true));
+	zassert_ok(ls_send_data(g_ctx, LS_COORD_ADDR, up, sizeof(up)));
+	sent = ls_fake_radio_get_tx(&len);
+	zassert_not_null(sent);
+	memcpy(trig_mic, sent + len - LS_MIC_SIZE, LS_MIC_SIZE);
+	ls_fake_radio_reset();
+
+	ls_frame_build(&notice, LS_TYPE_SESSION_UNKNOWN, LS_COORD_ADDR, 0x0046, 0);
+	zassert_ok(ls_frame_set_payload(&notice, trig_mic, sizeof(trig_mic)));
+	ls_frame_set_netid(&notice, ls_get_network_id(g_ctx));
+	zassert_ok(ls_frame_sign(&notice, test_network_key));
+	ls_fake_radio_set_rx(notice.buf, LS_FRAME_SIZE(sizeof(trig_mic)), -40, 5);
+	ls_fake_radio_trigger_rx();
+	k_msleep(50);
+
+	zassert_true(join_req_sent(), "no join for a notice about its own frame");
+}
+
 /*
  * R2: the coordinator lost the session without telling (e.g. the notice
  * was lost): after 3 uplinks in a row get no ACK, the node joins again.
@@ -876,7 +903,6 @@ ZTEST(lora_star_join_node, test_node_join_cnt_increments)
 }
 
 /* Fail until the R2 fix: notices name a frame, rejoin after timeouts. */
-ZTEST_EXPECT_FAIL(lora_star_join_node, test_node_ignores_unrelated_session_unknown);
 ZTEST_EXPECT_FAIL(lora_star_join_node, test_node_rejoins_after_timeouts);
 
 ZTEST_SUITE(lora_star_join_node, NULL, join_suite_setup, node_join_before, node_join_after, NULL);

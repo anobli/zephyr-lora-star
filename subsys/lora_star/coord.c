@@ -407,20 +407,22 @@ int ls_coord_remove_node(struct ls_ctx *ctx, uint16_t short_addr)
 
 bool ls_coord_notify_allowed(uint16_t short_addr)
 {
+	/* Nodes not in the table (e.g. it was reset) share one cooldown. */
+	static int64_t unknown_last;
 	struct coord_node *node = ls_coord_find_node(short_addr);
+	int64_t *last = node ? &node->last_notify_uptime : &unknown_last;
 	int64_t now;
 
-	if (!node) {
+	if (short_addr < LS_ADDR_MIN || short_addr > LS_ADDR_MAX) {
 		return false;
 	}
 
 	now = k_uptime_get();
-	if (node->last_notify_uptime != 0 &&
-	    (now - node->last_notify_uptime) < CONFIG_LORA_STAR_SESSION_UNKNOWN_COOLDOWN_MS) {
+	if (*last != 0 && (now - *last) < CONFIG_LORA_STAR_SESSION_UNKNOWN_COOLDOWN_MS) {
 		return false;
 	}
 
-	node->last_notify_uptime = now;
+	*last = now;
 	return true;
 }
 

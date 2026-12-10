@@ -156,18 +156,18 @@ int ls_coord_set_join_cnt(uint16_t short_addr, uint32_t join_cnt);
 void ls_coord_clear_sessions(void);
 
 /**
- * @brief Rate-gate a SESSION_UNKNOWN notice for a node.
+ * @brief Check whether a SESSION_UNKNOWN notice may be sent to a node now.
  *
- * Called from the LoRa Star thread's RX path (ls_rx_accept() in lora_star.c)
- * when a DATA/ACK frame claiming to be from @p short_addr cannot be
- * verified (no active session).  Returns true at most once per
- * @c CONFIG_LORA_STAR_SESSION_UNKNOWN_COOLDOWN_MS for a given, already-known
- * node, and updates that node's timestamp as a side effect when it does. Always false for an
- * address with no table entry, so this can't be used to make the coordinator respond to arbitrary
- * spoofed addresses.
+ * For a DATA frame asking for an ACK that cannot be verified (no session, or
+ * its MIC fails).  At least @c CONFIG_LORA_STAR_SESSION_UNKNOWN_COOLDOWN_MS
+ * pass between two notices to a node of the table, and between two notices to
+ * any address that is not in it: forged frames cannot use up the airtime.
+ * When this returns true, the notice counts as sent.  Call from the LoRa Star
+ * thread.
  *
- * @param short_addr  Address the unverifiable frame claims to be from.
- * @return true if a SESSION_UNKNOWN notice should be sent now, false otherwise.
+ * @param short_addr  Address the frame claims to be from.
+ * @return true if the notice may be sent; false if it is too soon, or if
+ *         @p short_addr is not a node address.
  */
 bool ls_coord_notify_allowed(uint16_t short_addr);
 
