@@ -9,17 +9,17 @@
  *
  * A device that already holds the network key — because it was paired
  * earlier (see lora_star/pairing.h) or provisioned with a fixed key —
- * announces itself to the coordinator on every boot with JOIN_REQ. The
- * coordinator challenges it to prove it holds the network key and, on
- * success, assigns it a short address (the same one every time, kept per
+ * announces itself to the coordinator on every boot with JOIN_REQ, signed with
+ * that key. The coordinator checks the signature and that the JoinCnt is a
+ * new one, assigns the node a short address (the same one every time, kept per
  * DevEUI in the node table), and both sides derive a fresh session key and
- * reset their frame counters to 0. Join is the only way a node gets an
+ * start its frame counters at 0. Join is the only way a node gets an
  * address; the node does not persist it.
  *
  * Because the session key is different every time, a frame captured from a
- * previous session fails MIC verification under the new key — replay
- * protection comes from session freshness, not from a saved counter, so
- * nothing about FCNT needs to be persisted on either side.
+ * previous session fails MIC verification under the new key: the frame
+ * counters can stay in RAM. What is saved is the JoinCnt, on both sides: it
+ * goes up with each join, so that an old JOIN_REQ is recognised as a replay.
  *
  * This is a distinct handshake from pairing: pairing's ECDH exchange is how
  * a device gets the network key in the first place (once, requiring
@@ -60,14 +60,13 @@ typedef void (*ls_join_done_cb)(struct ls_ctx *ctx, int result, void *user_data)
 /**
  * @brief Start the join handshake asynchronously.
  *
- * Generates a fresh nonce, broadcasts a JOIN_REQ signed with the network
- * key, and waits for a valid JOIN_ACCEPT. On success, installs a fresh
- * session key, resets @p ctx->fcnt and the RX anti-replay checkpoint to 0,
- * and sets @p ctx->own_addr to the address the coordinator assigned (RAM
- * only: the coordinator keeps it per DevEUI and returns it on every join).
- * The outcome is also reported to listeners as @ref LS_NOTIFY_JOIN. Retries up to
- * @c CONFIG_LORA_STAR_TX_MAX_RETRIES times with backoff, reusing the same
- * retry machinery as pairing and ordinary sends.
+ * Saves the next JoinCnt, broadcasts a JOIN_REQ with it, signed with the
+ * network key, and waits for a valid JOIN_ACCEPT, with up to
+ * @c CONFIG_LORA_STAR_TX_MAX_RETRIES retries. On success, starts a new
+ * session, its counters at 0, and sets @p ctx->own_addr to the address the
+ * coordinator assigned (RAM only: the coordinator keeps it per DevEUI and
+ * returns it on every join). The outcome is also reported to listeners as
+ * @ref LS_NOTIFY_JOIN.
  *
  * Called automatically by @ref ls_init() when the node holds a network key,
  * and by the pairing handshake right after a fresh pairing completes — most
@@ -80,9 +79,10 @@ typedef void (*ls_join_done_cb)(struct ls_ctx *ctx, int result, void *user_data)
  * @param dev_eui    This device's DevEUI (e.g. from @ref ls_get_dev_eui()).
  * @param done_cb    Called with the result; may be NULL.
  * @param user_data  Forwarded to @p done_cb.
- * @return 0 if the handshake was submitted, -EBUSY if a join is already in
- *         flight, -ENOTSUP on the coordinator, negative errno on other
- *         errors.
+ * @return 0 if the join was started (@p done_cb will be called), -EINVAL if
+ *         @p ctx or @p dev_eui is NULL, -EBUSY if a join is already in
+ *         flight, -ENOTSUP on the coordinator, -ENOMSG if the event queue is
+ *         full, or the Settings error if the JoinCnt cannot be saved.
  */
 int ls_join_start(struct ls_ctx *ctx, const uint8_t dev_eui[LS_DEV_EUI_SIZE],
 		  ls_join_done_cb done_cb, void *user_data);

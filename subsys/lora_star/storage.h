@@ -119,6 +119,39 @@ int ls_storage_coord_save_node(uint16_t short_addr, const struct ls_node_record 
  * @return 0 on success, negative errno on failure.
  */
 int ls_storage_coord_delete_node(uint16_t short_addr);
+
+/**
+ * @brief Remember the JoinCnt of a node removed from the table (tombstone):
+ *        its earlier JOIN_REQs, replayed, must not add it back.
+ */
+int ls_storage_coord_save_tomb(const uint8_t dev_eui[LS_DEV_EUI_SIZE], uint32_t join_cnt);
+
+/**
+ * @brief Load the JoinCnt of a node removed from the table.
+ *
+ * @param dev_eui  DevEUI of the node.
+ * @return The JoinCnt of its tombstone, 0 if it has none.
+ */
+uint32_t ls_storage_coord_load_tomb(const uint8_t dev_eui[LS_DEV_EUI_SIZE]);
+
 #endif
+
+/**
+ * @brief The node's JoinCnt: the number of joins it started, ever. Kept
+ *        across factory resets: the coordinator refuses a JOIN_REQ whose
+ *        JoinCnt is not above the last one it accepted.
+ *
+ * @param join_cnt  Receives it, 0 if none was saved yet.
+ * @return 0, or the Settings error (then it is unknown).
+ */
+int ls_storage_node_load_join_cnt(uint32_t *join_cnt);
+
+/**
+ * @brief Save the node's JoinCnt.
+ *
+ * @param join_cnt  JoinCnt of the join about to start.
+ * @return 0 on success, negative errno on failure.
+ */
+int ls_storage_node_save_join_cnt(uint32_t join_cnt);
 
 #endif /* STORAGE_H */

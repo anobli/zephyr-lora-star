@@ -61,14 +61,16 @@ int ls_coord_add_node_auto(struct ls_ctx *ctx, const uint8_t dev_eui[LS_DEV_EUI_
  * @brief Remove a node from the coordinator's table and from Settings.
  *
  * Its session ends, and a downlink queued for it with @ref ls_coord_send()
- * completes with -ECANCELED.  The node can join again only after it is
- * added back, by pairing or @ref ls_coord_add_node().  Call from the LoRa
- * Star thread.
+ * completes with -ECANCELED.  The node still holds the network key: its next
+ * join adds it back, with a new address.  The JOIN_REQs it sent before,
+ * replayed, are refused (see ls_storage_coord_save_tomb()).  To keep a node
+ * out, change the network key.  Call from the LoRa Star thread.
  *
  * @param ctx         LoRa Star context.
  * @param short_addr  Address of the node to remove.
  * @return 0 on success, -ENOENT if no node has that address, or the
- *         Settings error if its record cannot be erased (the node stays).
+ *         Settings error if its JoinCnt cannot be saved or its record cannot
+ *         be erased (the node stays).
  */
 int ls_coord_remove_node(struct ls_ctx *ctx, uint16_t short_addr);
 
@@ -95,13 +97,12 @@ int ls_coord_table_init(struct ls_ctx *ctx);
 struct ls_session *ls_coord_session(uint16_t short_addr);
 
 /**
- * @brief Install a freshly established session for a node.
+ * @brief Start a session with a node, at once.
  *
- * Called by the join handshake once a node has proven it holds the
- * network key. Records @p session_key, resets the node's anti-replay
- * checkpoint to 0, and marks the session active. Never persisted — the
- * whole point of a session key is that it is fresh RAM-only state that
- * disappears on either side's reboot.
+ * The session starts with its counters at 0, replaces the node's current one,
+ * and drops its pending one.  It is kept in RAM only.  A join uses
+ * @ref ls_coord_join_session(), which keeps the current session until the
+ * node uses the new one.
  *
  * @param short_addr   Node short address; does nothing if it is not in the
  *                     table.
@@ -110,10 +111,47 @@ struct ls_session *ls_coord_session(uint16_t short_addr);
 void ls_coord_set_session(uint16_t short_addr, const uint8_t session_key[LS_NETWORK_KEY_SIZE]);
 
 /**
+ * @brief Install the session of a join: active if the node has none, else
+ *        pending, until one of the node's frames verifies with it (see
+ *        @ref ls_coord_promote_pending()): the node may not have received
+ *        its JOIN_ACCEPT, and still use its current session.
+ *
+ * @param short_addr  Node short address.
+ * @param session_key Session key derived by the join, @ref LS_NETWORK_KEY_SIZE
+ *                    bytes.
+ */
+void ls_coord_join_session(uint16_t short_addr, const uint8_t session_key[LS_NETWORK_KEY_SIZE]);
+
+/**
+ * @brief A node's frame verifies with its pending session: make that its
+ *        session.  Call from the LoRa Star thread.
+ *
+ * @param short_addr  Node short address.
+ * @param frame       Frame received from the node.
+ * @return The node's session, now the former pending one, or NULL if the
+ *         node has no pending session or @p frame does not verify with it.
+ */
+struct ls_session *ls_coord_promote_pending(uint16_t short_addr, struct ls_frame *frame);
+
+/**
+ * @brief Record the JoinCnt of a join accepted.
+ *
+ * Saved first, then kept in the node's record.  If it cannot be saved, the
+ * record is unchanged and the join must fail: after a reboot, its JOIN_REQ
+ * could be replayed.
+ *
+ * @param short_addr  Node short address.
+ * @param join_cnt    JoinCnt of the JOIN_REQ accepted.
+ * @return 0, -ENOENT if no node has that address, or the Settings error.
+ */
+int ls_coord_set_join_cnt(uint16_t short_addr, uint32_t join_cnt);
+
+/**
  * @brief Drop the session of every node.
  *
- * Nodes stay in the table with their addresses; their frames are refused
- * until they join again.  Call from the LoRa Star thread.
+ * Their pending sessions too.  Nodes stay in the table with their addresses;
+ * their frames are refused until they join again.  Call from the LoRa Star
+ * thread.
  */
 void ls_coord_clear_sessions(void);
 
@@ -148,23 +186,33 @@ bool ls_coord_take_downlink(uint16_t short_addr, uint8_t *buf, size_t *len, ls_s
 
 #else /* !CONFIG_LORA_STAR_COORDINATOR */
 
-/* Coordinator role not built — never called by the session lookup, but
- * keeps it free of #ifdef.
+/*
+ * Coordinator role not built.  These let the code common to both roles call
+ * the functions above without #ifdef: there are no nodes.
  */
+
+/** @brief No node has a session. */
 static inline struct ls_session *ls_coord_session(uint16_t short_addr)
 {
 	ARG_UNUSED(short_addr);
 	return NULL;
 }
 
-/* Coordinator role not built: there are no node sessions to drop. */
+/** @brief No node has a pending session. */
+static inline struct ls_session *ls_coord_promote_pending(uint16_t short_addr,
+							  struct ls_frame *frame)
+{
+	ARG_UNUSED(short_addr);
+	ARG_UNUSED(frame);
+	return NULL;
+}
+
+/** @brief There are no sessions to drop. */
 static inline void ls_coord_clear_sessions(void)
 {
 }
 
-/* Coordinator role not built — never called by the RX path, but keeps
- * that dispatch free of #ifdef.
- */
+/** @brief No notice is sent. */
 static inline bool ls_coord_notify_allowed(uint16_t short_addr)
 {
 	ARG_UNUSED(short_addr);

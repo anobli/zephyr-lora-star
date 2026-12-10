@@ -13,10 +13,10 @@
 
 #include <lora_star/join.h>
 
-/** Join nonce length in bytes. */
+/** Length of each side's part in the session key: JoinCnt, CoordNonce. */
 #define LS_JOIN_NONCE_SIZE 4U
 
-/** JOIN_REQ payload: DevEUI(8) + NodeNonce(4) = 12 bytes */
+/** JOIN_REQ payload: DevEUI(8) + JoinCnt(4) = 12 bytes */
 #define LS_JOIN_REQ_PAYLOAD_SIZE (LS_DEV_EUI_SIZE + LS_JOIN_NONCE_SIZE)
 
 /**
@@ -29,8 +29,14 @@
 struct ls_join_req_payload {
 	/** Device EUI — identifies the node to the coordinator's node table. */
 	uint8_t dev_eui[LS_DEV_EUI_SIZE];
-	/** Fresh random nonce — contributes to this session's key derivation. */
-	uint8_t node_nonce[LS_JOIN_NONCE_SIZE];
+	/**
+	 * JoinCnt, little-endian: the number of joins the node started, ever
+	 * (persisted, above 0). The coordinator refuses one not above the
+	 * last it accepted from the node (a replay), and answers the same
+	 * one again with the same JOIN_ACCEPT (a retry). Contributes to the
+	 * session's key derivation.
+	 */
+	uint8_t join_cnt[LS_JOIN_NONCE_SIZE];
 } __packed;
 
 /** JOIN_ACCEPT payload: CoordNonce(4) + ShortAddr(2) = 6 bytes */
@@ -40,8 +46,8 @@ struct ls_join_req_payload {
  * @brief Wire format of the JOIN_ACCEPT payload.
  *
  * Sent by the coordinator in response to a valid JOIN_REQ. Signed with the
- * freshly derived session key itself: the node derives the same key
- * independently from @c coord_nonce plus its own @c node_nonce, so a
+ * freshly derived session key itself: the node derives the same key from the
+ * network key, its DevEUI, its JoinCnt and @c coord_nonce, so a
  * successful MIC check on this frame *is* mutual confirmation that both
  * sides agree on the new session key — no further round trip needed, same
  * trick @ref ls_pair_accept_payload uses for pairing.

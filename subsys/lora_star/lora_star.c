@@ -680,6 +680,17 @@ static enum rx_verdict ls_rx_accept(struct ls_ctx *ctx, struct ls_frame *frame)
 	uint16_t src = ls_frame_get_src(frame);
 	struct ls_session *session = ls_session_get(ctx, src);
 	enum rx_verdict verdict;
+	bool mic_ok = session != NULL && ls_frame_check_signature(frame, session->key) == 0;
+
+	/* The node may use the session of its last join: make it its session. */
+	if (!mic_ok && ls_is_coordinator(ctx)) {
+		struct ls_session *promoted = ls_coord_promote_pending(src, frame);
+
+		if (promoted != NULL) {
+			session = promoted;
+			mic_ok = true;
+		}
+	}
 
 	if (!session) {
 		LOG_WRN("No active session for 0x%04x, dropping frame", src);
@@ -702,7 +713,7 @@ static enum rx_verdict ls_rx_accept(struct ls_ctx *ctx, struct ls_frame *frame)
 		return RX_DROP;
 	}
 
-	if (ls_frame_check_signature(frame, session->key) < 0) {
+	if (!mic_ok) {
 		LOG_WRN("MIC check failed, dropping frame");
 		LS_STAT_INC(ctx, rx_mic_errors);
 		return RX_DROP;

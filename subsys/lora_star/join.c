@@ -21,6 +21,7 @@
 #include "join_internal.h"
 #include "lora_star_internal.h"
 #include "mac.h"
+#include "storage.h"
 
 LOG_MODULE_REGISTER(ls_join, CONFIG_LORA_STAR_LOG_LEVEL);
 
@@ -40,7 +41,7 @@ LOG_MODULE_REGISTER(ls_join, CONFIG_LORA_STAR_LOG_LEVEL);
  */
 static int ls_join_hkdf_session_key(const uint8_t network_key[LS_NETWORK_KEY_SIZE],
 				    const uint8_t dev_eui[LS_DEV_EUI_SIZE],
-				    const uint8_t node_nonce[LS_JOIN_NONCE_SIZE],
+				    const uint8_t join_cnt[LS_JOIN_NONCE_SIZE],
 				    const uint8_t coord_nonce[LS_JOIN_NONCE_SIZE],
 				    uint8_t key[LS_NETWORK_KEY_SIZE])
 {
@@ -48,7 +49,7 @@ static int ls_join_hkdf_session_key(const uint8_t network_key[LS_NETWORK_KEY_SIZ
 	const uint8_t info[] = "lora_star_session_v2";
 
 	memcpy(salt, dev_eui, LS_DEV_EUI_SIZE);
-	memcpy(salt + LS_DEV_EUI_SIZE, node_nonce, LS_JOIN_NONCE_SIZE);
+	memcpy(salt + LS_DEV_EUI_SIZE, join_cnt, LS_JOIN_NONCE_SIZE);
 	memcpy(salt + LS_DEV_EUI_SIZE + LS_JOIN_NONCE_SIZE, coord_nonce, LS_JOIN_NONCE_SIZE);
 
 	return ls_crypto_hkdf(network_key, LS_NETWORK_KEY_SIZE, salt, sizeof(salt), info,
@@ -61,6 +62,8 @@ static int ls_join_hkdf_session_key(const uint8_t network_key[LS_NETWORK_KEY_SIZ
 
 #ifdef CONFIG_LORA_STAR_COORDINATOR
 
+BUILD_ASSERT(sizeof(((struct coord_node *)0)->accept_nonce) == LS_JOIN_NONCE_SIZE);
+
 static int ls_join_req_cb(struct ls_ctx *ctx, struct ls_frame *frame, void *user_data)
 {
 	uint8_t *payload;
@@ -69,8 +72,11 @@ static int ls_join_req_cb(struct ls_ctx *ctx, struct ls_frame *frame, void *user
 	uint8_t coord_nonce[LS_JOIN_NONCE_SIZE];
 	uint8_t session_key[LS_NETWORK_KEY_SIZE];
 	struct ls_join_accept_payload ra;
+	struct coord_node *node;
 	uint16_t short_addr;
+	uint32_t join_cnt;
 	bool is_known;
+	bool again = false;
 	int ret;
 
 	ARG_UNUSED(user_data);
@@ -93,6 +99,30 @@ static int ls_join_req_cb(struct ls_ctx *ctx, struct ls_frame *frame, void *user
 		return ret;
 	}
 
+	join_cnt = sys_get_le32(rq->join_cnt);
+	node = ls_coord_find_node_by_eui(rq->dev_eui);
+
+	/* A copy of the join it accepted last (a retry): the same answer. */
+	if (node != NULL && join_cnt == node->rec.join_cnt && node->accept_cached) {
+		short_addr = node->short_addr;
+		memcpy(coord_nonce, node->accept_nonce, sizeof(coord_nonce));
+		is_known = true;
+		again = true;
+		ret = ls_join_hkdf_session_key(ctx->network_key, rq->dev_eui, rq->join_cnt,
+					       coord_nonce, session_key);
+		if (ret < 0) {
+			return ret;
+		}
+		goto accept;
+	}
+
+	/* Replayed, or for a join it can no longer answer (it rebooted). */
+	if (join_cnt == 0 || (node != NULL && join_cnt <= node->rec.join_cnt) ||
+	    (node == NULL && join_cnt <= ls_storage_coord_load_tomb(rq->dev_eui))) {
+		LOG_WRN("JOIN_REQ with old JoinCnt %u — ignoring", join_cnt);
+		return -EALREADY;
+	}
+
 	/*
 	 * Always resolve by DevEUI: a returning node's address comes from
 	 * the node table, not from whatever it happened to put in SRC.
@@ -109,14 +139,27 @@ static int ls_join_req_cb(struct ls_ctx *ctx, struct ls_frame *frame, void *user
 		return ret;
 	}
 
-	ret = ls_join_hkdf_session_key(ctx->network_key, rq->dev_eui, rq->node_nonce, coord_nonce,
+	ret = ls_join_hkdf_session_key(ctx->network_key, rq->dev_eui, rq->join_cnt, coord_nonce,
 				       session_key);
 	if (ret < 0) {
 		LOG_ERR("Session key derivation failed");
 		return ret;
 	}
 
-	ls_coord_set_session(short_addr, session_key);
+	/* Saved first: after a reboot, this JOIN_REQ is still a replay. */
+	ret = ls_coord_set_join_cnt(short_addr, join_cnt);
+	if (ret < 0) {
+		LOG_ERR("Cannot save the JoinCnt of 0x%04x: %d", short_addr, ret);
+		memset(session_key, 0, sizeof(session_key));
+		return ret;
+	}
+
+	node = ls_coord_find_node(short_addr);
+	memcpy(node->accept_nonce, coord_nonce, sizeof(coord_nonce));
+	node->accept_cached = true;
+	ls_coord_join_session(short_addr, session_key);
+
+accept:
 
 	memcpy(ra.coord_nonce, coord_nonce, LS_JOIN_NONCE_SIZE);
 	sys_put_le16(short_addr, ra.short_addr);
@@ -138,6 +181,11 @@ static int ls_join_req_cb(struct ls_ctx *ctx, struct ls_frame *frame, void *user
 	if (ret < 0) {
 		LOG_ERR("JOIN_ACCEPT enqueue failed");
 		return ret;
+	}
+
+	if (again) {
+		LOG_INF("Node 0x%04x: JOIN_ACCEPT sent again", short_addr);
+		return 0;
 	}
 
 	LOG_INF("Node 0x%04x %s", short_addr, is_known ? "joined again" : "registered");
@@ -223,7 +271,8 @@ int ls_join_coord_init(struct ls_ctx *ctx)
  */
 struct join_node_state {
 	uint8_t dev_eui[LS_DEV_EUI_SIZE];
-	uint8_t node_nonce[LS_JOIN_NONCE_SIZE];
+	/** JoinCnt of the join in flight, little-endian. */
+	uint8_t join_cnt[LS_JOIN_NONCE_SIZE];
 	/** A join is in flight: set by ls_join_start(), cleared by ls_join_on_done(). */
 	atomic_t busy;
 	ls_join_done_cb done_cb;
@@ -256,8 +305,8 @@ static int ls_join_accept_cb(struct ls_ctx *ctx, struct ls_frame *frame, void *u
 	}
 	ra = (const struct ls_join_accept_payload *)payload;
 
-	ret = ls_join_hkdf_session_key(ctx->network_key, st->dev_eui, st->node_nonce,
-				       ra->coord_nonce, session_key);
+	ret = ls_join_hkdf_session_key(ctx->network_key, st->dev_eui, st->join_cnt, ra->coord_nonce,
+				       session_key);
 	if (ret < 0) {
 		LOG_ERR("Session key derivation failed");
 		return ret;
@@ -308,6 +357,7 @@ int ls_join_start(struct ls_ctx *ctx, const uint8_t dev_eui[LS_DEV_EUI_SIZE],
 {
 	struct join_node_state *st = &node_state;
 	struct ls_join_req_payload rq;
+	uint32_t join_cnt;
 	uint16_t src;
 	uint32_t window_ms;
 	int ret;
@@ -335,14 +385,24 @@ int ls_join_start(struct ls_ctx *ctx, const uint8_t dev_eui[LS_DEV_EUI_SIZE],
 	st->done_user_data = user_data;
 	memcpy(st->dev_eui, dev_eui, LS_DEV_EUI_SIZE);
 
-	ret = sys_csrand_get(st->node_nonce, sizeof(st->node_nonce));
+	/*
+	 * Saved first: a JoinCnt the node could send again after a reboot
+	 * would be refused (a replay).
+	 */
+	ret = ls_storage_node_load_join_cnt(&join_cnt);
+	if (ret == 0) {
+		join_cnt++;
+		ret = ls_storage_node_save_join_cnt(join_cnt);
+	}
 	if (ret < 0) {
+		LOG_ERR("Cannot save the JoinCnt: %d", ret);
 		atomic_clear(&st->busy);
 		return ret;
 	}
+	sys_put_le32(join_cnt, st->join_cnt);
 
 	memcpy(rq.dev_eui, dev_eui, LS_DEV_EUI_SIZE);
-	memcpy(rq.node_nonce, st->node_nonce, LS_JOIN_NONCE_SIZE);
+	memcpy(rq.join_cnt, st->join_cnt, LS_JOIN_NONCE_SIZE);
 
 	/* LS_BCAST_ADDR if we don't have an address yet; the coordinator
 	 * resolves us by DevEUI regardless (see ls_join_req_cb()).

@@ -23,6 +23,11 @@ LOG_MODULE_REGISTER(ls_storage, CONFIG_LORA_STAR_LOG_LEVEL);
 #define KEY_COORD_ROOT      "ls/coord"
 #define KEY_COORD_NEXT_ADDR "ls/coord/next_addr"
 #define KEY_COORD_NODE_FMT  "ls/coord/node/%04x"
+#define KEY_COORD_TOMB_ROOT "ls/coord/tomb"
+#define KEY_COORD_TOMB_FMT  "ls/coord/tomb/%02x%02x%02x%02x%02x%02x%02x%02x"
+
+/* Not under ls/common: a factory reset keeps it (see storage.h). */
+#define KEY_NODE_JOIN_CNT "ls/node/join_cnt"
 
 static struct ls_ctx *g_ctx;
 
@@ -51,8 +56,10 @@ static int ls_storage_coord_h_set(const char *key, size_t len, settings_read_cb 
 		uint16_t addr = (uint16_t)strtoul(key + 5, NULL, 16);
 		struct ls_node_record rec;
 
+		/* Records saved before JoinCnt existed: JoinCnt 0. */
+		memset(&rec, 0, sizeof(rec));
 		n = read_cb(cb_arg, &rec, sizeof(rec));
-		if (n == sizeof(rec) && g_coord.cb) {
+		if (n >= LS_DEV_EUI_SIZE && g_coord.cb) {
 			g_coord.cb(addr, &rec, g_coord.user_data);
 		}
 	}
@@ -211,6 +218,113 @@ int ls_storage_coord_delete_node(uint16_t short_addr)
 	snprintf(key, sizeof(key), KEY_COORD_NODE_FMT, short_addr);
 	return settings_delete(key);
 }
+
+static void ls_storage_tomb_key(char *key, size_t size, const uint8_t eui[LS_DEV_EUI_SIZE])
+{
+	snprintf(key, size, KEY_COORD_TOMB_FMT, eui[0], eui[1], eui[2], eui[3], eui[4], eui[5],
+		 eui[6], eui[7]);
+}
+
+int ls_storage_coord_save_tomb(const uint8_t dev_eui[LS_DEV_EUI_SIZE], uint32_t join_cnt)
+{
+	char key[48];
+
+	ls_storage_tomb_key(key, sizeof(key), dev_eui);
+	return settings_save_one(key, &join_cnt, sizeof(join_cnt));
+}
+
+static int ls_storage_read_u32_cb(const char *key, size_t len, settings_read_cb read_cb,
+				  void *cb_arg, void *param)
+{
+	ARG_UNUSED(key);
+
+	if (len == sizeof(uint32_t) && read_cb(cb_arg, param, len) == len) {
+		return 0;
+	}
+	return -EINVAL;
+}
+
+uint32_t ls_storage_coord_load_tomb(const uint8_t dev_eui[LS_DEV_EUI_SIZE])
+{
+	uint32_t join_cnt = 0;
+	char key[48];
+
+	ls_storage_tomb_key(key, sizeof(key), dev_eui);
+	(void)settings_load_subtree_direct(key, ls_storage_read_u32_cb, &join_cnt);
+	return join_cnt;
+}
+
+/* Tombstone keys found by a pass of ls_storage_delete_tombs(). */
+struct tomb_list {
+	char keys[8][48];
+	size_t count;
+	bool more;
+};
+
+static int ls_storage_list_tomb_cb(const char *key, size_t len, settings_read_cb read_cb,
+				   void *cb_arg, void *param)
+{
+	struct tomb_list *list = param;
+
+	ARG_UNUSED(len);
+	ARG_UNUSED(read_cb);
+	ARG_UNUSED(cb_arg);
+
+	if (key == NULL) {
+		return 0;
+	}
+	if (list->count == ARRAY_SIZE(list->keys)) {
+		list->more = true;
+		return 0;
+	}
+	snprintf(list->keys[list->count++], sizeof(list->keys[0]), KEY_COORD_TOMB_ROOT "/%s", key);
+	return 0;
+}
+
+/*
+ * Delete every tombstone: listed first, deleted after, a few at a time.
+ * Stops on the first failed delete (it would list the same keys again).
+ */
+static void ls_storage_delete_tombs(void)
+{
+	struct tomb_list list;
+
+	do {
+		memset(&list, 0, sizeof(list));
+		(void)settings_load_subtree_direct(KEY_COORD_TOMB_ROOT, ls_storage_list_tomb_cb,
+						   &list);
+		for (size_t i = 0; i < list.count; i++) {
+			if (settings_delete(list.keys[i]) < 0) {
+				return;
+			}
+		}
+	} while (list.more && list.count > 0);
+}
+#endif
+
+#ifdef CONFIG_LORA_STAR_NODE
+static int ls_storage_read_join_cnt_cb(const char *key, size_t len, settings_read_cb read_cb,
+				       void *cb_arg, void *param)
+{
+	ARG_UNUSED(key);
+
+	if (len == sizeof(uint32_t) && read_cb(cb_arg, param, len) == len) {
+		return 0;
+	}
+	return -EINVAL;
+}
+
+int ls_storage_node_load_join_cnt(uint32_t *join_cnt)
+{
+	*join_cnt = 0;
+	return settings_load_subtree_direct(KEY_NODE_JOIN_CNT, ls_storage_read_join_cnt_cb,
+					    join_cnt);
+}
+
+int ls_storage_node_save_join_cnt(uint32_t join_cnt)
+{
+	return settings_save_one(KEY_NODE_JOIN_CNT, &join_cnt, sizeof(join_cnt));
+}
 #endif
 
 #ifdef CONFIG_LORA_STAR_COORDINATOR
@@ -250,6 +364,7 @@ int ls_factory_reset(void)
 #ifdef CONFIG_LORA_STAR_COORDINATOR
 	/* Before next_addr itself is deleted: it bounds the node records. */
 	ls_storage_delete_coord_nodes();
+	ls_storage_delete_tombs();
 #endif
 
 	settings_delete(KEY_COMMON_ADDR);

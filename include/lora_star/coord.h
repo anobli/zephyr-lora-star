@@ -16,18 +16,16 @@
 #ifdef CONFIG_LORA_STAR_COORDINATOR
 
 /**
- * @brief Coordinator node table and per-node anti-replay state.
+ * @brief The coordinator's node table.
  *
- * Tracks every node this coordinator knows about — its short address,
- * DevEUI, and last-accepted frame counter (@ref ls_node_record) — regardless
- * of how the node was provisioned: via pairing
- * or when it joins with the network key it already has.
- * A single static instance is owned by
- * @c coord.c and initialised by @ref ls_init_coord(); obtain a pointer to it
- * via @ref ls_coord_get().
+ * Holds every node this coordinator knows: its address, DevEUI and JoinCnt,
+ * and its session (@ref coord_node).  A node is added the first time it
+ * joins, whether it got the network key by pairing or already had it.
+ * There is one instance, see @ref ls_coord_get(), filled by
+ * @ref ls_init_coord().
  *
- * The @c nodes array may be read directly by the coordinator application for
- * data-path lookups.
+ * The LoRa Star thread changes the table as nodes join: the application
+ * should read it from that thread (a frame or notification callback).
  */
 struct ls_coord_ctx {
 	/** The nodes; an entry is used if its @c active is set. */

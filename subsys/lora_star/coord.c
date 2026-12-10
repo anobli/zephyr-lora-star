@@ -11,6 +11,7 @@
 #include <lora_star/coord.h>
 
 #include "coord_internal.h"
+#include "crypto.h"
 #include "lora_star_internal.h"
 #include "storage.h"
 
@@ -135,6 +136,8 @@ static int ls_coord_store_node(struct ls_ctx *ctx, const uint8_t dev_eui[LS_DEV_
 
 	memset(&rec, 0, sizeof(rec));
 	memcpy(rec.dev_eui, dev_eui, LS_DEV_EUI_SIZE);
+	/* Added back: its old JOIN_REQs are still replays. */
+	rec.join_cnt = ls_storage_coord_load_tomb(dev_eui);
 	ret = ls_storage_coord_save_node(short_addr, &rec);
 	if (ret < 0) {
 		LOG_ERR("Cannot save node 0x%04x: %d", short_addr, ret);
@@ -204,6 +207,62 @@ void ls_coord_set_session(uint16_t short_addr, const uint8_t session_key[LS_NETW
 	}
 
 	ls_session_start(&node->session, session_key);
+	memset(&node->pending, 0, sizeof(node->pending));
+}
+
+void ls_coord_join_session(uint16_t short_addr, const uint8_t session_key[LS_NETWORK_KEY_SIZE])
+{
+	struct coord_node *node = ls_coord_find_node(short_addr);
+
+	if (!node) {
+		return;
+	}
+
+	if (node->session.active) {
+		ls_session_start(&node->pending, session_key);
+	} else {
+		ls_coord_set_session(short_addr, session_key);
+	}
+}
+
+struct ls_session *ls_coord_promote_pending(uint16_t short_addr, struct ls_frame *frame)
+{
+	struct coord_node *node = ls_coord_find_node(short_addr);
+
+	if (!node || !node->pending.active ||
+	    ls_frame_check_signature(frame, node->pending.key) < 0) {
+		return NULL;
+	}
+
+	LOG_INF("Node 0x%04x uses its new session", short_addr);
+	node->session = node->pending;
+	memset(&node->pending, 0, sizeof(node->pending));
+	return &node->session;
+}
+
+int ls_coord_set_join_cnt(uint16_t short_addr, uint32_t join_cnt)
+{
+	struct coord_node *node = ls_coord_find_node(short_addr);
+	struct ls_node_record rec;
+	int ret;
+
+	if (!node) {
+		return -ENOENT;
+	}
+
+	/*
+	 * Saved from a copy: if that fails, node->rec keeps the JoinCnt that
+	 * is stored. With the new one, the node's retry of this JOIN_REQ
+	 * would be refused as a replay.
+	 */
+	rec = node->rec;
+	rec.join_cnt = join_cnt;
+	ret = ls_storage_coord_save_node(short_addr, &rec);
+	if (ret < 0) {
+		return ret;
+	}
+	node->rec = rec;
+	return 0;
 }
 
 void ls_coord_clear_sessions(void)
@@ -212,6 +271,9 @@ void ls_coord_clear_sessions(void)
 
 	for (int i = 0; i < CONFIG_LORA_STAR_MAX_NODES; i++) {
 		memset(&coord->nodes[i].session, 0, sizeof(coord->nodes[i].session));
+		memset(&coord->nodes[i].pending, 0, sizeof(coord->nodes[i].pending));
+		/* Its JOIN_ACCEPT would name a session dropped here. */
+		coord->nodes[i].accept_cached = false;
 	}
 }
 
@@ -307,7 +369,18 @@ int ls_coord_remove_node(struct ls_ctx *ctx, uint16_t short_addr)
 		return -ENOENT;
 	}
 
-	/* Erased first: a node that would be back after a reboot stays. */
+	/*
+	 * Its JoinCnt kept first: replaying one of its JOIN_REQs must not
+	 * add it back. Then erased: a node that would be back after a
+	 * reboot stays.
+	 */
+	if (node->rec.join_cnt != 0) {
+		ret = ls_storage_coord_save_tomb(node->rec.dev_eui, node->rec.join_cnt);
+		if (ret < 0) {
+			LOG_ERR("Cannot save node 0x%04x's JoinCnt: %d", short_addr, ret);
+			return ret;
+		}
+	}
 	ret = ls_storage_coord_delete_node(short_addr);
 	if (ret < 0 && ret != -ENOENT) {
 		LOG_ERR("Cannot erase node 0x%04x: %d", short_addr, ret);

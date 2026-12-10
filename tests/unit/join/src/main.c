@@ -15,10 +15,14 @@
 #include <lora_star/frame.h>
 #include <lora_star/coord.h>
 #include <lora_star/join.h>
+
+#include "coord_internal.h"
 #include "crypto.h"
+#include "event.h"
 #include "frame_internal.h"
 #include "join_internal.h"
 #include "lora_star_internal.h"
+#include "storage.h"
 
 /*
  * Coordinator side: exercises ls_join_req_cb() (subsys/lora_star/join.c) by
@@ -60,7 +64,7 @@ static void build_join_req(uint8_t *buf, size_t buf_size, const uint8_t dev_eui[
 		     "output buffer too small");
 
 	memcpy(rq.dev_eui, dev_eui, LS_DEV_EUI_SIZE);
-	memcpy(rq.node_nonce, node_nonce, LS_JOIN_NONCE_SIZE);
+	memcpy(rq.join_cnt, node_nonce, LS_JOIN_NONCE_SIZE);
 
 	ls_frame_init(&frame);
 	ls_frame_set_type(&frame, LS_TYPE_JOIN_REQ);
@@ -122,7 +126,7 @@ ZTEST(lora_star_join_format, test_join_accept_payload_size)
 ZTEST(lora_star_join_format, test_join_req_payload_field_offsets)
 {
 	zassert_equal(offsetof(struct ls_join_req_payload, dev_eui), 0);
-	zassert_equal(offsetof(struct ls_join_req_payload, node_nonce), LS_DEV_EUI_SIZE);
+	zassert_equal(offsetof(struct ls_join_req_payload, join_cnt), LS_DEV_EUI_SIZE);
 }
 
 ZTEST(lora_star_join_format, test_join_accept_payload_field_offsets)
@@ -275,7 +279,10 @@ ZTEST(lora_star_join_coord, test_join_known_device_reuses_addr)
 	addr_after_first = node->short_addr;
 	memcpy(session_key_after_first, node->session.key, LS_NETWORK_KEY_SIZE);
 
-	/* Second join, same DevEUI, fresh nonce: same address, new session key. */
+	/*
+	 * Second join, same DevEUI, higher JoinCnt: same address, a new
+	 * session key, pending until the node uses it.
+	 */
 	ls_fake_radio_reset();
 	build_join_req(rq_buf, sizeof(rq_buf), dev_eui, nonce2, test_network_key);
 	ls_fake_radio_set_rx(rq_buf, sizeof(rq_buf), -40, 5);
@@ -287,7 +294,10 @@ ZTEST(lora_star_join_coord, test_join_known_device_reuses_addr)
 	zassert_not_null(node);
 	zassert_equal(node->short_addr, addr_after_first,
 		      "re-joining the same DevEUI must keep its existing address");
-	zassert_true(memcmp(node->session.key, session_key_after_first, LS_NETWORK_KEY_SIZE) != 0,
+	zassert_mem_equal(node->session.key, session_key_after_first, LS_NETWORK_KEY_SIZE,
+			  "the session the node uses must stay until it uses the new one");
+	zassert_true(node->pending.active);
+	zassert_true(memcmp(node->pending.key, session_key_after_first, LS_NETWORK_KEY_SIZE) != 0,
 		     "each join must derive a fresh session key, even for the same node");
 }
 
@@ -388,6 +398,11 @@ static uint32_t coord_inject_uplink(uint16_t src, uint32_t fcnt,
 	return sys_get_le32(frame.buf + LS_FRAME_SIZE(sizeof(data)) - LS_MIC_SIZE);
 }
 
+static int remove_node_fn(struct ls_ctx *ctx, void *arg)
+{
+	return ls_coord_remove_node(ctx, (uint16_t)POINTER_TO_UINT(arg));
+}
+
 static atomic_t g_uplinks;
 
 static int count_uplink_cb(struct ls_ctx *ctx, struct ls_frame *frame, void *user_data)
@@ -469,8 +484,125 @@ ZTEST(lora_star_join_coord, test_mic_failure_gets_session_unknown)
 	zassert_equal(sys_get_le32(payload), mic, "the notice names another frame");
 }
 
+/* A JoinCnt as JOIN_REQ bytes (little-endian). */
+static void join_cnt_bytes(uint32_t cnt, uint8_t out[LS_JOIN_NONCE_SIZE])
+{
+	sys_put_le32(cnt, out);
+}
+
+/*
+ * A node joins again while its session works: the new session is pending
+ * until the node uses it; then it replaces the old one.
+ */
+ZTEST(lora_star_join_coord, test_pending_session_promoted_on_use)
+{
+	const uint8_t dev_eui[LS_DEV_EUI_SIZE] = {0xB0, 0, 0, 0, 0, 0, 0, 0x07};
+	uint8_t rq_buf[LS_FRAME_SIZE(LS_JOIN_REQ_PAYLOAD_SIZE)];
+	uint8_t cnt[LS_JOIN_NONCE_SIZE];
+	uint8_t key1[LS_NETWORK_KEY_SIZE], key2[LS_NETWORK_KEY_SIZE];
+	struct ls_frame_handler *hdl;
+	uint16_t addr;
+
+	hdl = ls_register_data_cb(g_ctx, LS_COORD_ADDR, count_uplink_cb, NULL);
+	zassert_not_null(hdl);
+	atomic_clear(&g_uplinks);
+
+	join_cnt_bytes(1, cnt);
+	build_join_req(rq_buf, sizeof(rq_buf), dev_eui, cnt, test_network_key);
+	addr = coord_join(rq_buf, sizeof(rq_buf), dev_eui, cnt, key1);
+	join_cnt_bytes(2, cnt);
+	build_join_req(rq_buf, sizeof(rq_buf), dev_eui, cnt, test_network_key);
+	zassert_equal(coord_join(rq_buf, sizeof(rq_buf), dev_eui, cnt, key2), addr);
+
+	(void)coord_inject_uplink(addr, 1, key1); /* old: still works */
+	(void)coord_inject_uplink(addr, 1, key2); /* new: promoted */
+	(void)coord_inject_uplink(addr, 2, key1); /* old: gone */
+	(void)coord_inject_uplink(addr, 2, key2);
+	ls_unregister_frame_cb(g_ctx, hdl);
+	zassert_equal(atomic_get(&g_uplinks), 3, "got %ld", atomic_get(&g_uplinks));
+	zassert_false(ls_coord_find_node(addr)->pending.active);
+}
+
+/*
+ * The same JoinCnt again (the node retries: its JOIN_ACCEPT was lost) gets
+ * the same JOIN_ACCEPT; a lower one (a replay) gets nothing.
+ */
+ZTEST(lora_star_join_coord, test_join_cnt_retry_and_replay)
+{
+	const uint8_t dev_eui[LS_DEV_EUI_SIZE] = {0xB0, 0, 0, 0, 0, 0, 0, 0x08};
+	uint8_t rq_buf[LS_FRAME_SIZE(LS_JOIN_REQ_PAYLOAD_SIZE)];
+	uint8_t first[LS_FRAME_SIZE(LS_JOIN_ACCEPT_PAYLOAD_SIZE)];
+	uint8_t cnt[LS_JOIN_NONCE_SIZE];
+	uint8_t key[LS_NETWORK_KEY_SIZE];
+	const uint8_t *sent;
+	uint32_t len;
+
+	join_cnt_bytes(5, cnt);
+	build_join_req(rq_buf, sizeof(rq_buf), dev_eui, cnt, test_network_key);
+	(void)coord_join(rq_buf, sizeof(rq_buf), dev_eui, cnt, key);
+	sent = ls_fake_radio_get_tx(&len);
+	zassert_equal(len, sizeof(first));
+	memcpy(first, sent, len);
+
+	/* The retry: the same JOIN_ACCEPT, with the same nonce. */
+	ls_fake_radio_reset();
+	ls_fake_radio_set_rx(rq_buf, sizeof(rq_buf), -40, 5);
+	ls_fake_radio_trigger_rx();
+	k_msleep(100);
+	sent = ls_fake_radio_get_tx(&len);
+	zassert_not_null(sent, "retry not answered");
+	zassert_mem_equal(sent + LS_HDR_SIZE, first + LS_HDR_SIZE, LS_JOIN_ACCEPT_PAYLOAD_SIZE,
+			  "another JOIN_ACCEPT for the same join");
+
+	/* An older one. */
+	join_cnt_bytes(4, cnt);
+	build_join_req(rq_buf, sizeof(rq_buf), dev_eui, cnt, test_network_key);
+	ls_fake_radio_reset();
+	ls_fake_radio_set_rx(rq_buf, sizeof(rq_buf), -40, 5);
+	ls_fake_radio_trigger_rx();
+	k_msleep(100);
+	zassert_is_null(ls_fake_radio_get_tx(NULL), "replayed JOIN_REQ answered");
+}
+
+/*
+ * A node removed from the table: its old JOIN_REQs, replayed, do not add
+ * it back (tombstone); a new join does.
+ */
+ZTEST(lora_star_join_coord, test_removed_node_tombstone)
+{
+	const uint8_t dev_eui[LS_DEV_EUI_SIZE] = {0xB0, 0, 0, 0, 0, 0, 0, 0x09};
+	uint8_t rq_buf[LS_FRAME_SIZE(LS_JOIN_REQ_PAYLOAD_SIZE)];
+	uint8_t cnt[LS_JOIN_NONCE_SIZE];
+	uint8_t key[LS_NETWORK_KEY_SIZE];
+	uint16_t addr;
+
+	join_cnt_bytes(9, cnt);
+	build_join_req(rq_buf, sizeof(rq_buf), dev_eui, cnt, test_network_key);
+	addr = coord_join(rq_buf, sizeof(rq_buf), dev_eui, cnt, key);
+	zassert_ok(ls_call_sync(g_ctx, remove_node_fn, UINT_TO_POINTER(addr)));
+
+	ls_fake_radio_reset();
+	ls_fake_radio_set_rx(rq_buf, sizeof(rq_buf), -40, 5);
+	ls_fake_radio_trigger_rx();
+	k_msleep(100);
+	zassert_is_null(ls_fake_radio_get_tx(NULL), "replay of a removed node answered");
+	zassert_is_null(ls_coord_find_node_by_eui(dev_eui), "removed node added back");
+
+	/* Added back by hand: the replay is still refused. */
+	zassert_true(ls_coord_add_node_auto(g_ctx, dev_eui, NULL) > 0);
+	ls_fake_radio_reset();
+	ls_fake_radio_set_rx(rq_buf, sizeof(rq_buf), -40, 5);
+	ls_fake_radio_trigger_rx();
+	k_msleep(100);
+	zassert_is_null(ls_fake_radio_get_tx(NULL), "replay accepted once added back");
+
+	join_cnt_bytes(10, cnt);
+	build_join_req(rq_buf, sizeof(rq_buf), dev_eui, cnt, test_network_key);
+	(void)coord_join(rq_buf, sizeof(rq_buf), dev_eui, cnt, key);
+	zassert_not_null(ls_coord_find_node_by_eui(dev_eui));
+}
+
 /* Fail until the R2 fix: pending sessions, SESSION_UNKNOWN on MIC failure. */
-ZTEST_EXPECT_FAIL(lora_star_join_coord, test_replayed_join_req_keeps_session);
 ZTEST_EXPECT_FAIL(lora_star_join_coord, test_mic_failure_gets_session_unknown);
 
 ZTEST_SUITE(lora_star_join_coord, NULL, join_suite_setup, join_before, NULL, NULL);
@@ -554,7 +686,7 @@ static void sent_join_nonce(uint8_t nonce[LS_JOIN_NONCE_SIZE])
 	zassert_equal(sent[0], LS_VT(LS_TYPE_JOIN_REQ));
 	rq = (const struct ls_join_req_payload *)(sent + LS_HDR_SIZE);
 	zassert_mem_equal(rq->dev_eui, node_eui, LS_DEV_EUI_SIZE);
-	memcpy(nonce, rq->node_nonce, LS_JOIN_NONCE_SIZE);
+	memcpy(nonce, rq->join_cnt, LS_JOIN_NONCE_SIZE);
 }
 
 /* Deliver a JOIN_ACCEPT assigning addr, signed with key. */
@@ -706,6 +838,41 @@ ZTEST(lora_star_join_node, test_node_rejoins_after_timeouts)
 	ls_fake_radio_reset();
 	k_msleep(100);
 	zassert_true(join_req_sent(), "no join after 3 uplinks without ACK");
+}
+
+/* Each join has the next JoinCnt, kept in flash (a retry keeps it). */
+ZTEST(lora_star_join_node, test_node_join_cnt_increments)
+{
+	uint8_t cnt1[LS_JOIN_NONCE_SIZE], cnt2[LS_JOIN_NONCE_SIZE];
+	uint32_t saved;
+
+	zassert_ok(ls_join_start(g_ctx, node_eui, join_done, NULL));
+	k_msleep(10);
+	sent_join_nonce(cnt1);
+	zassert_true(sys_get_le32(cnt1) > 0);
+	zassert_ok(ls_storage_node_load_join_cnt(&saved));
+	zassert_equal(saved, sys_get_le32(cnt1), "not saved");
+
+	/* Its retries, until it times out: the same JoinCnt. */
+	ls_fake_radio_reset();
+	for (int i = 0; i < 600 && atomic_get(&g_join_calls) == 0; i++) {
+		uint8_t again[LS_JOIN_NONCE_SIZE];
+
+		if (ls_fake_radio_get_tx(NULL) != NULL) {
+			sent_join_nonce(again);
+			zassert_mem_equal(again, cnt1, sizeof(again), "a retry changed JoinCnt");
+			ls_fake_radio_reset();
+		}
+		k_msleep(50);
+	}
+	zassert_equal(atomic_get(&g_join_calls), 1);
+	zassert_equal(g_join_result, -ETIMEDOUT);
+
+	ls_fake_radio_reset();
+	zassert_ok(ls_join_start(g_ctx, node_eui, join_done, NULL));
+	k_msleep(10);
+	sent_join_nonce(cnt2);
+	zassert_equal(sys_get_le32(cnt2), sys_get_le32(cnt1) + 1);
 }
 
 /* Fail until the R2 fix: notices name a frame, rejoin after timeouts. */

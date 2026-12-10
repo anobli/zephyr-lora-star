@@ -319,25 +319,39 @@ struct ls_coord_ctx;
 struct ls_node_record {
 	/** Device EUI — uniquely identifies the node across pairing sessions. */
 	uint8_t dev_eui[LS_DEV_EUI_SIZE];
+	/**
+	 * JoinCnt of the node's last join accepted: a JOIN_REQ with a lower
+	 * one is a replay. 0 until the first join.
+	 */
+	uint32_t join_cnt;
 } __packed;
 
 /**
  * @brief Entry in the coordinator's in-RAM node table.
  *
- * @c session is installed by @c ls_coord_set_session() when a node completes
- * the join handshake (see lora_star/join.h) and is never persisted — it
- * exists only for as long as the coordinator stays up and the node's
- * session remains fresh.
+ * The coordinator fills @c session, or @c pending, when it accepts a join of
+ * the node (see lora_star/join.h).  Only @c rec is saved to Settings; the
+ * rest is lost when the coordinator reboots.
  */
 struct coord_node {
 	/** Slot is occupied. */
 	bool active;
 	/** Assigned short address. */
 	uint16_t short_addr;
-	/** Persistent record: DevEUI. */
+	/** Persistent record: DevEUI and JoinCnt. */
 	struct ls_node_record rec;
 	/** Session with the node, active once a join of it was accepted. */
 	struct ls_session session;
+	/**
+	 * Session of a join the node may not have completed (its JOIN_ACCEPT
+	 * may be lost), while @c session works: it replaces @c session once
+	 * one of the node's frames verifies with it.
+	 */
+	struct ls_session pending;
+	/** Coordinator nonce of the join with JoinCnt rec.join_cnt, to answer its copies. */
+	uint8_t accept_nonce[4];
+	/** @c accept_nonce is set (RAM only: lost on reboot). */
+	bool accept_cached;
 	/**
 	 * Uptime (ms) of the last SESSION_UNKNOWN notice sent to this node, or 0
 	 * if none has been sent yet. ls_coord_notify_allowed() uses it to space
@@ -827,7 +841,8 @@ void ls_notify_unregister(struct ls_ctx *ctx, struct ls_notify_listener *listene
  * @brief Perform a factory reset.
  *
  * Erases what the device saved: its network key, its boot role and the node
- * table (coordinator).
+ * table (coordinator).  A node keeps its JoinCnt, which protects its joins
+ * from replays.
  *
  * With @c CONFIG_REBOOT, the device then reboots and this does not return.
  * Without it, the state in RAM stays in use until the next reboot.
