@@ -282,6 +282,15 @@ struct join_node_state {
 
 static struct join_node_state node_state;
 
+/* The joins started for uplinks without ACK (RAM only: a reboot starts afresh). */
+static struct {
+	/* Uplinks without ACK in a row. */
+	unsigned int timeouts;
+	/* A join was started for them, and when. */
+	bool rejoined;
+	int64_t last_rejoin;
+} uplink;
+
 /*
  * Response check of the JOIN_REQ (an ls_resp_cb), called by the LoRa Star
  * thread for a JOIN_ACCEPT from the coordinator. Derives the session key
@@ -326,6 +335,8 @@ static int ls_join_accept_cb(struct ls_ctx *ctx, struct ls_frame *frame, void *u
 	ctx->fcnt = 0;
 	/* Notices about frames of the previous session are not about this one. */
 	ls_sent_mics_clear(ctx);
+	/* Nor do its uplinks' timeouts count. */
+	uplink.timeouts = 0;
 
 	/* RAM only: the coordinator assigns it again on every join. */
 	ls_set_own_addr(ctx, short_addr);
@@ -494,6 +505,51 @@ static int ls_recovery_notice_cb(struct ls_ctx *ctx, struct ls_frame *frame, voi
 	}
 
 	return 0;
+}
+
+/* The join for timeouts was not sent (e.g. requests queue full): not counted. */
+static void ls_join_timeout_rejoin_done(struct ls_ctx *ctx, int result, void *user_data)
+{
+	ARG_UNUSED(ctx);
+	ARG_UNUSED(user_data);
+
+	if (result != 0 && result != -ETIMEDOUT) {
+		uplink.rejoined = false;
+	}
+}
+
+void ls_join_uplink_result(struct ls_ctx *ctx, int result)
+{
+	uint8_t dev_eui[LS_DEV_EUI_SIZE];
+	int64_t now = k_uptime_get();
+	int ret;
+
+	if (result != -ETIMEDOUT) {
+		/* An ACK: the session works. Other errors tell nothing. */
+		if (result == 0) {
+			uplink.timeouts = 0;
+		}
+		return;
+	}
+
+	if (++uplink.timeouts < CONFIG_LORA_STAR_REJOIN_AFTER_TIMEOUTS) {
+		return;
+	}
+	if (uplink.rejoined &&
+	    now - uplink.last_rejoin < CONFIG_LORA_STAR_REJOIN_MIN_INTERVAL_S * 1000LL) {
+		return;
+	}
+
+	LOG_WRN("%u uplinks without ACK — joining again", uplink.timeouts);
+	ls_get_dev_eui(dev_eui);
+	ret = ls_join_start(ctx, dev_eui, ls_join_timeout_rejoin_done, NULL);
+	if (ret < 0 && ret != -EBUSY) {
+		LOG_WRN("Join failed to start: %d", ret);
+		return;
+	}
+	uplink.timeouts = 0;
+	uplink.rejoined = true;
+	uplink.last_rejoin = now;
 }
 
 int ls_join_node_init(struct ls_ctx *ctx)

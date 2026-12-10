@@ -102,6 +102,19 @@ int ls_join_coord_init(struct ls_ctx *ctx);
  */
 int ls_join_node_init(struct ls_ctx *ctx);
 
+/**
+ * @brief Take note of how an uplink asking for an ACK ended.
+ *
+ * After @c CONFIG_LORA_STAR_REJOIN_AFTER_TIMEOUTS timeouts in a row, the node
+ * joins again (at most once per @c CONFIG_LORA_STAR_REJOIN_MIN_INTERVAL_S).
+ * Call from the LoRa Star thread.
+ *
+ * @param ctx     LoRa Star context.
+ * @param result  0 if it was acknowledged, -ETIMEDOUT, or another negative
+ *                errno, which is ignored.
+ */
+void ls_join_uplink_result(struct ls_ctx *ctx, int result);
+
 #endif /* CONFIG_LORA_STAR_NODE */
 
 #endif /* LS_JOIN_INTERNAL_H */

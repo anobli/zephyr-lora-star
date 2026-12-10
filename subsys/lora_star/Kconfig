@@ -159,6 +159,26 @@ config LORA_STAR_COORD_HELLO_INTERVAL_MS
 	default 2000
 	depends on LORA_STAR_COORDINATOR
 
+menu "Joining again"
+	depends on LORA_STAR_NODE
+
+config LORA_STAR_REJOIN_AFTER_TIMEOUTS
+	int "Uplinks without ACK in a row after which a node joins again"
+	default 3
+	range 1 255
+	help
+	  The coordinator may have lost the node's session without the node
+	  hearing about it (its SESSION_UNKNOWN lost): after this many
+	  uplinks in a row time out, the node joins again.
+
+config LORA_STAR_REJOIN_MIN_INTERVAL_S
+	int "Least time between two joins started for timeouts (s)"
+	default 900
+	help
+	  Bounds the airtime a node out of range spends on joins.
+
+endmenu # Joining again
+
 config LORA_STAR_SESSION_UNKNOWN_COOLDOWN_MS
 	int "Minimum time between SESSION_UNKNOWN notices to the same node (ms)"
 	default 5000

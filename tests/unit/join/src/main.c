@@ -865,6 +865,23 @@ ZTEST(lora_star_join_node, test_node_rejoins_after_timeouts)
 	ls_fake_radio_reset();
 	k_msleep(100);
 	zassert_true(join_req_sent(), "no join after 3 uplinks without ACK");
+
+	/* That join fails too; 3 more timeouts soon after: no join (rate limit). */
+	for (int i = 0; i < 600; i++) {
+		struct ls_status st;
+
+		zassert_ok(ls_get_status(g_ctx, &st));
+		if (!st.busy) {
+			break;
+		}
+		k_msleep(50);
+	}
+	for (int i = 0; i < 3; i++) {
+		zassert_equal(ls_send_data_ack(g_ctx, LS_COORD_ADDR, up, sizeof(up)), -ETIMEDOUT);
+	}
+	ls_fake_radio_reset();
+	k_msleep(100);
+	zassert_false(join_req_sent(), "joined again within the minimum interval");
 }
 
 /* Each join has the next JoinCnt, kept in flash (a retry keeps it). */
@@ -903,7 +920,6 @@ ZTEST(lora_star_join_node, test_node_join_cnt_increments)
 }
 
 /* Fail until the R2 fix: notices name a frame, rejoin after timeouts. */
-ZTEST_EXPECT_FAIL(lora_star_join_node, test_node_rejoins_after_timeouts);
 
 ZTEST_SUITE(lora_star_join_node, NULL, join_suite_setup, node_join_before, node_join_after, NULL);
 

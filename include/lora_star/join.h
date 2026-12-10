@@ -28,14 +28,15 @@
  * already holding the key).
  *
  * A node rebooting is not the only way a session goes stale — the
- * coordinator's session state is RAM-only too, so a coordinator reboot
- * silently drops every node's session while the nodes themselves stay up
- * and none the wiser. Two network-key-signed notices close that gap without
- * either side persisting anything: LS_TYPE_SESSION_UNKNOWN, sent back to a
- * node whose DATA/ACK the coordinator can no longer verify, and
- * LS_TYPE_COORD_HELLO, broadcast a few times right after the coordinator
- * boots. Both are handled automatically by ls_join_node_init(); see
- * its doc comment for which failure mode each one covers.
+ * coordinator keeps the sessions in RAM too, so it loses them all when it
+ * reboots, while the nodes still use theirs. The node then joins again on its
+ * own, when it gets one of two notices signed with the network key, or none:
+ *  - @ref LS_TYPE_SESSION_UNKNOWN, the answer to a DATA frame asking for an
+ *    ACK that the coordinator cannot verify,
+ *  - @ref LS_TYPE_COORD_HELLO, broadcast a few times after the coordinator
+ *    boots, for the nodes that are listening,
+ *  - after CONFIG_LORA_STAR_REJOIN_AFTER_TIMEOUTS uplinks in a row without
+ *    an ACK.
  */
 
 #ifndef LORA_STAR_JOIN_H

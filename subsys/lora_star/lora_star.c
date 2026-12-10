@@ -598,6 +598,14 @@ static void ls_request_finish(struct ls_ctx *ctx, struct ls_request *rq, int ret
 	ls_send_cb done_cb = rq->tx.tx.done_cb;
 	void *user_data = rq->tx.tx.user_data;
 
+#ifdef CONFIG_LORA_STAR_NODE
+	/* An uplink of the node's session, acknowledged or not. */
+	if (!ls_is_coordinator(ctx) && rq->tx.tx.use_session &&
+	    ls_frame_get_type(&rq->tx.tx.frame) == LS_TYPE_DATA) {
+		ls_join_uplink_result(ctx, ret);
+	}
+#endif
+
 	k_timer_stop(&ack_timer);
 	k_timer_stop(&backoff_timer);
 	rq->state = REQ_IDLE;
