@@ -10,6 +10,7 @@
 
 #include <zephyr/ztest.h>
 #include <zephyr/drivers/lora.h>
+#include <zephyr/drivers/flash/flash_simulator.h>
 #include "ls_fake_radio.h"
 
 #include <lora_star/lora_star.h>
@@ -18,6 +19,7 @@
 #include <lora_star/pairing.h>
 #include "crypto.h"
 #include "frame_internal.h"
+#include "lora_star_internal.h"
 #include "pairing_internal.h"
 
 /*
@@ -524,6 +526,9 @@ static void *node_setup(void)
 	return NULL;
 }
 
+/* The (coordinator's) network key, put back after each test. */
+static uint8_t g_saved_key[LS_NETWORK_KEY_SIZE];
+
 static void node_before(void *fixture)
 {
 	ARG_UNUSED(fixture);
@@ -534,11 +539,23 @@ static void node_before(void *fixture)
 	g_ctx->always_on_rx = false;
 	ls_fake_radio_reset();
 	memcpy(g_node_pair_ctx.dev_eui, test_dev_eui, LS_DEV_EUI_SIZE);
+	memcpy(g_saved_key, g_ctx->network_key, sizeof(g_saved_key));
 }
 
 static void node_after(void *fixture)
 {
 	ARG_UNUSED(fixture);
+	struct ls_status st;
+
+	/* A join a test started (pairing done): let it end. */
+	for (int i = 0; i < 300; i++) {
+		zassert_ok(ls_get_status(g_ctx, &st));
+		if (!st.busy) {
+			break;
+		}
+		k_msleep(100);
+	}
+	ls_set_network_key(g_ctx, g_saved_key);
 	g_ctx->role = LS_ROLE_COORDINATOR;
 	g_ctx->always_on_rx = true;
 }
@@ -578,6 +595,113 @@ ZTEST(lora_star_pairing_node, test_trigger_cancel_node)
 	zassert_false(ls_pairing_in_progress());
 	zassert_equal(g_pair_result, -ECANCELED);
 }
+
+/*
+ * The coordinator's PAIR_ACCEPT for the PAIR_REQ the node sent: with
+ * network_key, encrypted and signed with the pairing key they share.
+ */
+static void inject_pair_accept(const uint8_t network_key[LS_NETWORK_KEY_SIZE])
+{
+	psa_key_attributes_t attr = PSA_KEY_ATTRIBUTES_INIT;
+	psa_key_id_t key_id = PSA_KEY_ID_NULL;
+	const struct ls_pair_req_payload *req;
+	struct ls_pair_accept_payload acc;
+	uint8_t coord_pub[LS_PUBKEY_SIZE], coord_priv[LS_PUBKEY_SIZE];
+	uint8_t salt[LS_DEV_EUI_SIZE + LS_NONCE_SIZE];
+	uint8_t ctr_nonce[LS_CTR_NONCE_SIZE] = {0};
+	uint8_t shared[LS_PUBKEY_SIZE];
+	uint8_t pairing_key[LS_NETWORK_KEY_SIZE];
+	struct ls_frame frame;
+	const uint8_t *sent;
+	uint32_t sent_len;
+	uint16_t netid;
+	size_t olen;
+
+	sent = ls_fake_radio_get_tx(&sent_len);
+	zassert_not_null(sent, "PAIR_REQ not sent");
+	zassert_equal(sent[0], LS_VT(LS_TYPE_PAIR_REQ));
+	req = (const struct ls_pair_req_payload *)(sent + LS_HDR_SIZE);
+
+	zassert_ok(test_ecdh_gen_keypair(coord_pub, coord_priv));
+	psa_set_key_type(&attr, PSA_KEY_TYPE_ECC_KEY_PAIR(PSA_ECC_FAMILY_MONTGOMERY));
+	psa_set_key_bits(&attr, 255);
+	psa_set_key_usage_flags(&attr, PSA_KEY_USAGE_DERIVE);
+	psa_set_key_algorithm(&attr, PSA_ALG_ECDH);
+	zassert_equal(psa_import_key(&attr, coord_priv, LS_PUBKEY_SIZE, &key_id), PSA_SUCCESS);
+	zassert_equal(psa_raw_key_agreement(PSA_ALG_ECDH, key_id, req->node_pub_key, LS_PUBKEY_SIZE,
+					    shared, sizeof(shared), &olen),
+		      PSA_SUCCESS);
+	psa_destroy_key(key_id);
+
+	memcpy(salt, req->dev_eui, LS_DEV_EUI_SIZE);
+	memcpy(salt + LS_DEV_EUI_SIZE, req->nonce, LS_NONCE_SIZE);
+	zassert_ok(ls_crypto_hkdf(shared, sizeof(shared), salt, sizeof(salt),
+				  (const uint8_t *)"lora_star_v1", 12, pairing_key));
+
+	memcpy(acc.coord_pub_key, coord_pub, LS_PUBKEY_SIZE);
+	memcpy(acc.enc_payload, network_key, LS_NETWORK_KEY_SIZE);
+	memcpy(ctr_nonce, req->nonce, LS_NONCE_SIZE);
+	zassert_ok(
+		ls_crypto_ctr(acc.enc_payload, LS_NETWORK_KEY_SIZE, pairing_key, ctr_nonce, true));
+
+	ls_frame_build(&frame, LS_TYPE_PAIR_ACCEPT, LS_COORD_ADDR, LS_BCAST_ADDR, 0);
+	ls_frame_set_fcnt(&frame, 1);
+	zassert_ok(ls_frame_set_payload(&frame, (const uint8_t *)&acc, sizeof(acc)));
+	zassert_ok(ls_crypto_netid(network_key, &netid));
+	ls_frame_set_netid(&frame, netid);
+	zassert_ok(ls_frame_sign(&frame, pairing_key));
+
+	ls_fake_radio_set_rx(frame.buf, LS_FRAME_SIZE(sizeof(acc)), -40, 5);
+	ls_fake_radio_trigger_rx();
+}
+
+static int fail_write(const struct device *dev, off_t offset, uint8_t data)
+{
+	ARG_UNUSED(dev);
+	ARG_UNUSED(offset);
+	ARG_UNUSED(data);
+	return -EIO;
+}
+
+static const struct flash_simulator_cb failing_flash = {
+	.write_byte = fail_write,
+};
+
+static const struct device *const flash = DEVICE_DT_GET(DT_CHOSEN(zephyr_flash_controller));
+
+/*
+ * A3: the network key received cannot be saved: the pairing fails and the
+ * node stays as it was (unprovisioned), not paired until its next reboot.
+ */
+ZTEST(lora_star_pairing_node, test_node_pairing_flash_failure)
+{
+	static const uint8_t new_key[LS_NETWORK_KEY_SIZE] = {0x6E, 0x65, 0x77, 0x20, 0x6B, 0x65,
+							     0x79, 0x00, 0x01, 0x02, 0x03, 0x04,
+							     0x05, 0x06, 0x07, 0x08};
+	uint8_t old_key[LS_NETWORK_KEY_SIZE];
+	struct ls_status st;
+
+	memcpy(old_key, g_ctx->network_key, sizeof(old_key));
+	zassert_ok(ls_pairing_node_start(g_ctx, &g_node_pair_ctx, test_pairing_cb, NULL));
+	k_msleep(20);
+
+	flash_simulator_set_callbacks(flash, &failing_flash);
+	inject_pair_accept(new_key);
+	k_msleep(50);
+	flash_simulator_set_callbacks(flash, NULL);
+
+	zassert_mem_equal(g_ctx->network_key, old_key, sizeof(old_key),
+			  "network key used without being saved");
+	zassert_equal(g_pair_calls, 1, "pairing not ended");
+	zassert_true(g_pair_result < 0, "pairing reported %d", g_pair_result);
+
+	/* No join with a key that would be gone after a reboot. */
+	zassert_ok(ls_get_status(g_ctx, &st));
+	zassert_false(st.busy, "a join started");
+}
+
+/* Fails until a failed flash write fails the pairing (A3). */
+ZTEST_EXPECT_FAIL(lora_star_pairing_node, test_node_pairing_flash_failure);
 
 ZTEST_SUITE(lora_star_pairing_node, NULL, node_setup, node_before, node_after, NULL);
 

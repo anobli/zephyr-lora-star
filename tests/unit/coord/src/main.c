@@ -108,13 +108,16 @@ static void coord_before(void *fixture)
 
 	ARG_UNUSED(fixture);
 
-	for (int i = 0; i < CONFIG_LORA_STAR_MAX_NODES; i++) {
-		if (coord->nodes[i].active) {
-			zassert_ok(ls_coord_remove_node(g_ctx, coord->nodes[i].short_addr));
+	/* Twice: what a failed flash test left saved comes back on reload. */
+	for (int pass = 0; pass < 2; pass++) {
+		for (int i = 0; i < CONFIG_LORA_STAR_MAX_NODES; i++) {
+			if (coord->nodes[i].active) {
+				zassert_ok(ls_coord_remove_node(g_ctx, coord->nodes[i].short_addr));
+			}
 		}
+		zassert_ok(ls_storage_coord_save_next_addr(g_ctx, LS_ADDR_MIN));
+		reload();
 	}
-	zassert_ok(ls_storage_coord_save_next_addr(g_ctx, LS_ADDR_MIN));
-	reload();
 	zassert_equal(coord->next_addr, LS_ADDR_MIN);
 	zassert_equal(active_nodes(), 0);
 }
@@ -277,4 +280,72 @@ ZTEST(coord_table, test_removed_node_downlink_not_inherited)
 		      "the new node got the removed node's downlink");
 }
 
-ZTEST_SUITE(coord_table, NULL, coord_setup, coord_before, NULL, NULL);
+/* Flash writes fail (e.g. worn out flash): -EIO, as the driver reports. */
+static int fail_write(const struct device *dev, off_t offset, uint8_t data)
+{
+	ARG_UNUSED(dev);
+	ARG_UNUSED(offset);
+	ARG_UNUSED(data);
+	return -EIO;
+}
+
+static const struct flash_simulator_cb failing_flash = {
+	.write_byte = fail_write,
+};
+
+static void flash_fail(bool fail)
+{
+	flash_simulator_set_callbacks(flash, fail ? &failing_flash : NULL);
+}
+
+static void coord_after(void *fixture)
+{
+	ARG_UNUSED(fixture);
+	flash_fail(false);
+}
+
+/*
+ * A3: a node the coordinator cannot save is not added: after a reboot it
+ * would be gone, and its address handed out again to another node.
+ */
+ZTEST(coord_table, test_add_node_flash_failure)
+{
+	struct ls_coord_ctx *coord = ls_coord_get();
+
+	flash_fail(true);
+	zassert_true(ls_coord_add_node_auto(g_ctx, eui(0), NULL) < 0,
+		     "node added without being saved");
+	zassert_equal(active_nodes(), 0);
+	zassert_is_null(ls_coord_find_node_by_eui(eui(0)));
+
+	/* Nothing half done: after a reboot too. */
+	flash_fail(false);
+	reload();
+	zassert_equal(active_nodes(), 0);
+	zassert_equal(coord->next_addr, LS_ADDR_MIN);
+}
+
+/*
+ * A3: a node the coordinator cannot erase from flash is not removed: after
+ * a reboot it would be back.
+ */
+ZTEST(coord_table, test_remove_node_flash_failure)
+{
+	zassert_equal(ls_coord_add_node_auto(g_ctx, eui(0), NULL), LS_ADDR_MIN);
+
+	flash_fail(true);
+	zassert_true(ls_coord_remove_node(g_ctx, LS_ADDR_MIN) < 0,
+		     "node removed without being erased");
+	zassert_not_null(ls_coord_find_node(LS_ADDR_MIN));
+
+	flash_fail(false);
+	reload();
+	zassert_not_null(ls_coord_find_node(LS_ADDR_MIN));
+	zassert_equal(active_nodes(), 1);
+}
+
+/* Fail until a failed flash write fails the operation (A3). */
+ZTEST_EXPECT_FAIL(coord_table, test_add_node_flash_failure);
+ZTEST_EXPECT_FAIL(coord_table, test_remove_node_flash_failure);
+
+ZTEST_SUITE(coord_table, NULL, coord_setup, coord_before, coord_after, NULL);
