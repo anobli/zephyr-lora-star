@@ -60,11 +60,17 @@ struct ls_dc {
 };
 /** @endcond */
 
+/* Protocol context, see lora_star/lora_star.h. */
+struct ls_ctx;
+
 /** Duty-cycle level of the band this device transmits on. */
 enum ls_dc_level {
 	/** Room to send. */
 	LS_DC_OK,
-	/** Over @c CONFIG_LORA_STAR_DC_LOW_PERCENT of the limit used. */
+	/**
+	 * @c CONFIG_LORA_STAR_DC_LOW_PERCENT of the limit used, or more; back
+	 * to OK below @c CONFIG_LORA_STAR_DC_OK_PERCENT.
+	 */
 	LS_DC_LOW,
 	/** Not even a 1-byte frame without ACK fits: nothing can be sent. */
 	LS_DC_FULL,
@@ -80,12 +86,27 @@ struct ls_dc_info {
 	uint32_t used_ms;
 	/** Airtime allowed per hour, in ms (36000 at 1 %, 360000 at 10 %). */
 	uint32_t limit_ms;
-	/** Level, from @ref ls_dc_info::used_ms. */
+	/**
+	 * Level: a hint, the same the watchers are told (see ls_dc_watch());
+	 * whether a given frame fits, ls_dc_wait_ms() tells.
+	 */
 	enum ls_dc_level level;
 };
 
-/* Protocol context, see lora_star/lora_star.h. */
-struct ls_ctx;
+/**
+ * @brief Duty-cycle level callback.
+ *
+ * Runs in the LoRa Star thread: it must not block, and the synchronous
+ * sends fail there with -EDEADLK (use the asynchronous ones).
+ *
+ * @param ctx        LoRa Star context.
+ * @param info       The state that made the level change.
+ * @param user_data  As given to ls_dc_watch().
+ */
+typedef void (*ls_dc_watch_cb)(struct ls_ctx *ctx, const struct ls_dc_info *info, void *user_data);
+
+/** A registered duty-cycle level callback (see ls_dc_watch()). */
+struct ls_dc_watcher;
 
 /**
  * @brief Read the duty-cycle state of the band this device transmits on.
@@ -117,5 +138,32 @@ int ls_dc_get(struct ls_ctx *ctx, struct ls_dc_info *info);
  *         @ref LS_MAX_PAYLOAD_SIZE), or on error (no context, ISR).
  */
 uint32_t ls_dc_wait_ms(struct ls_ctx *ctx, size_t len);
+
+/**
+ * @brief Be told when the duty-cycle level changes.
+ *
+ * @p cb is called each time the level changes: when frames are sent, and
+ * as time passes (the airtime of each minute is forgotten an hour later).
+ * Several callbacks may be registered.  Any thread, not an ISR.
+ *
+ * @param ctx        LoRa Star context.
+ * @param cb         Called at each change of level.
+ * @param user_data  Forwarded to @p cb.
+ * @return The registration, for ls_dc_unwatch(); NULL if @p cb is NULL or
+ *         @c CONFIG_LORA_STAR_MAX_DC_WATCHERS are registered already.
+ */
+struct ls_dc_watcher *ls_dc_watch(struct ls_ctx *ctx, ls_dc_watch_cb cb, void *user_data);
+
+/**
+ * @brief Stop calling a callback registered with ls_dc_watch().
+ *
+ * Once it returns, the callback is not running and is not called again
+ * (it may unregister itself).  Any thread, not an ISR; it waits for a
+ * callback running, so never from a thread a callback waits for.
+ *
+ * @param ctx      LoRa Star context.
+ * @param watcher  What ls_dc_watch() returned; NULL does nothing.
+ */
+void ls_dc_unwatch(struct ls_ctx *ctx, struct ls_dc_watcher *watcher);
 
 #endif /* LORA_STAR_DUTY_CYCLE_H_ */

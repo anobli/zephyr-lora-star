@@ -355,4 +355,147 @@ ZTEST(lora_star_dc_enforce, test_notice_cap)
 	zassert_not_null(ls_fake_radio_get_tx(NULL), "no SESSION_UNKNOWN");
 }
 
+/* ---------------------------------------------------------------------- */
+
+struct watch_log {
+	atomic_t calls;
+	enum ls_dc_level level;
+	int sync_send_ret;
+};
+
+static struct watch_log wlog[2];
+
+static void watch_cb(struct ls_ctx *ctx, const struct ls_dc_info *info, void *user_data)
+{
+	static const uint8_t data[] = {0x01};
+	struct watch_log *log = user_data;
+
+	log->level = info->level;
+	/* In the LoRa Star thread: a synchronous send cannot wait there. */
+	log->sync_send_ret = ls_send_data(ctx, LS_COORD_ADDR, data, 1);
+	atomic_inc(&log->calls);
+}
+
+/* Spent a minute ago, or 60: it leaves the window within a minute. */
+struct dc_spend_at {
+	uint32_t ms;
+	bool long_ago;
+};
+
+static int spend_ago_fn(struct ls_ctx *ctx, void *arg)
+{
+	struct dc_spend_at *s = arg;
+
+	ls_dc_state_restore(&ctx->_dc.band[LS_DC_BAND_G1], s->ms, s->long_ago ? LS_DC_MINUTES : 1,
+			    k_uptime_get());
+	return 0;
+}
+
+/* Only pct used: no event in between, the level goes straight there. */
+static int set_used_fn(struct ls_ctx *ctx, void *arg)
+{
+	memset(&ctx->_dc, 0, sizeof(ctx->_dc));
+	ls_dc_state_restore(&ctx->_dc.band[LS_DC_BAND_G1], NODE_LIMIT * POINTER_TO_UINT(arg) / 100,
+			    1, k_uptime_get());
+	return 0;
+}
+
+static void set_used_pct(uint32_t pct)
+{
+	zassert_ok(ls_call_sync(g_ctx, set_used_fn, UINT_TO_POINTER(pct)));
+	k_msleep(5);
+}
+
+static void spend_pct(uint32_t pct, bool long_ago)
+{
+	zassert_ok(ls_call_sync(
+		g_ctx, spend_ago_fn,
+		&(struct dc_spend_at){.ms = NODE_LIMIT * pct / 100, .long_ago = long_ago}));
+	/* The thread looks at the level after each event. */
+	k_msleep(5);
+}
+
+static enum ls_dc_level level(void)
+{
+	struct ls_dc_info info;
+
+	zassert_ok(ls_dc_get(g_ctx, &info));
+	return info.level;
+}
+
+/*
+ * Every watcher is told each change of level, only changes: LOW at 80 %,
+ * FULL when nothing fits, and back to OK only below 70 %.
+ */
+ZTEST(lora_star_dc_enforce, test_watch_levels)
+{
+	struct ls_dc_watcher *w0, *w1;
+
+	become_node();
+	memset(wlog, 0, sizeof(wlog));
+	w0 = ls_dc_watch(g_ctx, watch_cb, &wlog[0]);
+	w1 = ls_dc_watch(g_ctx, watch_cb, &wlog[1]);
+	zassert_not_null(w0);
+	zassert_not_null(w1);
+	zassert_is_null(ls_dc_watch(g_ctx, watch_cb, NULL), "more watchers than room for");
+	zassert_is_null(ls_dc_watch(g_ctx, NULL, NULL));
+
+	spend_pct(79, false);
+	zassert_equal(atomic_get(&wlog[0].calls), 0, "told of no change");
+	spend_pct(1, false);
+	zassert_equal(atomic_get(&wlog[0].calls), 1);
+	zassert_equal(atomic_get(&wlog[1].calls), 1);
+	zassert_equal(wlog[0].level, LS_DC_LOW);
+	zassert_equal(wlog[0].sync_send_ret, -EDEADLK);
+
+	spend_pct(20, false);
+	zassert_equal(atomic_get(&wlog[0].calls), 2);
+	zassert_equal(wlog[0].level, LS_DC_FULL);
+
+	/* At 75 % after FULL: LOW, not OK. */
+	set_used_pct(75);
+	zassert_equal(atomic_get(&wlog[0].calls), 3);
+	zassert_equal(wlog[0].level, LS_DC_LOW);
+	zassert_equal(level(), LS_DC_LOW);
+
+	/* Below 70 %: OK. Then 75 % again: still OK. */
+	set_used_pct(69);
+	zassert_equal(wlog[0].level, LS_DC_OK);
+	set_used_pct(75);
+	zassert_equal(level(), LS_DC_OK);
+	zassert_equal(atomic_get(&wlog[0].calls), 4);
+
+	/* Unwatched: no longer told. */
+	ls_dc_unwatch(g_ctx, w1);
+	set_used_pct(90);
+	zassert_equal(atomic_get(&wlog[0].calls), 5);
+	zassert_equal(atomic_get(&wlog[1].calls), 4);
+
+	ls_dc_unwatch(g_ctx, w0);
+	zassert_ok(ls_dc_reset(g_ctx));
+}
+
+/* The level comes down as time passes, with no frame sent. */
+ZTEST(lora_star_dc_enforce, test_watch_level_expires)
+{
+	struct ls_dc_watcher *w;
+
+	become_node();
+	/* The level of the tests before comes down within a minute. */
+	k_msleep(61000);
+	memset(wlog, 0, sizeof(wlog));
+	w = ls_dc_watch(g_ctx, watch_cb, &wlog[0]);
+	zassert_not_null(w);
+
+	spend_pct(100, true);
+	zassert_equal(wlog[0].level, LS_DC_FULL);
+
+	/* That minute leaves the window within the next minute. */
+	k_msleep(61000);
+	zassert_equal(wlog[0].level, LS_DC_OK, "the level did not come down");
+	zassert_equal(atomic_get(&wlog[0].calls), 2);
+
+	ls_dc_unwatch(g_ctx, w);
+}
+
 ZTEST_SUITE(lora_star_dc_enforce, NULL, dc_setup, dc_before, NULL, NULL);

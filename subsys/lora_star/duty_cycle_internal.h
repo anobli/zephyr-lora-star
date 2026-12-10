@@ -142,7 +142,7 @@ uint32_t ls_dc_fit_ms(const struct ls_dc *dc, enum ls_dc_band band, uint32_t nee
 		      int64_t now_ms);
 
 /**
- * @brief Start with no airtime spent.
+ * @brief Start with no airtime spent, no watcher and the level OK.
  *
  * Called by @ref ls_init(). Logs a warning if a frequency of the network is
  * in none of the bands of @ref ls_dc_band.
@@ -176,5 +176,16 @@ uint32_t ls_dc_frame_wait_ms(struct ls_ctx *ctx, enum ls_frame_type type, size_t
  * @return true if it fits, or without @c CONFIG_LORA_STAR_DUTY_CYCLE.
  */
 bool ls_dc_fits(struct ls_ctx *ctx, enum ls_frame_type type, size_t frame_len);
+
+/**
+ * @brief Compute the level, and tell the watchers if it changed.
+ *
+ * Called in the LoRa Star thread after each event, and every minute until
+ * the level is OK again.
+ *
+ * @param ctx  LoRa Star context.
+ * @param out  Set to the duty-cycle state. May be NULL.
+ */
+void ls_dc_level_update(struct ls_ctx *ctx, struct ls_dc_info *out);
 
 #endif /* LS_DUTY_CYCLE_INTERNAL_H */

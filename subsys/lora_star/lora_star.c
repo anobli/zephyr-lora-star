@@ -1108,6 +1108,8 @@ static void ls_thread_fn(void *p1, void *p2, void *p3)
 
 		/* One place decides whether the radio receives. */
 		(void)ls_mac_rx_update(ctx);
+
+		ls_dc_level_update(ctx, NULL);
 	}
 }
 

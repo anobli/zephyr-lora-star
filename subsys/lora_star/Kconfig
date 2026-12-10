@@ -257,6 +257,20 @@ config LORA_STAR_DC_LOW_PERCENT
 	  ls_dc_get() reports LS_DC_LOW once this share of the hourly
 	  airtime limit is used.
 
+config LORA_STAR_DC_OK_PERCENT
+	int "Duty cycle used below which the level is OK again (%)"
+	default 70
+	range 0 99
+	help
+	  Once LOW, the level goes back to OK only below this share of the
+	  limit, so that it does not change back and forth around
+	  CONFIG_LORA_STAR_DC_LOW_PERCENT. Must be below it.
+
+config LORA_STAR_MAX_DC_WATCHERS
+	int "Most duty-cycle level callbacks registered at once"
+	default 2
+	range 1 16
+
 endmenu # Duty cycle
 
 menu "Modem"

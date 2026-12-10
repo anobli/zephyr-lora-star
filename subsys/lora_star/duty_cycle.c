@@ -273,24 +273,138 @@ bool ls_dc_fits(struct ls_ctx *ctx, enum ls_frame_type type, size_t frame_len)
  * Duty cycle: the application's view
  */
 
-static int ls_dc_get_fn(struct ls_ctx *ctx, void *arg)
+BUILD_ASSERT(CONFIG_LORA_STAR_DC_OK_PERCENT < CONFIG_LORA_STAR_DC_LOW_PERCENT,
+	     "CONFIG_LORA_STAR_DC_OK_PERCENT must be below CONFIG_LORA_STAR_DC_LOW_PERCENT");
+
+struct ls_dc_watcher {
+	ls_dc_watch_cb cb;
+	void *user_data;
+};
+
+static struct ls_dc_watcher dc_watchers[CONFIG_LORA_STAR_MAX_DC_WATCHERS];
+/* Held while the callbacks run: unwatching waits for them. Recursive. */
+static K_MUTEX_DEFINE(dc_watch_lock);
+/* The level the watchers were last told (LoRa Star thread). */
+static enum ls_dc_level dc_level;
+
+/* Wakes the thread when a minute leaves the window, while not OK. */
+static void ls_dc_timer_cb(struct k_timer *timer);
+static K_TIMER_DEFINE(dc_timer, ls_dc_timer_cb, NULL);
+
+/* A minute left the window: the level may have changed. */
+static void ls_dc_tick_fn(struct ls_ctx *ctx, void *arg)
 {
-	struct ls_dc_info *info = arg;
+	ARG_UNUSED(arg);
+	ls_dc_level_update(ctx, NULL);
+}
+
+static void ls_dc_timer_cb(struct k_timer *timer)
+{
+	/* The queue full: try again shortly, or the level would stay. */
+	if (ls_post_call(ls_get_ctx(), ls_dc_tick_fn, NULL) < 0) {
+		k_timer_start(timer, K_MSEC(1), K_NO_WAIT);
+	}
+}
+
+/* The state now, its level following from the previous one. */
+static void ls_dc_info_fill(struct ls_ctx *ctx, struct ls_dc_info *info, enum ls_dc_level prev)
+{
 	enum ls_dc_band band = ls_dc_tx_band(ctx);
 	int64_t now = k_uptime_get();
+	uint64_t pct100;
 
 	info->used_ms = ls_dc_used_ms(&ctx->_dc, band, now);
 	info->limit_ms = ls_dc_limit_ms(band);
+	pct100 = (uint64_t)info->used_ms * 100U;
+
 	/* Not even the smallest frame, at the highest priority. */
 	if (ls_dc_fit_ms(&ctx->_dc, band, ls_mac_airtime_ms(ctx, LS_FRAME_SIZE(1)), now) > 0) {
 		info->level = LS_DC_FULL;
-	} else if ((uint64_t)info->used_ms * 100U >=
-		   (uint64_t)info->limit_ms * CONFIG_LORA_STAR_DC_LOW_PERCENT) {
+	} else if (pct100 >= (uint64_t)info->limit_ms * CONFIG_LORA_STAR_DC_LOW_PERCENT) {
 		info->level = LS_DC_LOW;
-	} else {
+	} else if (pct100 < (uint64_t)info->limit_ms * CONFIG_LORA_STAR_DC_OK_PERCENT) {
 		info->level = LS_DC_OK;
+	} else {
+		/* Between the two: OK stays OK, else LOW until below. */
+		info->level = prev == LS_DC_OK ? LS_DC_OK : LS_DC_LOW;
 	}
+}
+
+/*
+ * Tell the watchers if the level changed. After each event in the thread,
+ * and on the minute while not OK (the airtime of a minute leaves the
+ * window on a minute boundary).
+ */
+void ls_dc_level_update(struct ls_ctx *ctx, struct ls_dc_info *out)
+{
+	struct ls_dc_info info;
+
+	ls_dc_info_fill(ctx, &info, dc_level);
+	if (info.level != dc_level) {
+		dc_level = info.level;
+		k_mutex_lock(&dc_watch_lock, K_FOREVER);
+		for (size_t i = 0; i < ARRAY_SIZE(dc_watchers); i++) {
+			if (dc_watchers[i].cb != NULL) {
+				dc_watchers[i].cb(ctx, &info, dc_watchers[i].user_data);
+			}
+		}
+		k_mutex_unlock(&dc_watch_lock);
+	}
+
+	if (dc_level == LS_DC_OK) {
+		k_timer_stop(&dc_timer);
+	} else if (k_timer_remaining_get(&dc_timer) == 0) {
+		int64_t now = k_uptime_get();
+
+		k_timer_start(&dc_timer, K_MSEC(60000 - now % 60000 + 1), K_NO_WAIT);
+	}
+
+	if (out != NULL) {
+		*out = info;
+	}
+}
+
+static int ls_dc_get_fn(struct ls_ctx *ctx, void *arg)
+{
+	ls_dc_level_update(ctx, arg);
 	return 0;
+}
+
+struct ls_dc_watcher *ls_dc_watch(struct ls_ctx *ctx, ls_dc_watch_cb cb, void *user_data)
+{
+	struct ls_dc_watcher *w = NULL;
+
+	ARG_UNUSED(ctx);
+
+	if (cb == NULL) {
+		return NULL;
+	}
+	k_mutex_lock(&dc_watch_lock, K_FOREVER);
+	for (size_t i = 0; i < ARRAY_SIZE(dc_watchers); i++) {
+		if (dc_watchers[i].cb == NULL) {
+			dc_watchers[i].cb = cb;
+			dc_watchers[i].user_data = user_data;
+			w = &dc_watchers[i];
+			break;
+		}
+	}
+	k_mutex_unlock(&dc_watch_lock);
+	return w;
+}
+
+void ls_dc_unwatch(struct ls_ctx *ctx, struct ls_dc_watcher *watcher)
+{
+	ARG_UNUSED(ctx);
+
+	if (watcher == NULL) {
+		return;
+	}
+	__ASSERT(watcher >= &dc_watchers[0] && watcher < &dc_watchers[ARRAY_SIZE(dc_watchers)],
+		 "not a duty-cycle watcher");
+	k_mutex_lock(&dc_watch_lock, K_FOREVER);
+	watcher->cb = NULL;
+	watcher->user_data = NULL;
+	k_mutex_unlock(&dc_watch_lock);
 }
 
 int ls_dc_get(struct ls_ctx *ctx, struct ls_dc_info *info)
@@ -343,6 +457,13 @@ int ls_dc_reset(struct ls_ctx *ctx)
 void ls_dc_init(struct ls_ctx *ctx)
 {
 	memset(&ctx->_dc, 0, sizeof(ctx->_dc));
+
+	/* No watcher, level OK. */
+	k_timer_stop(&dc_timer);
+	k_mutex_lock(&dc_watch_lock, K_FOREVER);
+	memset(dc_watchers, 0, sizeof(dc_watchers));
+	dc_level = LS_DC_OK;
+	k_mutex_unlock(&dc_watch_lock);
 
 	if (!ls_dc_in_band(CONFIG_LORA_STAR_UPLINK_FREQUENCY) ||
 	    !ls_dc_in_band(CONFIG_LORA_STAR_DOWNLINK_FREQUENCY)) {
