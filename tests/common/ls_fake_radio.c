@@ -39,6 +39,7 @@ static struct {
 
 static struct lora_modem_config last_cfg[2]; /* [tx] */
 static uint32_t tx_frequency;
+static uint8_t tx_datarate;
 
 /* Records the configuration; returns what a test set as return_val. */
 static int config_capture(const struct device *dev, const struct lora_modem_config *config)
@@ -56,6 +57,7 @@ static int send_capture(const struct device *dev, uint8_t *data, uint32_t len)
 
 	ARG_UNUSED(dev);
 	tx_frequency = last_cfg[1].frequency;
+	tx_datarate = last_cfg[1].datarate;
 	memcpy(captured_tx.data, data, n);
 	captured_tx.len = n;
 	captured_tx.valid = true;
@@ -103,6 +105,7 @@ void ls_fake_radio_reset(void)
 
 	memset(last_cfg, 0, sizeof(last_cfg));
 	tx_frequency = 0;
+	tx_datarate = 0;
 
 	fake_lora_config_fake.custom_fake = config_capture;
 	fake_lora_send_fake.custom_fake = send_capture;
@@ -117,6 +120,11 @@ struct lora_modem_config ls_fake_radio_last_config(bool tx)
 uint32_t ls_fake_radio_tx_frequency(void)
 {
 	return tx_frequency;
+}
+
+uint8_t ls_fake_radio_tx_datarate(void)
+{
+	return tx_datarate;
 }
 
 void ls_fake_radio_set_rx(const uint8_t *data, uint8_t len, int16_t rssi, int8_t snr)

@@ -20,13 +20,16 @@
 #include <lora_star/pairing.h>
 #include <lora_star/join.h>
 
+#include "airtime.h"
 #include "coord_internal.h"
 #include "crypto.h"
 #include "event.h"
 #include "frame_internal.h"
 #include "join_internal.h"
 #include "lora_star_internal.h"
+#include "mac.h"
 #include "pairing_internal.h"
+#include "radio.h"
 
 /*
  * Shared test vectors
@@ -230,8 +233,11 @@ ZTEST(lora_star_pairing_format, test_pair_accept_payload_field_offsets)
 	zassert_equal(offsetof(struct ls_pair_accept_payload, coord_pub_key), 0);
 	/* enc_payload immediately after coord_pub_key */
 	zassert_equal(offsetof(struct ls_pair_accept_payload, enc_payload), LS_PUBKEY_SIZE);
+	/* sf_left_ms last */
+	zassert_equal(offsetof(struct ls_pair_accept_payload, sf_left_ms),
+		      LS_PUBKEY_SIZE + enc_size);
 	/* total struct size matches sum of fields */
-	zassert_equal(sizeof(ja), LS_PUBKEY_SIZE + enc_size);
+	zassert_equal(sizeof(ja), LS_PUBKEY_SIZE + enc_size + sizeof(uint16_t));
 }
 
 ZTEST_SUITE(lora_star_pairing_format, NULL, NULL, NULL, NULL, NULL);
@@ -827,6 +833,249 @@ static void coord_long_before(void *fixture)
 ZTEST_SUITE(lora_star_pairing_coord, NULL, pairing_suite_setup, coord_long_before, coord_after,
 	    NULL);
 
+#if CONFIG_LORA_STAR_MODEM_SF != LS_PAIRING_SF
+
+/*
+ * Pairing at LS_PAIRING_SF, the rest at the network's SF
+ */
+
+/* Does the radio receive at sf within ms? */
+static bool rx_sf_within(uint8_t sf, int ms)
+{
+	for (int t = 0; t < ms; t += 10) {
+		if (ls_fake_radio_rx_armed() && ls_fake_radio_last_config(false).datarate == sf) {
+			return true;
+		}
+		k_msleep(10);
+	}
+	return false;
+}
+
+#if !SHORT_WINDOW
+ZTEST_EXPECT_FAIL(lora_star_pairing_sf, test_sf_window_listens_at_pairing_sf);
+#endif
+ZTEST(lora_star_pairing_sf, test_sf_window_listens_at_pairing_sf)
+{
+	zassert_true(rx_sf_within(LS_PAIRING_SF, 200), "receiving at SF%d",
+		     ls_fake_radio_last_config(false).datarate);
+}
+
+#if !SHORT_WINDOW
+ZTEST_EXPECT_FAIL(lora_star_pairing_sf, test_sf_pair_accept_at_pairing_sf);
+#endif
+ZTEST(lora_star_pairing_sf, test_sf_pair_accept_at_pairing_sf)
+{
+	static const uint8_t eui[LS_DEV_EUI_SIZE] = {0xB1, 0, 0, 0, 0, 0, 0, 0x01};
+	uint8_t nonce[LS_NONCE_SIZE] = {0x01, 0x02, 0x03, 0x04};
+
+	zassert_true(rx_sf_within(LS_PAIRING_SF, 200), "not at the pairing SF");
+
+	node_pairs(eui, nonce);
+	zassert_equal(ls_fake_radio_tx_datarate(), LS_PAIRING_SF);
+}
+
+/* It tells the node how long it listens at the pairing SF. */
+#if !SHORT_WINDOW
+ZTEST_EXPECT_FAIL(lora_star_pairing_sf, test_sf_pair_accept_tells_sf_left);
+#endif
+ZTEST(lora_star_pairing_sf, test_sf_pair_accept_tells_sf_left)
+{
+	static const uint8_t eui[LS_DEV_EUI_SIZE] = {0xB1, 0, 0, 0, 0, 0, 0, 0x02};
+	uint8_t nonce[LS_NONCE_SIZE] = {0x11, 0x12, 0x13, 0x14};
+	const struct ls_pair_accept_payload *acc;
+	const uint8_t *tx;
+	uint32_t len;
+
+	zassert_true(rx_sf_within(LS_PAIRING_SF, 200), "not at the pairing SF");
+
+	node_pairs(eui, nonce);
+	tx = ls_fake_radio_get_tx(&len);
+	acc = (const struct ls_pair_accept_payload *)(tx + LS_HDR_SIZE);
+	/* Just opened: at least the margin (in 16 bits). */
+	zassert_true(sys_get_le16(acc->sf_left_ms) >= MIN(ls_pairing_sf_margin_ms(), UINT16_MAX),
+		     "%u ms left", sys_get_le16(acc->sf_left_ms));
+}
+
+#if !SHORT_WINDOW
+ZTEST_EXPECT_FAIL(lora_star_pairing_sf, test_sf_pair_accept_resent_at_pairing_sf);
+#endif
+ZTEST(lora_star_pairing_sf, test_sf_pair_accept_resent_at_pairing_sf)
+{
+	static const uint8_t eui[LS_DEV_EUI_SIZE] = {0xB1, 0, 0, 0, 0, 0, 0, 0x03};
+	uint8_t node_pub[LS_PUBKEY_SIZE], node_priv[LS_PUBKEY_SIZE];
+	uint8_t nonce[LS_NONCE_SIZE] = {0x21, 0x22, 0x23, 0x24};
+
+	zassert_true(rx_sf_within(LS_PAIRING_SF, 200), "not at the pairing SF");
+
+	zassert_ok(test_ecdh_gen_keypair(node_pub, node_priv));
+	inject_pair_req(eui, node_pub, nonce);
+	zassert_true(sent_within(LS_TYPE_PAIR_ACCEPT, 1000), "no PAIR_ACCEPT");
+	inject_pair_req(eui, node_pub, nonce);
+	zassert_true(sent_within(LS_TYPE_PAIR_ACCEPT, 1000), "the retry was not answered");
+	zassert_equal(ls_fake_radio_tx_datarate(), LS_PAIRING_SF);
+}
+
+#if !SHORT_WINDOW
+ZTEST_EXPECT_FAIL(lora_star_pairing_sf, test_sf_join_accept_at_pairing_sf);
+#endif
+ZTEST(lora_star_pairing_sf, test_sf_join_accept_at_pairing_sf)
+{
+	static const uint8_t eui[LS_DEV_EUI_SIZE] = {0xB1, 0, 0, 0, 0, 0, 0, 0x04};
+	uint8_t nonce[LS_NONCE_SIZE] = {0x31, 0x32, 0x33, 0x34};
+	uint8_t key[LS_NETWORK_KEY_SIZE];
+	uint16_t addr;
+
+	zassert_true(rx_sf_within(LS_PAIRING_SF, 200), "not at the pairing SF");
+
+	node_pairs(eui, nonce);
+	zassert_true(node_joins(eui, 1, &addr, key));
+	zassert_equal(ls_fake_radio_tx_datarate(), LS_PAIRING_SF);
+}
+
+/* The same JOIN_ACCEPT again, for a retry. */
+#if !SHORT_WINDOW
+ZTEST_EXPECT_FAIL(lora_star_pairing_sf, test_sf_join_accept_again_at_pairing_sf);
+#endif
+ZTEST(lora_star_pairing_sf, test_sf_join_accept_again_at_pairing_sf)
+{
+	static const uint8_t eui[LS_DEV_EUI_SIZE] = {0xB1, 0, 0, 0, 0, 0, 0, 0x05};
+	uint8_t nonce[LS_NONCE_SIZE] = {0x41, 0x42, 0x43, 0x44};
+	uint8_t key[LS_NETWORK_KEY_SIZE];
+	uint16_t addr;
+
+	zassert_true(rx_sf_within(LS_PAIRING_SF, 200), "not at the pairing SF");
+
+	node_pairs(eui, nonce);
+	zassert_true(node_joins(eui, 1, &addr, key));
+	zassert_true(node_joins(eui, 1, &addr, key), "the retry was not answered");
+	zassert_equal(ls_fake_radio_tx_datarate(), LS_PAIRING_SF);
+}
+
+/* The ACK to the pairing confirmation; then the network's SF again. */
+#if !SHORT_WINDOW
+ZTEST_EXPECT_FAIL(lora_star_pairing_sf, test_sf_confirm_ack_at_pairing_sf);
+#endif
+ZTEST(lora_star_pairing_sf, test_sf_confirm_ack_at_pairing_sf)
+{
+	static const uint8_t eui[LS_DEV_EUI_SIZE] = {0xB1, 0, 0, 0, 0, 0, 0, 0x06};
+	uint8_t nonce[LS_NONCE_SIZE] = {0x51, 0x52, 0x53, 0x54};
+	uint8_t key[LS_NETWORK_KEY_SIZE];
+	uint16_t addr;
+
+	zassert_true(rx_sf_within(LS_PAIRING_SF, 200), "not at the pairing SF");
+	node_pairs(eui, nonce);
+	zassert_true(node_joins(eui, 1, &addr, key));
+	node_uplink(addr, 1, key);
+	zassert_true(sent_within(LS_TYPE_ACK, 500), "not acknowledged");
+	zassert_equal(ls_fake_radio_tx_datarate(), LS_PAIRING_SF);
+	zassert_ok(k_sem_take(&g_join_sem, K_MSEC(1000)), "not done once the node joined");
+	zassert_true(rx_sf_within(CONFIG_LORA_STAR_MODEM_SF, 500),
+		     "still at the pairing SF once paired");
+}
+
+#if !SHORT_WINDOW
+ZTEST_EXPECT_FAIL(lora_star_pairing_sf, test_sf_stop_back_to_modem_sf);
+#endif
+ZTEST(lora_star_pairing_sf, test_sf_stop_back_to_modem_sf)
+{
+	zassert_true(rx_sf_within(LS_PAIRING_SF, 200), "not at the pairing SF");
+	zassert_ok(ls_pairing_coord_stop(&g_pair_ctx));
+	zassert_true(rx_sf_within(CONFIG_LORA_STAR_MODEM_SF, 200),
+		     "still at the pairing SF once stopped");
+}
+
+/* The duty cycle counts the airtime at the SF used. */
+#if !SHORT_WINDOW
+ZTEST_EXPECT_FAIL(lora_star_pairing_sf, test_sf_dc_counts_pairing_sf_airtime);
+#endif
+ZTEST(lora_star_pairing_sf, test_sf_dc_counts_pairing_sf_airtime)
+{
+	static const uint8_t eui[LS_DEV_EUI_SIZE] = {0xB1, 0, 0, 0, 0, 0, 0, 0x07};
+	uint8_t nonce[LS_NONCE_SIZE] = {0x61, 0x62, 0x63, 0x64};
+	struct ls_dc_info before, after;
+
+	zassert_true(rx_sf_within(LS_PAIRING_SF, 200), "not at the pairing SF");
+
+	zassert_ok(ls_dc_get(g_ctx, &before));
+	node_pairs(eui, nonce);
+	k_msleep(50);
+	zassert_ok(ls_dc_get(g_ctx, &after));
+	zassert_equal(after.used_ms - before.used_ms,
+		      ls_airtime_ms(LS_FRAME_SIZE(LS_PAIR_ACCEPT_PAYLOAD_SIZE), LS_PAIRING_SF, 125,
+				    LS_CODING_RATE, LS_PREAMBLE_LEN));
+}
+
+/* A notice answers at the SF of the frame it is about. */
+#if !SHORT_WINDOW
+ZTEST_EXPECT_FAIL(lora_star_pairing_sf, test_sf_session_unknown_at_request_sf);
+#endif
+ZTEST(lora_star_pairing_sf, test_sf_session_unknown_at_request_sf)
+{
+	static const uint8_t other_key[LS_NETWORK_KEY_SIZE] = {0x77};
+	struct ls_frame frame;
+
+	zassert_true(rx_sf_within(LS_PAIRING_SF, 200), "not at the pairing SF");
+	ls_test_uplink(&frame, 0x0777, 1, LS_FLAG_ACK_REQ, other_key, ls_get_network_id(g_ctx));
+	ls_fake_radio_reset();
+	ls_fake_radio_set_rx(frame.buf, LS_FRAME_SIZE(1), -40, 5);
+	ls_fake_radio_trigger_rx();
+	zassert_true(sent_within(LS_TYPE_SESSION_UNKNOWN, 500), "no SESSION_UNKNOWN");
+	zassert_equal(ls_fake_radio_tx_datarate(), LS_PAIRING_SF);
+}
+
+/* Outside a pairing window, the network's SF. */
+#if !SHORT_WINDOW
+ZTEST_EXPECT_FAIL(lora_star_pairing_sf, test_sf_outside_window_at_modem_sf);
+#endif
+ZTEST(lora_star_pairing_sf, test_sf_outside_window_at_modem_sf)
+{
+	static const uint8_t eui[LS_DEV_EUI_SIZE] = {0xB1, 0, 0, 0, 0, 0, 0, 0x08};
+	uint8_t key[LS_NETWORK_KEY_SIZE];
+	uint16_t addr;
+
+	zassert_ok(ls_pairing_coord_stop(&g_pair_ctx));
+	zassert_true(rx_sf_within(CONFIG_LORA_STAR_MODEM_SF, 200), "not at the network's SF");
+	zassert_true(node_joins(eui, 1, &addr, key));
+	zassert_equal(ls_fake_radio_tx_datarate(), CONFIG_LORA_STAR_MODEM_SF);
+	node_uplink(addr, 1, key);
+	zassert_true(sent_within(LS_TYPE_ACK, 500), "not acknowledged");
+	zassert_equal(ls_fake_radio_tx_datarate(), CONFIG_LORA_STAR_MODEM_SF);
+}
+
+static int raw_fn(struct ls_ctx *ctx, void *arg)
+{
+	static const uint8_t raw[LS_OVERHEAD_SIZE] = {0xFF};
+
+	ARG_UNUSED(arg);
+	return ls_mac_send_raw(ctx, raw, sizeof(raw));
+}
+
+/* A raw frame: at the network's SF, whatever was sent before. */
+#if !SHORT_WINDOW
+ZTEST_EXPECT_FAIL(lora_star_pairing_sf, test_sf_raw_at_modem_sf);
+#endif
+ZTEST(lora_star_pairing_sf, test_sf_raw_at_modem_sf)
+{
+	static const uint8_t eui[LS_DEV_EUI_SIZE] = {0xB1, 0, 0, 0, 0, 0, 0, 0x09};
+	uint8_t nonce[LS_NONCE_SIZE] = {0x71, 0x72, 0x73, 0x74};
+
+	zassert_true(rx_sf_within(LS_PAIRING_SF, 200), "not at the pairing SF");
+	node_pairs(eui, nonce);
+	k_msleep(50);
+	/* In the LoRa Star thread, like every send. */
+	zassert_ok(ls_call_sync(g_ctx, raw_fn, NULL));
+	zassert_equal(ls_fake_radio_tx_datarate(), CONFIG_LORA_STAR_MODEM_SF);
+}
+
+static void *sf_setup(void)
+{
+	return g_ctx != NULL ? NULL : pairing_suite_setup();
+}
+
+ZTEST_SUITE(lora_star_pairing_sf, NULL, sf_setup, coord_long_before, coord_after, NULL);
+
+#endif /* CONFIG_LORA_STAR_MODEM_SF != LS_PAIRING_SF */
+
 /* The paired node never joins: -ETIMEDOUT, with its DevEUI, after one more window. */
 ZTEST(lora_star_pairing_timeout, test_timeout_names_the_node)
 {
@@ -840,15 +1089,82 @@ ZTEST(lora_star_pairing_timeout, test_timeout_names_the_node)
 	k_msleep(MSEC_PER_SEC * CONFIG_LORA_STAR_PAIRING_WINDOW_S * 3 / 4);
 	zassert_equal(g_pair_calls, 0, "closed before its join could come");
 
-	for (int i = 0; i < 100 && g_pair_calls == 0; i++) {
+	for (int i = 0; i < 200 && g_pair_calls == 0; i++) {
 		k_msleep(100);
 	}
 	zassert_equal(g_pair_calls, 1);
 	zassert_equal(g_pair_result, -ETIMEDOUT);
 	zassert_mem_equal(g_paired_eui, eui, LS_DEV_EUI_SIZE);
-	zassert_true(k_uptime_get() - start <= 2 * MSEC_PER_SEC * CONFIG_LORA_STAR_PAIRING_WINDOW_S,
-		     "open more than two windows");
+	/* The window, the margin at the pairing SF, then one more window. */
+	zassert_true(k_uptime_get() - start <=
+			     2 * MSEC_PER_SEC * CONFIG_LORA_STAR_PAIRING_WINDOW_S +
+				     ls_pairing_sf_margin_ms(),
+		     "open too long");
 }
+
+/*
+ * The paired node joins after the coordinator left the pairing SF, within
+ * one more window: paired all the same.
+ */
+/* Skipped (not failed) where the window is long. */
+#if CONFIG_LORA_STAR_PAIRING_WINDOW_S <= 5
+ZTEST_EXPECT_FAIL(lora_star_pairing_timeout, test_late_join_succeeds);
+#endif
+ZTEST(lora_star_pairing_timeout, test_late_join_succeeds)
+{
+	static const uint8_t eui[LS_DEV_EUI_SIZE] = {0xA1, 0, 0, 0, 0, 0, 0, 0x0D};
+	uint8_t nonce[LS_NONCE_SIZE] = {0xD1, 0xD2, 0xD3, 0xD4};
+	uint8_t key[LS_NETWORK_KEY_SIZE];
+	uint16_t addr;
+
+	node_pairs(eui, nonce);
+	k_msleep(MSEC_PER_SEC * CONFIG_LORA_STAR_PAIRING_WINDOW_S + ls_pairing_sf_margin_ms() +
+		 MSEC_PER_SEC * CONFIG_LORA_STAR_PAIRING_WINDOW_S / 4);
+	zassert_equal(g_pair_calls, 0, "given up before one more window");
+
+	zassert_true(node_joins(eui, 1, &addr, key), "the paired node could not join");
+	node_uplink(addr, 1, key);
+	zassert_ok(k_sem_take(&g_join_sem, K_MSEC(1000)), "not done once the node joined");
+	zassert_equal(g_pair_calls, 1);
+	zassert_ok(g_pair_result);
+}
+
+#if CONFIG_LORA_STAR_MODEM_SF != LS_PAIRING_SF
+
+/*
+ * At the pairing SF until the window, and the time the node being paired
+ * needs, are over; then at the network's.
+ */
+#if CONFIG_LORA_STAR_PAIRING_WINDOW_S <= 5
+ZTEST_EXPECT_FAIL(lora_star_pairing_timeout, test_sf_end_time);
+#endif
+ZTEST(lora_star_pairing_timeout, test_sf_end_time)
+{
+	static const uint8_t eui[LS_DEV_EUI_SIZE] = {0xA1, 0, 0, 0, 0, 0, 0, 0x0E};
+	uint8_t node_pub[LS_PUBKEY_SIZE], node_priv[LS_PUBKEY_SIZE];
+	uint8_t nonce[LS_NONCE_SIZE] = {0xF1, 0xF2, 0xF3, 0xF4};
+	int64_t opened = k_uptime_get();
+	int64_t end = opened + MSEC_PER_SEC * CONFIG_LORA_STAR_PAIRING_WINDOW_S +
+		      ls_pairing_sf_margin_ms();
+
+	zassert_true(rx_sf_within(LS_PAIRING_SF, 200), "not at the pairing SF");
+	zassert_ok(test_ecdh_gen_keypair(node_pub, node_priv));
+	inject_pair_req(eui, node_pub, nonce);
+	zassert_true(sent_within(LS_TYPE_PAIR_ACCEPT, 1000), "no PAIR_ACCEPT");
+
+	/* Past the window: its retry still answered, at the pairing SF. */
+	k_msleep(MSEC_PER_SEC * CONFIG_LORA_STAR_PAIRING_WINDOW_S + 300);
+	zassert_true(rx_sf_within(LS_PAIRING_SF, 100), "left the pairing SF with the window");
+	inject_pair_req(eui, node_pub, nonce);
+	zassert_true(sent_within(LS_TYPE_PAIR_ACCEPT, 1000), "the retry was not answered");
+	zassert_equal(ls_fake_radio_tx_datarate(), LS_PAIRING_SF);
+
+	/* Past the end: the network's SF. */
+	k_msleep(MAX(end - k_uptime_get(), 0) + 300);
+	zassert_true(rx_sf_within(CONFIG_LORA_STAR_MODEM_SF, 200), "still at the pairing SF");
+}
+
+#endif /* CONFIG_LORA_STAR_MODEM_SF != LS_PAIRING_SF */
 
 /* No node asked: -ETIMEDOUT, no DevEUI. */
 ZTEST(lora_star_pairing_timeout, test_timeout_no_request)
@@ -895,11 +1211,14 @@ static void *node_setup(void)
 
 /* The (coordinator's) network key, put back after each test. */
 static uint8_t g_saved_key[LS_NETWORK_KEY_SIZE];
+static uint16_t g_saved_addr;
 
 static void node_before(void *fixture)
 {
 	ARG_UNUSED(fixture);
 
+	/* Given by test_pairing_cb(): the coordinator suites may not have run. */
+	k_sem_init(&g_join_sem, 0, 1);
 	g_pair_result = 1;
 	g_pair_calls = 0;
 	g_ctx->role = LS_ROLE_NODE;
@@ -907,6 +1226,7 @@ static void node_before(void *fixture)
 	ls_fake_radio_reset();
 	memcpy(g_node_pair_ctx.dev_eui, test_dev_eui, LS_DEV_EUI_SIZE);
 	memcpy(g_saved_key, g_ctx->network_key, sizeof(g_saved_key));
+	g_saved_addr = g_ctx->own_addr;
 }
 
 static void node_after(void *fixture)
@@ -923,8 +1243,15 @@ static void node_after(void *fixture)
 		k_msleep(100);
 	}
 	ls_set_network_key(g_ctx, g_saved_key);
+	/* A node session a test joined: not the coordinator's. */
+	zassert_ok(ls_session_clear(g_ctx));
+	ls_set_own_addr(g_ctx, g_saved_addr);
 	g_ctx->role = LS_ROLE_COORDINATOR;
-	g_ctx->always_on_rx = true;
+	/*
+	 * Receiving again now, while the fake radio has its hooks: a skipped
+	 * test does not install them again (ls_fake_radio_reset()).
+	 */
+	zassert_ok(ls_set_rx_always_on(g_ctx, true));
 }
 
 ZTEST(lora_star_pairing_node, test_node_cancel)
@@ -967,7 +1294,7 @@ ZTEST(lora_star_pairing_node, test_trigger_cancel_node)
  * The coordinator's PAIR_ACCEPT for the PAIR_REQ the node sent: with
  * network_key, encrypted and signed with the pairing key they share.
  */
-static void inject_pair_accept(const uint8_t network_key[LS_NETWORK_KEY_SIZE])
+static void inject_pair_accept(const uint8_t network_key[LS_NETWORK_KEY_SIZE], uint16_t sf_left_ms)
 {
 	psa_key_attributes_t attr = PSA_KEY_ATTRIBUTES_INIT;
 	psa_key_id_t key_id = PSA_KEY_ID_NULL;
@@ -1010,6 +1337,7 @@ static void inject_pair_accept(const uint8_t network_key[LS_NETWORK_KEY_SIZE])
 	memcpy(ctr_nonce, req->nonce, LS_NONCE_SIZE);
 	zassert_ok(
 		ls_crypto_ctr(acc.enc_payload, LS_NETWORK_KEY_SIZE, pairing_key, ctr_nonce, true));
+	sys_put_le16(sf_left_ms, acc.sf_left_ms);
 
 	ls_frame_build(&frame, LS_TYPE_PAIR_ACCEPT, LS_COORD_ADDR, LS_BCAST_ADDR, 0);
 	ls_frame_set_fcnt(&frame, 1);
@@ -1053,7 +1381,7 @@ ZTEST(lora_star_pairing_node, test_node_pairing_flash_failure)
 	k_msleep(20);
 
 	flash_simulator_set_callbacks(flash, &failing_flash);
-	inject_pair_accept(new_key);
+	inject_pair_accept(new_key, 0);
 	k_msleep(50);
 	flash_simulator_set_callbacks(flash, NULL);
 
@@ -1066,6 +1394,206 @@ ZTEST(lora_star_pairing_node, test_node_pairing_flash_failure)
 	zassert_ok(ls_get_status(g_ctx, &st));
 	zassert_false(st.busy, "a join started");
 }
+
+#if CONFIG_LORA_STAR_MODEM_SF != LS_PAIRING_SF
+
+/* SF of the next frame of this type the node sends within ms, -1 if none. */
+static int tx_sf_within(uint8_t type, int ms)
+{
+	for (int t = 0; t < ms; t += 5) {
+		uint32_t len;
+		const uint8_t *tx = ls_fake_radio_get_tx(&len);
+
+		if (tx != NULL && tx[0] == LS_VT(type)) {
+			return ls_fake_radio_tx_datarate();
+		}
+		k_msleep(5);
+	}
+	return -1;
+}
+
+ZTEST_EXPECT_FAIL(lora_star_pairing_node, test_sf_node_pair_req_at_pairing_sf);
+ZTEST(lora_star_pairing_node, test_sf_node_pair_req_at_pairing_sf)
+{
+	zassert_ok(ls_pairing_node_start(g_ctx, &g_node_pair_ctx, test_pairing_cb, NULL));
+	zassert_equal(tx_sf_within(LS_TYPE_PAIR_REQ, 500), LS_PAIRING_SF);
+	zassert_true(rx_sf_within(LS_PAIRING_SF, 100), "PAIR_ACCEPT awaited at another SF");
+	zassert_ok(ls_pairing_node_cancel(&g_node_pair_ctx));
+}
+
+ZTEST_EXPECT_FAIL(lora_star_pairing_node, test_sf_node_pair_req_retry_at_pairing_sf);
+ZTEST(lora_star_pairing_node, test_sf_node_pair_req_retry_at_pairing_sf)
+{
+	zassert_ok(ls_pairing_node_start(g_ctx, &g_node_pair_ctx, test_pairing_cb, NULL));
+	zassert_true(tx_sf_within(LS_TYPE_PAIR_REQ, 500) > 0, "no PAIR_REQ");
+	ls_fake_radio_reset();
+	zassert_equal(tx_sf_within(LS_TYPE_PAIR_REQ, 5000), LS_PAIRING_SF);
+	zassert_ok(ls_pairing_node_cancel(&g_node_pair_ctx));
+}
+
+/* Paired: it joins at the pairing SF. */
+ZTEST_EXPECT_FAIL(lora_star_pairing_node, test_sf_node_joins_at_pairing_sf);
+ZTEST(lora_star_pairing_node, test_sf_node_joins_at_pairing_sf)
+{
+	zassert_ok(ls_pairing_node_start(g_ctx, &g_node_pair_ctx, test_pairing_cb, NULL));
+	zassert_true(tx_sf_within(LS_TYPE_PAIR_REQ, 500) > 0, "no PAIR_REQ");
+	inject_pair_accept(g_saved_key, 5000);
+	zassert_equal(tx_sf_within(LS_TYPE_JOIN_REQ, 1000), LS_PAIRING_SF);
+	zassert_true(rx_sf_within(LS_PAIRING_SF, 100), "JOIN_ACCEPT awaited at another SF");
+}
+
+/* Its retries once the coordinator left the pairing SF: the network's SF. */
+ZTEST_EXPECT_FAIL(lora_star_pairing_node, test_sf_node_join_retry_after_sf_left);
+ZTEST(lora_star_pairing_node, test_sf_node_join_retry_after_sf_left)
+{
+	bool retried = false;
+
+	zassert_ok(ls_pairing_node_start(g_ctx, &g_node_pair_ctx, test_pairing_cb, NULL));
+	zassert_true(tx_sf_within(LS_TYPE_PAIR_REQ, 500) > 0, "no PAIR_REQ");
+	inject_pair_accept(g_saved_key, 600);
+	zassert_equal(tx_sf_within(LS_TYPE_JOIN_REQ, 1000), LS_PAIRING_SF);
+
+	/* Not answered: retried, at the network's SF once the time is over. */
+	for (int t = 0; t < 10000 && !retried; t += 5) {
+		uint32_t len;
+		const uint8_t *tx = ls_fake_radio_get_tx(&len);
+
+		retried = tx != NULL && tx[0] == LS_VT(LS_TYPE_JOIN_REQ) &&
+			  ls_fake_radio_tx_datarate() == CONFIG_LORA_STAR_MODEM_SF;
+		k_msleep(5);
+	}
+	zassert_true(retried, "no retry at the network's SF");
+}
+
+/* Joined: it confirms its pairing at the pairing SF. */
+ZTEST_EXPECT_FAIL(lora_star_pairing_node, test_sf_node_confirms_at_pairing_sf);
+ZTEST(lora_star_pairing_node, test_sf_node_confirms_at_pairing_sf)
+{
+	struct ls_join_req_payload rq;
+	uint8_t key[LS_NETWORK_KEY_SIZE];
+	struct ls_frame frame;
+	const uint8_t *tx;
+	uint32_t len;
+	uint16_t netid;
+	int sf;
+
+	zassert_ok(ls_pairing_node_start(g_ctx, &g_node_pair_ctx, test_pairing_cb, NULL));
+	zassert_true(tx_sf_within(LS_TYPE_PAIR_REQ, 500) > 0, "no PAIR_REQ");
+	inject_pair_accept(g_saved_key, 5000);
+	zassert_true(tx_sf_within(LS_TYPE_JOIN_REQ, 1000) > 0, "no JOIN_REQ");
+	tx = ls_fake_radio_get_tx(&len);
+	memcpy(&rq, tx + LS_HDR_SIZE, sizeof(rq));
+
+	zassert_ok(ls_crypto_netid(g_saved_key, &netid));
+	ls_test_join_accept(&frame, g_saved_key, rq.dev_eui, sys_get_le32(rq.join_cnt), 0x0042, 1,
+			    netid, key);
+	zassert_true(rx_sf_within(LS_PAIRING_SF, 100), "JOIN_ACCEPT awaited at another SF");
+	ls_fake_radio_reset();
+	ls_fake_radio_set_rx(frame.buf, LS_FRAME_SIZE(LS_JOIN_ACCEPT_PAYLOAD_SIZE), -40, 5);
+	ls_fake_radio_trigger_rx();
+	sf = tx_sf_within(LS_TYPE_DATA, 1000);
+	zassert_true(sf > 0, "no confirmation");
+	zassert_equal(sf, LS_PAIRING_SF);
+}
+
+/*
+ * A join of before (old network key) waits: cancelled, the join of the
+ * pairing goes first, at the pairing SF.
+ */
+ZTEST_EXPECT_FAIL(lora_star_pairing_node, test_sf_node_stale_join_cancelled);
+ZTEST(lora_star_pairing_node, test_sf_node_stale_join_cancelled)
+{
+	zassert_ok(ls_pairing_node_start(g_ctx, &g_node_pair_ctx, test_pairing_cb, NULL));
+	zassert_true(tx_sf_within(LS_TYPE_PAIR_REQ, 500) > 0, "no PAIR_REQ");
+	zassert_ok(ls_join_start(g_ctx, test_dev_eui, NULL, NULL));
+	inject_pair_accept(g_saved_key, 5000);
+	zassert_equal(tx_sf_within(LS_TYPE_JOIN_REQ, 1000), LS_PAIRING_SF);
+}
+
+/* Paired with no time left at the pairing SF: it joins at the network's. */
+ZTEST(lora_star_pairing_node, test_sf_node_no_sf_left)
+{
+	zassert_ok(ls_pairing_node_start(g_ctx, &g_node_pair_ctx, test_pairing_cb, NULL));
+	zassert_true(tx_sf_within(LS_TYPE_PAIR_REQ, 500) > 0, "no PAIR_REQ");
+	inject_pair_accept(g_saved_key, 0);
+	zassert_equal(tx_sf_within(LS_TYPE_JOIN_REQ, 1000), CONFIG_LORA_STAR_MODEM_SF);
+}
+
+/*
+ * Answer the JOIN_REQ the node just sent, once it listens at sf; its
+ * session key in key.
+ */
+static void answer_join(uint8_t sf, uint8_t key[LS_NETWORK_KEY_SIZE])
+{
+	struct ls_join_req_payload rq;
+	struct ls_frame frame;
+	const uint8_t *tx;
+	uint32_t len;
+	uint16_t netid;
+
+	tx = ls_fake_radio_get_tx(&len);
+	memcpy(&rq, tx + LS_HDR_SIZE, sizeof(rq));
+	zassert_ok(ls_crypto_netid(g_saved_key, &netid));
+	ls_test_join_accept(&frame, g_saved_key, rq.dev_eui, sys_get_le32(rq.join_cnt), 0x0042, 1,
+			    netid, key);
+	zassert_true(rx_sf_within(sf, 100), "JOIN_ACCEPT awaited at another SF");
+	ls_fake_radio_reset();
+	ls_fake_radio_set_rx(frame.buf, LS_FRAME_SIZE(LS_JOIN_ACCEPT_PAYLOAD_SIZE), -40, 5);
+	ls_fake_radio_trigger_rx();
+}
+
+/* Joined after the time at the pairing SF: it confirms at the network's. */
+ZTEST(lora_star_pairing_node, test_sf_node_late_confirm_at_modem_sf)
+{
+	uint8_t key[LS_NETWORK_KEY_SIZE];
+	bool retried = false;
+
+	zassert_ok(ls_pairing_node_start(g_ctx, &g_node_pair_ctx, test_pairing_cb, NULL));
+	zassert_true(tx_sf_within(LS_TYPE_PAIR_REQ, 500) > 0, "no PAIR_REQ");
+	inject_pair_accept(g_saved_key, 600);
+
+	/* Its JOIN_REQ at the network's SF (a retry), answered. */
+	for (int t = 0; t < 10000 && !retried; t += 5) {
+		uint32_t len;
+		const uint8_t *tx = ls_fake_radio_get_tx(&len);
+
+		retried = tx != NULL && tx[0] == LS_VT(LS_TYPE_JOIN_REQ) &&
+			  ls_fake_radio_tx_datarate() == CONFIG_LORA_STAR_MODEM_SF;
+		if (!retried) {
+			k_msleep(5);
+		}
+	}
+	zassert_true(retried, "no JOIN_REQ at the network's SF");
+	answer_join(CONFIG_LORA_STAR_MODEM_SF, key);
+	zassert_equal(tx_sf_within(LS_TYPE_DATA, 1000), CONFIG_LORA_STAR_MODEM_SF);
+}
+
+/* Its pairing requests over, a node always receiving listens at the network's SF. */
+ZTEST_EXPECT_FAIL(lora_star_pairing_node, test_sf_node_listens_back_at_modem_sf);
+ZTEST(lora_star_pairing_node, test_sf_node_listens_back_at_modem_sf)
+{
+	uint8_t key[LS_NETWORK_KEY_SIZE];
+
+	struct ls_status st;
+
+	zassert_ok(ls_set_rx_always_on(g_ctx, true));
+	zassert_ok(ls_pairing_node_start(g_ctx, &g_node_pair_ctx, test_pairing_cb, NULL));
+	zassert_true(tx_sf_within(LS_TYPE_PAIR_REQ, 500) > 0, "no PAIR_REQ");
+	/* All its attempts at the pairing SF. */
+	inject_pair_accept(g_saved_key, 60000);
+	zassert_true(tx_sf_within(LS_TYPE_JOIN_REQ, 1000) > 0, "no JOIN_REQ");
+	answer_join(LS_PAIRING_SF, key);
+	zassert_true(tx_sf_within(LS_TYPE_DATA, 1000) > 0, "no confirmation");
+	zassert_true(rx_sf_within(LS_PAIRING_SF, 100), "ACK awaited at another SF");
+
+	/* Not acknowledged: given up after its retries. */
+	zassert_true(rx_sf_within(CONFIG_LORA_STAR_MODEM_SF, 15000),
+		     "not back at the network's SF");
+	zassert_ok(ls_get_status(g_ctx, &st));
+	zassert_false(st.busy, "back at the network's SF before the confirmation ended");
+}
+
+#endif /* CONFIG_LORA_STAR_MODEM_SF != LS_PAIRING_SF */
 
 ZTEST_SUITE(lora_star_pairing_node, NULL, node_setup, node_before, node_after, NULL);
 

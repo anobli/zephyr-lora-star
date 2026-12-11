@@ -17,12 +17,14 @@
 #include <lora_star/join.h>
 #include <lora_star/pairing.h>
 
+#include "airtime.h"
 #include "crypto.h"
 #include "event.h"
 #include "join_internal.h"
 #include "lora_star_internal.h"
 #include "mac.h"
 #include "pairing_internal.h"
+#include "radio.h"
 #include "storage.h"
 
 LOG_MODULE_REGISTER(ls_pairing, CONFIG_LORA_STAR_LOG_LEVEL);
@@ -177,6 +179,27 @@ static int ls_pairing_hkdf_pairing_key(const uint8_t shared[LS_PUBKEY_SIZE],
 /*
  * Coordinator side
  */
+
+/* A frame of len payload bytes at the pairing SF; at the peer's coding rate if peer. */
+static uint32_t ls_pairing_sf_airtime_ms(size_t len, bool peer)
+{
+	return ls_airtime_ms(LS_FRAME_SIZE(len), LS_PAIRING_SF, 125,
+			     peer ? LS_PEER_CODING_RATE : LS_CODING_RATE, LS_PREAMBLE_LEN);
+}
+
+uint32_t ls_pairing_sf_margin_ms(void)
+{
+	/* Each attempt: its frame, its response window, the longest backoff. */
+	uint32_t backoff = 2U * CONFIG_LORA_STAR_TX_RETRY_BACKOFF_MS;
+	uint32_t join = ls_pairing_sf_airtime_ms(LS_JOIN_REQ_PAYLOAD_SIZE, false) +
+			ls_pairing_sf_airtime_ms(LS_JOIN_ACCEPT_PAYLOAD_SIZE, true) +
+			CONFIG_LORA_STAR_ACK_GUARD_MS + backoff;
+	uint32_t confirm = ls_pairing_sf_airtime_ms(0, false) +
+			   ls_pairing_sf_airtime_ms(LS_MAX_PAYLOAD_SIZE, true) +
+			   CONFIG_LORA_STAR_ACK_GUARD_MS + LS_DATA_ACK_PROC_GUARD_MS + backoff;
+
+	return 2U * (join + confirm);
+}
 
 #ifdef CONFIG_LORA_STAR_COORDINATOR
 

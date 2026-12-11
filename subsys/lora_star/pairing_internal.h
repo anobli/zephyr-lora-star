@@ -50,10 +50,33 @@ struct ls_pair_accept_payload {
 	uint8_t coord_pub_key[LS_PUBKEY_SIZE];
 	/** AES-128-CTR(pairing_key, Nonce||0x00…, network_key(16)). */
 	uint8_t enc_payload[LS_NETWORK_KEY_SIZE];
+	/**
+	 * How long the coordinator still listens at @ref LS_PAIRING_SF, in
+	 * ms from the end of this frame, little-endian: the node joins at
+	 * that SF until then, at the network's after.
+	 */
+	uint8_t sf_left_ms[sizeof(uint16_t)];
 } __packed;
 
-/** Total size of the PAIR_ACCEPT payload on the wire (32 + 16 = 48 bytes). */
-#define LS_PAIR_ACCEPT_PAYLOAD_SIZE (LS_PUBKEY_SIZE + LS_NETWORK_KEY_SIZE)
+/** Total size of the PAIR_ACCEPT payload on the wire (32 + 16 + 2 = 50 bytes). */
+#define LS_PAIR_ACCEPT_PAYLOAD_SIZE (LS_PUBKEY_SIZE + LS_NETWORK_KEY_SIZE + sizeof(uint16_t))
+
+/**
+ * Spreading factor of pairing, and of the join that follows it: the
+ * pairing node is close by, and the coordinator listens at this SF while
+ * its window is open.
+ */
+#define LS_PAIRING_SF 7
+
+/**
+ * @brief Time a paired node may need to join and confirm at
+ *        @ref LS_PAIRING_SF: a join and a confirmation uplink, each
+ *        retried once (ms).
+ *
+ * The coordinator listens at that SF this long after its window, for the
+ * node being paired.
+ */
+uint32_t ls_pairing_sf_margin_ms(void);
 
 /*
  * Coordinator side

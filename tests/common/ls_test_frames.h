@@ -125,3 +125,36 @@ static inline void ls_test_uplink(struct ls_frame *frame, uint16_t src, uint32_t
 	ls_frame_set_netid(frame, netid);
 	zassert_ok(ls_frame_sign(frame, key));
 }
+
+/**
+ * @brief The coordinator's JOIN_ACCEPT to a node's JOIN_REQ.
+ *
+ * @param frame        Receives the frame, signed with the session key.
+ * @param network_key  Network key.
+ * @param dev_eui      DevEUI in the JOIN_REQ.
+ * @param join_cnt     JoinCnt in the JOIN_REQ.
+ * @param addr         Address the node gets.
+ * @param boot_cnt     BootCnt of the coordinator.
+ * @param netid        Network ID.
+ * @param key          Receives the session key.
+ */
+static inline void ls_test_join_accept(struct ls_frame *frame,
+				       const uint8_t network_key[LS_NETWORK_KEY_SIZE],
+				       const uint8_t dev_eui[LS_DEV_EUI_SIZE], uint32_t join_cnt,
+				       uint16_t addr, uint32_t boot_cnt, uint16_t netid,
+				       uint8_t key[LS_NETWORK_KEY_SIZE])
+{
+	static const uint8_t coord_nonce[LS_JOIN_NONCE_SIZE] = {0x5A, 0x5B, 0x5C, 0x5D};
+	struct ls_join_accept_payload ra;
+
+	memcpy(ra.coord_nonce, coord_nonce, LS_JOIN_NONCE_SIZE);
+	sys_put_le16(addr, ra.short_addr);
+	sys_put_le32(boot_cnt, ra.boot_cnt);
+	ls_test_session_key(network_key, dev_eui, join_cnt, coord_nonce, key);
+
+	ls_frame_build(frame, LS_TYPE_JOIN_ACCEPT, LS_COORD_ADDR, LS_BCAST_ADDR, 0);
+	ls_frame_set_fcnt(frame, 1);
+	zassert_ok(ls_frame_set_payload(frame, (const uint8_t *)&ra, LS_JOIN_ACCEPT_PAYLOAD_SIZE));
+	ls_frame_set_netid(frame, netid);
+	zassert_ok(ls_frame_sign(frame, key));
+}

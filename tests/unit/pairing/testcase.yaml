@@ -19,3 +19,14 @@ tests:
     extra_configs:
       - CONFIG_LORA_STAR_ROLE_DUAL=y
       - CONFIG_HWINFO=y
+  lora_star.unit.pairing.sf:
+    extra_configs:
+      - CONFIG_LORA_STAR_MODEM_SF=8
+      - CONFIG_LORA_STAR_ROLE_DUAL=y
+      - CONFIG_HWINFO=y
+  lora_star.unit.pairing.sf.timeout:
+    extra_configs:
+      - CONFIG_LORA_STAR_MODEM_SF=8
+      - CONFIG_LORA_STAR_PAIRING_WINDOW_S=2
+      - CONFIG_LORA_STAR_ROLE_DUAL=y
+      - CONFIG_HWINFO=y

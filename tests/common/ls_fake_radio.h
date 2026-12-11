@@ -94,3 +94,10 @@ struct lora_modem_config ls_fake_radio_last_config(bool tx);
  * @return The frequency in Hz, 0 if none since ls_fake_radio_reset().
  */
 uint32_t ls_fake_radio_tx_frequency(void);
+
+/**
+ * @brief Get the spreading factor of the last frame sent.
+ *
+ * @return The spreading factor, 0 if none since ls_fake_radio_reset().
+ */
+uint8_t ls_fake_radio_tx_datarate(void);
