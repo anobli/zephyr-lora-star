@@ -27,32 +27,27 @@ int ls_mac_init(struct ls_ctx *ctx);
 /**
  * @brief Transmit a frame.
  *
- * @p key is always required — there is no implicit fallback key. Callers
- * that don't already have one in hand (e.g. @ref ls_send_async() with
- * @c key=NULL) resolve the destination's current session key first and fail
- * with -ENOTCONN if it has none.
+ * Completes the frame, then sends it at the spreading factor @c frame->sf:
  *
- * Behaviour depends on frame type:
+ * - NETID: that of this device's network; @ref LS_NETID_NONE in a PAIR_REQ.
+ * - FCNT: the one the caller set.  If it is 0 in a DATA, ACK, PAIR_ACCEPT or
+ *   JOIN_ACCEPT frame, the next value of @c ctx->fcnt (the first is 1).
+ * - Payload: encrypted with AES-128-CTR in DATA and ACK frames.
+ * - MIC: AES-CMAC of the header and payload, in all frames.
  *
- * - DATA / ACK: stamps FCNT from @p ctx->fcnt (pre-increment, so the first
- *   value sent is 1), encrypts the payload with AES-128-CTR, then
- *   authenticates the frame with AES-CMAC, both using @p key.
+ * The caller sets the other fields.  The time on air is counted in the duty
+ * cycle; whether the frame fits in it is for the caller to check.
  *
- * - PAIR_ACCEPT / JOIN_ACCEPT: stamps FCNT from @p ctx->fcnt
- *   (pre-increment), then signs the frame with AES-CMAC using @p key. No
- *   payload encryption.
- *
- * - PAIR_REQ / JOIN_REQ: leaves FCNT unchanged (caller sets it to 0), then
- *   signs the frame with AES-CMAC using @p key. No payload encryption.
- *
- * The SRC field is never modified; the caller must set it before this call.
  * Receiving is stopped for the transmission, and resumed after it if
  * wanted (see @ref ls_mac_rx_update()).  Call from the LoRa Star thread.
  *
  * @param ctx   LoRa Star context.
- * @param frame Frame to transmit.  Modified in place (FCNT, crypto).
- * @param key   Signing/encryption key; required, may not be NULL.
- * @return 0 on success, -EINVAL if @p key is NULL, negative errno on other failure.
+ * @param frame Frame to transmit.  Modified in place (NETID, FCNT, payload,
+ *              MIC).
+ * @param key   Key to encrypt and sign with.
+ * @return 0 on success, -ENODEV if @p ctx is NULL or has no radio, -EINVAL if
+ *         @p frame or @p key is NULL or the spreading factor is not valid,
+ *         -EIO if the crypto or the radio fails.
  */
 int ls_mac_send(struct ls_ctx *ctx, struct ls_frame *frame, const uint8_t *key);
 
@@ -99,13 +94,23 @@ int ls_mac_recv(struct ls_ctx *ctx);
 int ls_mac_rx_stop(struct ls_ctx *ctx);
 
 /**
- * @brief Compute on-air time for a frame of the given length.
+ * @brief Time on air of a frame this device sends, at the network's SF.
  *
  * @param ctx        LoRa Star context.
  * @param frame_len  Total frame length in bytes.
  * @return Time on air in milliseconds, rounded up.
  */
 uint32_t ls_mac_airtime_ms(struct ls_ctx *ctx, size_t frame_len);
+
+/**
+ * @brief ls_mac_airtime_ms() at a given spreading factor.
+ *
+ * @param ctx        LoRa Star context.
+ * @param sf         Spreading factor (see ls_radio_sf()).
+ * @param frame_len  Total frame length in bytes.
+ * @return Time on air in milliseconds, rounded up.
+ */
+uint32_t ls_mac_airtime_sf_ms(struct ls_ctx *ctx, uint8_t sf, size_t frame_len);
 
 /**
  * @brief Transmit bytes as they are, for testing.

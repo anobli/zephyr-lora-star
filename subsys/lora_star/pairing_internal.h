@@ -69,12 +69,14 @@ struct ls_pair_accept_payload {
 #define LS_PAIRING_SF 7
 
 /**
- * @brief Time a paired node may need to join and confirm at
- *        @ref LS_PAIRING_SF: a join and a confirmation uplink, each
- *        retried once (ms).
+ * @brief How long the coordinator listens at @ref LS_PAIRING_SF after its
+ *        window, for the node being paired.
  *
- * The coordinator listens at that SF this long after its window, for the
- * node being paired.
+ * Enough for the node to join (with the coordinator's processing,
+ * CONFIG_LORA_STAR_PAIRING_CRYPTO_GUARD_MS) and to send its confirmation
+ * uplink, each retried once.
+ *
+ * @return The time, in ms.
  */
 uint32_t ls_pairing_sf_margin_ms(void);
 
@@ -102,8 +104,18 @@ struct ls_coord_pairing_ctx {
 	uint8_t _priv_key[LS_PUBKEY_SIZE];
 	/** Its public key, sent in the PAIR_ACCEPT. */
 	uint8_t _pub_key[LS_PUBKEY_SIZE];
-	/* Uptime the window opened at: it stays open 2 windows at most. */
-	int64_t _opened_at;
+	/**
+	 * Uptime until which the coordinator listens at LS_PAIRING_SF, once a
+	 * node was sent the key: the end of the window plus
+	 * ls_pairing_sf_margin_ms().  The window then stays open for the node
+	 * to join, CONFIG_LORA_STAR_PAIRING_WINDOW_S longer, at the network's
+	 * spreading factor.
+	 */
+	int64_t _sf_end;
+	/** Hands @c _sf_end to the LoRa Star thread. */
+	struct k_work_delayable _sf_work;
+	/** Spreading factor of the PAIR_REQ, used for the PAIR_ACCEPT too. */
+	uint8_t _req_sf;
 	/** A node was sent the key: the window waits for it to join. */
 	bool _pending;
 	/** DevEUI of that node. */
@@ -149,8 +161,12 @@ int ls_pairing_coord_init(struct ls_ctx *ctx, struct ls_coord_pairing_ctx *pair_
  * and schedules the @c CONFIG_LORA_STAR_PAIRING_WINDOW_S auto-close timer.
  * One node is paired per window: once it was sent the network key, the
  * window answers only its PAIR_REQs (again, for its retries) and waits for
- * it to join, for one more window at least, two in all at most.  Until it
- * joins, its JoinCnt floor is waived: an erased node starts over at 1.
+ * it to join: at @ref LS_PAIRING_SF until the window and
+ * ls_pairing_sf_margin_ms() are over, then at the network's SF for one
+ * more window.  Until the window closes, a JoinCnt lower than its last one is
+ * accepted from it (see ls_pairing_floor_waived()).  The coordinator listens at @ref LS_PAIRING_SF
+ * only while the window is open: it does not hear the network's other
+ * nodes meanwhile.
  * The window closes once it joined and used its new session, when the
  * timer fires, or on @ref ls_pairing_coord_stop(); @p cb is then called,
  * from the LoRa Star thread, with the outcome.  Call

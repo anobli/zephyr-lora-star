@@ -12,6 +12,7 @@
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
 #include <zephyr/random/random.h>
+#include <zephyr/sys/byteorder.h>
 
 #include <lora_star/lora_star.h>
 #include <lora_star/join.h>
@@ -193,7 +194,8 @@ uint32_t ls_pairing_sf_margin_ms(void)
 	uint32_t backoff = 2U * CONFIG_LORA_STAR_TX_RETRY_BACKOFF_MS;
 	uint32_t join = ls_pairing_sf_airtime_ms(LS_JOIN_REQ_PAYLOAD_SIZE, false) +
 			ls_pairing_sf_airtime_ms(LS_JOIN_ACCEPT_PAYLOAD_SIZE, true) +
-			CONFIG_LORA_STAR_ACK_GUARD_MS + backoff;
+			CONFIG_LORA_STAR_ACK_GUARD_MS + CONFIG_LORA_STAR_PAIRING_CRYPTO_GUARD_MS +
+			backoff;
 	uint32_t confirm = ls_pairing_sf_airtime_ms(0, false) +
 			   ls_pairing_sf_airtime_ms(LS_MAX_PAYLOAD_SIZE, true) +
 			   CONFIG_LORA_STAR_ACK_GUARD_MS + LS_DATA_ACK_PROC_GUARD_MS + backoff;
@@ -220,6 +222,43 @@ static struct {
 /* PAIR_ACCEPTs sent again for the retries of the node being paired. */
 #define PAIRING_MAX_RESENDS 8
 
+/* The pairing SF is over: receive at the network's SF. */
+static void ls_pairing_sf_end_call(struct ls_ctx *ctx, void *arg)
+{
+	ARG_UNUSED(arg);
+	(void)ls_mac_rx_update(ctx);
+}
+
+/* The radio is restarted from the LoRa Star thread, which owns it. */
+static void ls_pairing_sf_timer_cb(struct k_timer *timer)
+{
+	struct ls_ctx *ctx = k_timer_user_data_get(timer);
+
+	if (ls_post_call(ctx, ls_pairing_sf_end_call, NULL) < 0) {
+		/* Event queue full: try again shortly. */
+		k_timer_start(timer, K_MSEC(1), K_NO_WAIT);
+	}
+}
+
+static K_TIMER_DEFINE(pairing_sf_timer, ls_pairing_sf_timer_cb, NULL);
+
+/*
+ * The coordinator listens at the pairing SF until this uptime (ms), e.g.
+ * the end of the window; 0 or a time in the past ends it now.
+ */
+static void ls_pairing_sf_until_set(struct ls_ctx *ctx, int64_t until)
+{
+	int64_t left = until - k_uptime_get();
+
+	ctx->_pairing_sf_until = until;
+	if (left > 0) {
+		k_timer_user_data_set(&pairing_sf_timer, ctx);
+		k_timer_start(&pairing_sf_timer, K_MSEC(left), K_NO_WAIT);
+	} else {
+		k_timer_stop(&pairing_sf_timer);
+	}
+}
+
 /*
  * Close the window and report its outcome, with the DevEUI of the node the
  * network key was sent to, if any.  The callback is detached before it
@@ -235,6 +274,8 @@ static void ls_pairing_close_window(struct ls_coord_pairing_ctx *pair_ctx, int r
 	memcpy(dev_eui, pair_ctx->_dev_eui, sizeof(dev_eui));
 	ls_unregister_frame_cb(pair_ctx->_ctx, pair_ctx->_pair_req_hdl);
 	memset(&pair_watch, 0, sizeof(pair_watch));
+	/* The network's SF again, at once. */
+	ls_pairing_sf_until_set(pair_ctx->_ctx, 0);
 	pair_ctx->_pair_req_hdl = NULL;
 	pair_ctx->_pairing_open = false;
 	pair_ctx->_pending = false;
@@ -286,6 +327,14 @@ void ls_pairing_session_used(uint16_t short_addr, const struct ls_session *sessi
 /* Send the PAIR_ACCEPT the window holds for the node being paired. */
 static int ls_pairing_send_accept(struct ls_ctx *ctx, struct ls_coord_pairing_ctx *pair_ctx)
 {
+	/* From the end of the frame: the node counts from its reception. */
+	int64_t left = pair_ctx->_sf_end - k_uptime_get() -
+		       ls_mac_airtime_sf_ms(ctx, pair_ctx->_req_sf,
+					    LS_FRAME_SIZE(LS_PAIR_ACCEPT_PAYLOAD_SIZE));
+
+	/* Less, rather than more: the node leaves the pairing SF early. */
+	sys_put_le16((uint16_t)CLAMP(left, 0, UINT16_MAX), pair_ctx->_accept.sf_left_ms);
+
 	/*
 	 * Signed with the ephemeral pairing key.  The node verifies this MIC
 	 * using the same derived key, which authenticates the coordinator and
@@ -298,6 +347,8 @@ static int ls_pairing_send_accept(struct ls_ctx *ctx, struct ls_coord_pairing_ct
 					  .payload = (const uint8_t *)&pair_ctx->_accept,
 					  .payload_len = LS_PAIR_ACCEPT_PAYLOAD_SIZE,
 					  .key = pair_ctx->_accept_key,
+					  /* The node listens at the SF it sent at. */
+					  .sf = pair_ctx->_req_sf,
 				  });
 }
 
@@ -308,9 +359,21 @@ static void ls_pairing_timeout_call(struct ls_ctx *ctx, void *arg)
 
 	ARG_UNUSED(ctx);
 
+	int64_t late_end;
+
 	/* Closed meanwhile, or closed and opened again (its timer runs). */
 	if (!pair_ctx->_pairing_open ||
 	    k_work_delayable_remaining_get(&pair_ctx->_close_work) != 0) {
+		return;
+	}
+
+	/*
+	 * The node sent the key may still join: at the pairing SF until its
+	 * end, then at the network's for one more window.
+	 */
+	late_end = pair_ctx->_sf_end + MSEC_PER_SEC * CONFIG_LORA_STAR_PAIRING_WINDOW_S;
+	if (pair_ctx->_pending && k_uptime_get() < late_end) {
+		k_work_reschedule(&pair_ctx->_close_work, K_MSEC(late_end - k_uptime_get()));
 		return;
 	}
 
@@ -386,6 +449,7 @@ static int ls_pairing_pair_req_cb(struct ls_ctx *ctx, struct ls_frame *frame, vo
 				return 0;
 			}
 			pair_ctx->_resends++;
+			pair_ctx->_req_sf = frame->sf;
 			ret = ls_pairing_send_accept(ctx, pair_ctx);
 			if (ret < 0) {
 				LOG_ERR("PAIR_ACCEPT enqueue failed");
@@ -441,6 +505,7 @@ static int ls_pairing_pair_req_cb(struct ls_ctx *ctx, struct ls_frame *frame, vo
 	memcpy(pair_ctx->_req_pub, jr->node_pub_key, LS_PUBKEY_SIZE);
 	memcpy(pair_ctx->_req_nonce, jr->nonce, LS_NONCE_SIZE);
 	pair_ctx->_resends = 0;
+	pair_ctx->_req_sf = frame->sf;
 
 	ret = ls_pairing_send_accept(ctx, pair_ctx);
 	if (ret < 0) {
@@ -448,23 +513,15 @@ static int ls_pairing_pair_req_cb(struct ls_ctx *ctx, struct ls_frame *frame, vo
 		LOG_ERR("PAIR_ACCEPT enqueue failed");
 	}
 
+	/* The window then waits for it to join (ls_pairing_timeout_call()). */
 	if (!pair_ctx->_pending) {
-		int64_t left_ms = pair_ctx->_opened_at +
-				  2 * MSEC_PER_SEC * CONFIG_LORA_STAR_PAIRING_WINDOW_S -
-				  k_uptime_get();
-		int64_t wait_ms =
-			MIN(left_ms, (int64_t)MSEC_PER_SEC * CONFIG_LORA_STAR_PAIRING_WINDOW_S);
-
 		pair_ctx->_pending = true;
 		memcpy(pair_ctx->_dev_eui, jr->dev_eui, LS_DEV_EUI_SIZE);
 		memset(&pair_watch, 0, sizeof(pair_watch));
 		pair_watch.pair_ctx = pair_ctx;
-
-		/* A window at least for it to join; two windows in all at most. */
-		if (wait_ms >
-		    k_ticks_to_ms_floor64(k_work_delayable_remaining_get(&pair_ctx->_close_work))) {
-			k_work_reschedule(&pair_ctx->_close_work, K_MSEC(MAX(wait_ms, 0)));
-		}
+	}
+	if (ret < 0) {
+		return ret;
 	}
 
 	LOG_INF("Network key sent to %02x%02x%02x%02x%02x%02x%02x%02x", jr->dev_eui[0],
@@ -474,12 +531,40 @@ static int ls_pairing_pair_req_cb(struct ls_ctx *ctx, struct ls_frame *frame, vo
 	return 0;
 }
 
+/* The coordinator listens at the pairing SF until the window's end (LoRa Star thread). */
+static void ls_pairing_sf_start_call(struct ls_ctx *ctx, void *arg)
+{
+	struct ls_coord_pairing_ctx *pair_ctx = arg;
+
+	/* Closed meanwhile (from its callback, say): not any more. */
+	if (pair_ctx->_pairing_open) {
+		ls_pairing_sf_until_set(ctx, pair_ctx->_sf_end);
+	}
+}
+
+/*
+ * Posted, not waited for: the start may come from the system work queue
+ * (pairing button), which the radio driver needs while the LoRa Star
+ * thread transmits.
+ */
+static void ls_pairing_sf_work_handler(struct k_work *work)
+{
+	struct ls_coord_pairing_ctx *pair_ctx =
+		CONTAINER_OF(work, struct ls_coord_pairing_ctx, _sf_work.work);
+
+	if (ls_post_call(pair_ctx->_ctx, ls_pairing_sf_start_call, pair_ctx) < 0) {
+		/* Event queue full: try again shortly. */
+		k_work_schedule(&pair_ctx->_sf_work, K_MSEC(10));
+	}
+}
+
 int ls_pairing_coord_init(struct ls_ctx *ctx, struct ls_coord_pairing_ctx *pair_ctx)
 {
 	memset(pair_ctx, 0, sizeof(*pair_ctx));
 	pair_ctx->_ctx = ctx;
 
 	k_work_init_delayable(&pair_ctx->_close_work, ls_pairing_close_work_handler);
+	k_work_init_delayable(&pair_ctx->_sf_work, ls_pairing_sf_work_handler);
 
 	return 0;
 }
@@ -514,9 +599,13 @@ int ls_pairing_coord_start(struct ls_coord_pairing_ctx *pair_ctx, ls_pairing_cb 
 	pair_ctx->_cb = cb;
 	pair_ctx->_cb_ud = user_data;
 	pair_ctx->_pending = false;
-	pair_ctx->_opened_at = k_uptime_get();
+	pair_ctx->_sf_end = k_uptime_get() + MSEC_PER_SEC * CONFIG_LORA_STAR_PAIRING_WINDOW_S +
+			    ls_pairing_sf_margin_ms();
 	pair_ctx->_pairing_open = true;
 	k_work_schedule(&pair_ctx->_close_work, K_SECONDS(CONFIG_LORA_STAR_PAIRING_WINDOW_S));
+
+	/* Last: listening at the pairing SF is undone only by a close. */
+	k_work_reschedule(&pair_ctx->_sf_work, K_NO_WAIT);
 
 	LOG_INF("Pairing window open (%d s)", CONFIG_LORA_STAR_PAIRING_WINDOW_S);
 	return 0;
@@ -642,6 +731,10 @@ static int ls_pairing_pair_accept_cb(struct ls_ctx *ctx, struct ls_frame *frame,
 	ls_set_network_key(ctx, network_key);
 	memset(network_key, 0, sizeof(network_key));
 
+	/* Its join, and confirmation, at the pairing SF until then. */
+	ctx->_pairing_sf_send_until = (frame->rx_time != 0 ? frame->rx_time : k_uptime_get()) +
+				      sys_get_le16(ja->sf_left_ms);
+
 	LOG_INF("Paired — network key received");
 	return 0;
 
@@ -700,7 +793,6 @@ int ls_pairing_node_start(struct ls_ctx *ctx, struct ls_node_pairing_ctx *pair_c
 {
 	struct ls_pair_req_payload jr;
 	uint8_t jr_key[LS_NETWORK_KEY_SIZE];
-	uint32_t window_ms;
 	int ret;
 
 	if (ctx == NULL || pair_ctx == NULL) {
@@ -737,17 +829,14 @@ int ls_pairing_node_start(struct ls_ctx *ctx, struct ls_node_pairing_ctx *pair_c
 	ls_pairing_pair_req_mic_key(pair_ctx->dev_eui, jr_key);
 
 	/*
-	 * RX window: coordinator ECDH processing + PAIR_ACCEPT airtime + guard.
-	 * The thread uses this as the per-attempt timeout (retried up to
-	 * CONFIG_LORA_STAR_TX_MAX_RETRIES times).
+	 * RX window, of each attempt (retried up to
+	 * CONFIG_LORA_STAR_TX_MAX_RETRIES times): PAIR_ACCEPT airtime at the
+	 * pairing SF + guard + coordinator ECDH processing.
 	 *
 	 * Sign with the DevEUI-based MIC key.  Both sides derive the same key
 	 * from the public DevEUI; this provides frame integrity without a
 	 * pre-shared secret.
 	 */
-	window_ms = ls_mac_airtime_ms(ctx, LS_FRAME_SIZE(LS_PAIR_ACCEPT_PAYLOAD_SIZE)) +
-		    CONFIG_LORA_STAR_ACK_GUARD_MS + CONFIG_LORA_STAR_PAIRING_CRYPTO_GUARD_MS;
-
 	ret = ls_send_async(ctx, &(struct ls_send_req){
 					 .type = LS_TYPE_PAIR_REQ,
 					 .src = LS_BCAST_ADDR,
@@ -757,7 +846,10 @@ int ls_pairing_node_start(struct ls_ctx *ctx, struct ls_node_pairing_ctx *pair_c
 					 .key = jr_key,
 					 .resp_type = LS_TYPE_PAIR_ACCEPT,
 					 .resp_src = LS_COORD_ADDR,
-					 .timeout_ms = window_ms,
+					 .resp_len = LS_PAIR_ACCEPT_PAYLOAD_SIZE,
+					 .guard_ms = CONFIG_LORA_STAR_PAIRING_CRYPTO_GUARD_MS,
+					 /* Close by: the coordinator listens at the pairing SF. */
+					 .sf = LS_PAIRING_SF,
 					 .resp_cb = ls_pairing_pair_accept_cb,
 					 .done_cb = ls_pairing_node_on_done,
 					 .user_data = pair_ctx,

@@ -52,9 +52,10 @@
  * Called from the LoRa Star thread context.
  *
  * @param ctx       LoRa Star context.
- * @param result    0 on success, -ETIMEDOUT if all retries were exhausted,
+ * @param result    0 on success, -ETIMEDOUT if no attempt got an answer,
  *                  -EAGAIN if a JOIN_REQ did not fit in the duty cycle,
- *                  another negative errno on hard failure.
+ *                  -ECANCELED if a pairing replaced this join, another
+ *                  negative errno on other failures.
  * @param user_data Opaque pointer supplied to @ref ls_join_start().
  */
 typedef void (*ls_join_done_cb)(struct ls_ctx *ctx, int result, void *user_data);

@@ -78,6 +78,15 @@ uint16_t ls_get_network_id(struct ls_ctx *ctx);
 typedef int (*ls_resp_cb)(struct ls_ctx *ctx, struct ls_frame *frame, void *user_data);
 
 /**
+ * @brief Value of @c ls_send_req::sf for the join and the confirmation that
+ *        follow a pairing.
+ *
+ * Each attempt is sent at LS_PAIRING_SF while the coordinator listens at it
+ * (its PAIR_ACCEPT says until when), at CONFIG_LORA_STAR_MODEM_SF after.
+ */
+#define LS_SF_PAIRING_WINDOW 0xFF
+
+/**
  * @brief A frame to send, for @ref ls_send_async().
  *
  * Unset fields are 0 / NULL: build it with designated initialisers.
@@ -113,8 +122,25 @@ struct ls_send_req {
 	enum ls_frame_type resp_type;
 	/** Source of the expected response; @ref LS_BCAST_ADDR matches any. */
 	uint16_t resp_src;
-	/** Response window of each attempt (ms); 0 computes it from airtime. */
+	/**
+	 * Response window of each attempt (ms); 0 computes it from airtime,
+	 * at the SF of the attempt: see @c resp_len and @c guard_ms.
+	 */
 	uint32_t timeout_ms;
+	/**
+	 * For a computed window (@c timeout_ms 0): payload length of the
+	 * response, the window then being its time on air plus
+	 * CONFIG_LORA_STAR_ACK_GUARD_MS plus @c guard_ms.  0 for an ACK,
+	 * which may carry a downlink to a node.
+	 */
+	size_t resp_len;
+	/** Added to a window computed from @c resp_len (ms). */
+	uint32_t guard_ms;
+	/**
+	 * Spreading factor: 0 for CONFIG_LORA_STAR_MODEM_SF, 7 to 12, or
+	 * @ref LS_SF_PAIRING_WINDOW.
+	 */
+	uint8_t sf;
 	/**
 	 * Checks a frame that may be the response; NULL accepts the first
 	 * frame of type @c resp_type from @c resp_src.  Only DATA and ACK
@@ -190,6 +216,31 @@ int ls_send_async(struct ls_ctx *ctx, const struct ls_send_req *req);
  * @return Window, in milliseconds.
  */
 uint32_t ls_resp_window_ms(struct ls_ctx *ctx, size_t sent_len, size_t resp_len);
+
+/**
+ * @brief ls_resp_window_ms() at a given spreading factor.
+ *
+ * @param ctx       LoRa Star context.
+ * @param sf        Spreading factor of both frames (see ls_radio_sf()).
+ * @param sent_len  Payload length of the request.
+ * @param resp_len  Payload length of the response, at most.
+ * @return Window, in milliseconds.
+ */
+uint32_t ls_resp_window_sf_ms(struct ls_ctx *ctx, uint8_t sf, size_t sent_len, size_t resp_len);
+
+/**
+ * @brief Spreading factor to send a frame at now.
+ *
+ * For @c LS_SF_PAIRING_WINDOW: LS_PAIRING_SF if the whole frame can be sent
+ * while the coordinator still listens at it, else CONFIG_LORA_STAR_MODEM_SF.
+ *
+ * @param ctx        LoRa Star context.
+ * @param frame_sf   7 to 12, 0 for the network's, or
+ *                   @ref LS_SF_PAIRING_WINDOW.
+ * @param frame_len  Total frame length in bytes.
+ * @return The spreading factor, 7 to 12.
+ */
+uint8_t ls_frame_sf(struct ls_ctx *ctx, uint8_t frame_sf, size_t frame_len);
 
 /**
  * @brief Turn the ACKs of received DATA on or off, to test a sender's

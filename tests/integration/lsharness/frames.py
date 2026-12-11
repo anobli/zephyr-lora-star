@@ -45,7 +45,9 @@ PUBKEY_SIZE = 32
 NONCE_SIZE = 4
 NETWORK_KEY_SIZE = 16
 PAIR_REQ_PAYLOAD = DEV_EUI_SIZE + PUBKEY_SIZE + NONCE_SIZE
-PAIR_ACCEPT_PAYLOAD = PUBKEY_SIZE + NETWORK_KEY_SIZE
+# The coordinator's public key, the network key (encrypted), the time left at
+# the pairing SF (ms, LE16).
+PAIR_ACCEPT_PAYLOAD = PUBKEY_SIZE + NETWORK_KEY_SIZE + 2
 
 
 @dataclass
@@ -162,7 +164,8 @@ class PairingNode:
 
         if frame.type != PAIR_ACCEPT or len(frame.payload) != PAIR_ACCEPT_PAYLOAD:
             return None
-        coord_pub, enc = frame.payload[:PUBKEY_SIZE], frame.payload[PUBKEY_SIZE:]
+        coord_pub = frame.payload[:PUBKEY_SIZE]
+        enc = frame.payload[PUBKEY_SIZE : PUBKEY_SIZE + NETWORK_KEY_SIZE]
         shared = self._priv.exchange(X25519PublicKey.from_public_bytes(coord_pub))
         key = hkdf(shared, self.eui + self.nonce)
         if mic(key, frame.content) != frame.mic:

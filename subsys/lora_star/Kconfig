@@ -98,10 +98,12 @@ config LORA_STAR_PAIRING_CRYPTO_GUARD_MS
 	default 1000
 	help
 	  After transmitting a PAIR_REQ the node waits for a PAIR_ACCEPT for
-	  airtime(PAIR_ACCEPT) + ACK_GUARD_MS + this value.  The extra guard
-	  covers the coordinator's ECDH key agreement computation, which takes
-	  200-500 ms in software on a typical Cortex-M MCU.  Increase if pairing
-	  consistently times out on slow hardware.
+	  airtime(PAIR_ACCEPT) + ACK_GUARD_MS + this value, at the pairing SF
+	  (7).  The extra guard covers the coordinator's ECDH key agreement
+	  computation, which takes 200-500 ms in software on a typical
+	  Cortex-M MCU.  The join that follows pairing, at the same SF, waits
+	  for its JOIN_ACCEPT as long (key derivation, flash write).  Increase
+	  if pairing consistently times out on slow hardware.
 
 config LORA_STAR_PAIRING_BUTTON
 	bool "GPIO-triggered pairing button"

@@ -20,6 +20,7 @@ void ls_frame_init(struct ls_frame *frame)
 {
 	memset(frame->buf, 0, sizeof(struct ls_frame_hdr));
 	frame->payload_len = 0;
+	frame->sf = 0;
 }
 
 void ls_frame_build(struct ls_frame *frame, enum ls_frame_type type, uint16_t src, uint16_t dst,

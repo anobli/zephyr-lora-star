@@ -261,6 +261,20 @@ struct ls_ctx {
 	bool _rx_coord;
 	/** A request waits for its response: receive. */
 	bool _rx_listen;
+	/** SF of the request's response, when _rx_listen. */
+	uint8_t _rx_listen_sf;
+	/** SF the radio receives at, when _rx_on. */
+	uint8_t _rx_sf;
+	/**
+	 * Until when (k_uptime_get()) the coordinator listens at
+	 * LS_PAIRING_SF, for its pairing.  LoRa Star thread only.
+	 */
+	int64_t _pairing_sf_until;
+	/**
+	 * Until when a node sends its frames of LS_SF_PAIRING_WINDOW
+	 * at LS_PAIRING_SF, as its PAIR_ACCEPT said.  LoRa Star thread only.
+	 */
+	int64_t _pairing_sf_send_until;
 	/**
 	 * MICs of the node's last DATA frames sent: a SESSION_UNKNOWN names
 	 * one of them (see ls_sent_mic_take()).

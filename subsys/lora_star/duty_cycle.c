@@ -223,11 +223,12 @@ static enum ls_dc_band ls_dc_tx_band(struct ls_ctx *ctx)
  * coordinator's own frames leave its reserve free, a node's leave room
  * for one ACK it may owe; notices also stay within their cap.
  */
-uint32_t ls_dc_frame_wait_ms(struct ls_ctx *ctx, enum ls_frame_type type, size_t frame_len)
+uint32_t ls_dc_frame_wait_ms(struct ls_ctx *ctx, enum ls_frame_type type, uint8_t sf,
+			     size_t frame_len)
 {
 	enum dc_class class = ls_dc_class_of(type);
 	enum ls_dc_band band = ls_dc_tx_band(ctx);
-	uint32_t need = ls_mac_airtime_ms(ctx, frame_len);
+	uint32_t need = ls_mac_airtime_sf_ms(ctx, sf, frame_len);
 	uint32_t floor = 0;
 	int64_t now = k_uptime_get();
 	uint32_t wait;
@@ -257,11 +258,11 @@ uint32_t ls_dc_frame_wait_ms(struct ls_ctx *ctx, enum ls_frame_type type, size_t
 	return wait;
 }
 
-/* The frame fits in the duty cycle now (always, without enforcement). */
-bool ls_dc_fits(struct ls_ctx *ctx, enum ls_frame_type type, size_t frame_len)
+/* The frame, sent at sf, fits in the duty cycle now (always, without enforcement). */
+bool ls_dc_fits(struct ls_ctx *ctx, enum ls_frame_type type, uint8_t sf, size_t frame_len)
 {
 	if (!IS_ENABLED(CONFIG_LORA_STAR_DUTY_CYCLE) ||
-	    ls_dc_frame_wait_ms(ctx, type, frame_len) == 0) {
+	    ls_dc_frame_wait_ms(ctx, type, sf, frame_len) == 0) {
 		return true;
 	}
 	LS_STAT_INC(ctx, tx_dc_refused);
@@ -425,7 +426,7 @@ static int ls_dc_wait_fn(struct ls_ctx *ctx, void *arg)
 {
 	struct dc_wait_arg *a = arg;
 
-	a->wait_ms = ls_dc_frame_wait_ms(ctx, LS_TYPE_DATA, LS_FRAME_SIZE(a->len));
+	a->wait_ms = ls_dc_frame_wait_ms(ctx, LS_TYPE_DATA, 0, LS_FRAME_SIZE(a->len));
 	return 0;
 }
 

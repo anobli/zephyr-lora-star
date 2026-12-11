@@ -26,9 +26,8 @@ size_t ls_frame_size(size_t payload_len);
 /**
  * @brief Initialise a frame.
  *
- * Resets @p payload_len and the header to zero (NETID @ref LS_NETID_NONE).
- * The embedded buffer is ready for use
- * immediately via the typed accessors.
+ * Sets the header, the payload length and the spreading factor to zero (NETID
+ * @ref LS_NETID_NONE).  The fields can then be set in any order.
  * @param frame Pointer to the frame to initialise.
  */
 void ls_frame_init(struct ls_frame *frame);

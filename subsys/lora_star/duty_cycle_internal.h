@@ -159,11 +159,13 @@ void ls_dc_init(struct ls_ctx *ctx);
  *
  * @param ctx        LoRa Star context.
  * @param type       Type of the frame.
+ * @param sf         SF it is sent at; 0 for CONFIG_LORA_STAR_MODEM_SF.
  * @param frame_len  Length of the whole frame, in bytes.
  * @return The wait in ms, 0 if the frame fits now, UINT32_MAX if it never
  *         does.
  */
-uint32_t ls_dc_frame_wait_ms(struct ls_ctx *ctx, enum ls_frame_type type, size_t frame_len);
+uint32_t ls_dc_frame_wait_ms(struct ls_ctx *ctx, enum ls_frame_type type, uint8_t sf,
+			     size_t frame_len);
 
 /**
  * @brief May this device send a frame now?
@@ -172,10 +174,11 @@ uint32_t ls_dc_frame_wait_ms(struct ls_ctx *ctx, enum ls_frame_type type, size_t
  *
  * @param ctx        LoRa Star context.
  * @param type       Type of the frame.
+ * @param sf         SF it is sent at; 0 for CONFIG_LORA_STAR_MODEM_SF.
  * @param frame_len  Length of the whole frame, in bytes.
  * @return true if it fits, or without @c CONFIG_LORA_STAR_DUTY_CYCLE.
  */
-bool ls_dc_fits(struct ls_ctx *ctx, enum ls_frame_type type, size_t frame_len);
+bool ls_dc_fits(struct ls_ctx *ctx, enum ls_frame_type type, uint8_t sf, size_t frame_len);
 
 /**
  * @brief Compute the level, and tell the watchers if it changed.

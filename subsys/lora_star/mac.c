@@ -7,12 +7,15 @@
 
 #include <zephyr/kernel.h>
 
+#include <lora_star/pairing.h>
+
 #include "crypto.h"
 #include "duty_cycle_internal.h"
 #include "event.h"
 #include "frame_internal.h"
 #include "lora_star_internal.h"
 #include "mac.h"
+#include "pairing_internal.h"
 #include "radio.h"
 
 #include <zephyr/logging/log.h>
@@ -27,6 +30,21 @@ static void ls_mac_recv_cb(const struct device *dev, uint8_t *data, uint16_t siz
 			   int8_t snr, void *user_data);
 
 /*
+ * SF to receive at: a request's response at its SF; else the coordinator
+ * at the pairing SF while it pairs, the network's otherwise.
+ */
+static uint8_t ls_mac_rx_sf(struct ls_ctx *ctx)
+{
+	if (ctx->_rx_listen) {
+		return ctx->_rx_listen_sf;
+	}
+	if (ls_is_coordinator(ctx) && k_uptime_get() < ctx->_pairing_sf_until) {
+		return LS_PAIRING_SF;
+	}
+	return CONFIG_LORA_STAR_MODEM_SF;
+}
+
+/*
  * Start or stop receiving, unless the radio already does.  The radio
  * refuses to be reconfigured, or started again, while it receives (SX12xx:
  * -EBUSY), so the state is tracked here.  A failed stop still counts as
@@ -34,16 +52,24 @@ static void ls_mac_recv_cb(const struct device *dev, uint8_t *data, uint16_t siz
  */
 static int ls_mac_rx_set(struct ls_ctx *ctx, bool on)
 {
+	uint8_t sf = ls_mac_rx_sf(ctx);
 	int ret;
 
-	/* Receiving, but for another role (frequency): start again. */
-	if (ctx->_rx_on == on && (!on || ctx->_rx_coord == ls_is_coordinator(ctx))) {
+	/* Receiving, but for another role (frequency) or at another SF: start again. */
+	if (ctx->_rx_on == on &&
+	    (!on || (ctx->_rx_coord == ls_is_coordinator(ctx) && ctx->_rx_sf == sf))) {
 		return 0;
 	}
 
 	if (on) {
+		if (ctx->_rx_on) {
+			ctx->_rx_on = false;
+			(void)ls_radio_rx_stop(ctx->radio_dev);
+		}
 		ls_radio_set_coordinator(ls_is_coordinator(ctx));
-		ret = ls_radio_rx_start(ctx->radio_dev, ls_mac_recv_cb, ctx);
+		/* Before: what it receives is at this SF. */
+		ctx->_rx_sf = sf;
+		ret = ls_radio_rx_start(ctx->radio_dev, sf, ls_mac_recv_cb, ctx);
 		if (ret == 0) {
 			ctx->_rx_on = true;
 			ctx->_rx_coord = ls_is_coordinator(ctx);
@@ -66,8 +92,8 @@ int ls_mac_rx_update(struct ls_ctx *ctx)
 	return ret;
 }
 
-/* Transmit with RX stopped, then receive again if wanted. */
-static int ls_mac_radio_tx(struct ls_ctx *ctx, uint8_t *buf, size_t len, bool notice)
+/* Transmit at sf with RX stopped, then receive again if wanted. */
+static int ls_mac_radio_tx(struct ls_ctx *ctx, uint8_t *buf, size_t len, uint8_t sf, bool notice)
 {
 	bool coord = ls_is_coordinator(ctx);
 	/* Before the send, which blocks for the airtime. */
@@ -83,10 +109,10 @@ static int ls_mac_radio_tx(struct ls_ctx *ctx, uint8_t *buf, size_t len, bool no
 	(void)ls_radio_rx_stop(ctx->radio_dev);
 
 	ls_radio_set_coordinator(coord);
-	ret = ls_radio_tx(ctx->radio_dev, buf, len, &on_air);
+	ret = ls_radio_tx(ctx->radio_dev, buf, len, sf, &on_air);
 	/* Counted if it may have gone on air, even on error. */
 	if (on_air) {
-		uint32_t air = ls_mac_airtime_ms(ctx, len);
+		uint32_t air = ls_mac_airtime_sf_ms(ctx, sf, len);
 
 		ls_dc_record(&ctx->_dc, ls_dc_band_of(ls_radio_tx_frequency(coord)), air, start);
 		if (notice) {
@@ -118,6 +144,11 @@ int ls_mac_send(struct ls_ctx *ctx, struct ls_frame *frame, const uint8_t *key)
 	}
 
 	if (key == NULL) {
+		return -EINVAL;
+	}
+
+	/* Chosen by now (LS_SF_PAIRING_WINDOW is the request's). */
+	if (frame->sf != 0 && (frame->sf < 7 || frame->sf > 12)) {
 		return -EINVAL;
 	}
 
@@ -157,7 +188,7 @@ int ls_mac_send(struct ls_ctx *ctx, struct ls_frame *frame, const uint8_t *key)
 		}
 	}
 
-	return ls_mac_radio_tx(ctx, frame->buf, LS_FRAME_SIZE(frame->payload_len),
+	return ls_mac_radio_tx(ctx, frame->buf, LS_FRAME_SIZE(frame->payload_len), frame->sf,
 			       type == LS_TYPE_SESSION_UNKNOWN || type == LS_TYPE_COORD_HELLO);
 }
 
@@ -178,7 +209,8 @@ int ls_mac_send_raw(struct ls_ctx *ctx, const uint8_t *data, size_t len)
 	/* The radio API takes a non-const buffer. */
 	memcpy(buf, data, len);
 
-	return ls_mac_radio_tx(ctx, buf, len, false);
+	/* At the network's SF. */
+	return ls_mac_radio_tx(ctx, buf, len, 0, false);
 }
 
 /* Receive monitor: sees every frame the radio delivers, before any check. */
@@ -264,6 +296,8 @@ static void ls_mac_recv_cb(const struct device *dev, uint8_t *data, uint16_t siz
 
 	ls_frame_init(&ev.rx);
 	ev.type = LS_EVENT_RX;
+	/* What the radio was started at for this reception. */
+	ev.rx.sf = ctx->_rx_sf;
 	ev.rx.rssi = rssi;
 	ev.rx.rx_time = k_uptime_get();
 	ev.rx.payload_len = size - LS_OVERHEAD_SIZE;
@@ -297,4 +331,10 @@ int ls_mac_rx_stop(struct ls_ctx *ctx)
 uint32_t ls_mac_airtime_ms(struct ls_ctx *ctx, size_t frame_len)
 {
 	return ls_radio_airtime_ms(ctx->radio_dev, frame_len);
+}
+
+uint32_t ls_mac_airtime_sf_ms(struct ls_ctx *ctx, uint8_t sf, size_t frame_len)
+{
+	ARG_UNUSED(ctx);
+	return ls_radio_airtime_sf_ms(sf, frame_len);
 }

@@ -21,7 +21,6 @@
 #include "event.h"
 #include "join_internal.h"
 #include "lora_star_internal.h"
-#include "mac.h"
 #include "pairing_internal.h"
 #include "storage.h"
 
@@ -193,14 +192,17 @@ accept:
 	 * verifying this MIC with its own independently-derived copy of that
 	 * key is mutual confirmation, no third message needed.
 	 */
-	ret = ls_send_async(ctx, &(struct ls_send_req){
-					 .type = LS_TYPE_JOIN_ACCEPT,
-					 .src = LS_COORD_ADDR,
-					 .dst = LS_BCAST_ADDR,
-					 .payload = (const uint8_t *)&ra,
-					 .payload_len = LS_JOIN_ACCEPT_PAYLOAD_SIZE,
-					 .key = session_key,
-				 });
+	ret = ls_send_async(
+		ctx, &(struct ls_send_req){
+			     .type = LS_TYPE_JOIN_ACCEPT,
+			     .src = LS_COORD_ADDR,
+			     .dst = LS_BCAST_ADDR,
+			     .payload = (const uint8_t *)&ra,
+			     .payload_len = LS_JOIN_ACCEPT_PAYLOAD_SIZE,
+			     .key = session_key,
+			     /* The node listens at the SF it sent at (the pairing's, after one). */
+			     .sf = frame->sf,
+		     });
 	memset(session_key, 0, sizeof(session_key));
 	if (ret < 0) {
 		LOG_ERR("JOIN_ACCEPT enqueue failed");
@@ -378,8 +380,19 @@ static void ls_join_pair_confirm_send(struct ls_ctx *ctx, bool again)
 		k_work_reschedule(&pair_confirm_work, K_NO_WAIT);
 		return;
 	}
-	ret = ls_send_data_ack_async(ctx, LS_COORD_ADDR, NULL, 0, ls_join_pair_confirm_done,
-				     pair_confirm_retried ? UINT_TO_POINTER(1) : NULL);
+	ret = ls_send_async(ctx,
+			    &(struct ls_send_req){
+				    .type = LS_TYPE_DATA,
+				    .flags = LS_FLAG_ACK_REQ,
+				    .src = ctx->own_addr,
+				    .dst = LS_COORD_ADDR,
+				    .resp_type = LS_TYPE_ACK,
+				    .resp_src = LS_COORD_ADDR,
+				    /* While the coordinator listens at the pairing SF. */
+				    .sf = LS_SF_PAIRING_WINDOW,
+				    .done_cb = ls_join_pair_confirm_done,
+				    .user_data = pair_confirm_retried ? UINT_TO_POINTER(1) : NULL,
+			    });
 	pair_confirm_retried = true;
 	if (ret < 0) {
 		LOG_WRN("Pairing confirmation not sent: %d", ret);
@@ -397,13 +410,33 @@ static void ls_join_pair_join_done(struct ls_ctx *ctx, int ret, void *user_data)
 	ls_join_pair_confirm_send(ctx, false);
 }
 
+/* The coordinator's processing of the join after a pairing (see ls_join_start_common()). */
+#ifdef CONFIG_LORA_STAR_PAIRING_CRYPTO_GUARD_MS
+#define PAIR_JOIN_GUARD_MS CONFIG_LORA_STAR_PAIRING_CRYPTO_GUARD_MS
+#else
+#define PAIR_JOIN_GUARD_MS 0
+#endif
+
+static int ls_join_start_common(struct ls_ctx *ctx, const uint8_t dev_eui[LS_DEV_EUI_SIZE],
+				uint8_t sf, ls_join_done_cb done_cb, void *user_data);
+static void ls_join_on_done(int ret, void *user_data);
+
 int ls_join_after_pairing(struct ls_ctx *ctx, const uint8_t dev_eui[LS_DEV_EUI_SIZE])
 {
-	int ret = ls_join_start(ctx, dev_eui, ls_join_pair_join_done, NULL);
+	/* While the coordinator listens at the pairing SF. */
+	int ret = ls_join_start_common(ctx, dev_eui, LS_SF_PAIRING_WINDOW, ls_join_pair_join_done,
+				       NULL);
 
 	if (ret == -EBUSY) {
+		/* First: its end (cancelled) starts this join. */
 		memcpy(pair_join.dev_eui, dev_eui, LS_DEV_EUI_SIZE);
 		pair_join.pending = true;
+		/*
+		 * The join in flight, or waiting, uses the network key of
+		 * before: no use waiting for it. Not found (still in the
+		 * event queue): this join follows it.
+		 */
+		(void)ls_cancel_request(ctx, ls_join_on_done, &node_state);
 		return 0;
 	}
 	return ret;
@@ -548,11 +581,16 @@ static void ls_join_on_done(int ret, void *user_data)
 int ls_join_start(struct ls_ctx *ctx, const uint8_t dev_eui[LS_DEV_EUI_SIZE],
 		  ls_join_done_cb done_cb, void *user_data)
 {
+	return ls_join_start_common(ctx, dev_eui, 0, done_cb, user_data);
+}
+
+static int ls_join_start_common(struct ls_ctx *ctx, const uint8_t dev_eui[LS_DEV_EUI_SIZE],
+				uint8_t sf, ls_join_done_cb done_cb, void *user_data)
+{
 	struct join_node_state *st = &node_state;
 	struct ls_join_req_payload rq;
 	uint32_t join_cnt;
 	uint16_t src;
-	uint32_t window_ms;
 	int ret;
 
 	if (ctx == NULL || dev_eui == NULL) {
@@ -602,9 +640,6 @@ int ls_join_start(struct ls_ctx *ctx, const uint8_t dev_eui[LS_DEV_EUI_SIZE],
 	 */
 	src = ctx->own_addr; /* LS_ADDR_UNASSIGNED, i.e. broadcast, until assigned */
 
-	window_ms = ls_mac_airtime_ms(ctx, LS_FRAME_SIZE(LS_JOIN_ACCEPT_PAYLOAD_SIZE)) +
-		    CONFIG_LORA_STAR_ACK_GUARD_MS;
-
 	ret = ls_send_async(ctx,
 			    &(struct ls_send_req){
 				    .type = LS_TYPE_JOIN_REQ,
@@ -617,7 +652,14 @@ int ls_join_start(struct ls_ctx *ctx, const uint8_t dev_eui[LS_DEV_EUI_SIZE],
 				    .key = ctx->network_key,
 				    .resp_type = LS_TYPE_JOIN_ACCEPT,
 				    .resp_src = LS_COORD_ADDR,
-				    .timeout_ms = window_ms,
+				    /* Its window: the JOIN_ACCEPT's airtime at the attempt's SF. */
+				    .resp_len = LS_JOIN_ACCEPT_PAYLOAD_SIZE,
+				    /*
+				     * At the pairing SF, the coordinator's processing (key
+				     * derivation, flash write) is longer than the JOIN_ACCEPT.
+				     */
+				    .guard_ms = sf == LS_SF_PAIRING_WINDOW ? PAIR_JOIN_GUARD_MS : 0,
+				    .sf = sf,
 				    .resp_cb = ls_join_accept_cb,
 				    .done_cb = ls_join_on_done,
 				    .user_data = st,

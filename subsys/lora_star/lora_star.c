@@ -14,6 +14,7 @@
 #include <zephyr/logging/log.h>
 
 #include <lora_star/lora_star.h>
+#include <lora_star/pairing.h>
 #include <lora_star/coord.h>
 #include <lora_star/join.h>
 #ifdef CONFIG_LORA_STAR_NODE
@@ -73,8 +74,6 @@ enum req_state {
 struct ls_request {
 	enum req_state state;
 	int retries_left;
-	/** Response window of each attempt. */
-	uint32_t window_ms;
 	/**
 	 * Changes with every attempt and when the request ends: a timer event
 	 * queued for an earlier attempt or request is recognised and ignored.
@@ -171,6 +170,10 @@ struct ls_ctx *ls_init(const struct device *lora_dev)
 	ctx->always_on_rx = false;
 	ctx->_rx_on = false;
 	ctx->_rx_listen = false;
+	ctx->_rx_listen_sf = 0;
+	ctx->_rx_sf = 0;
+	ctx->_pairing_sf_until = 0;
+	ctx->_pairing_sf_send_until = 0;
 	memset(ctx->network_key, 0, sizeof(ctx->network_key));
 	memset(ctx->_handlers, 0, sizeof(ctx->_handlers));
 	ls_dc_init(ctx);
@@ -476,12 +479,32 @@ static int ls_dispatch_frame(struct ls_ctx *ctx, struct ls_frame *frame)
  * Thread event handlers
  */
 
-uint32_t ls_resp_window_ms(struct ls_ctx *ctx, size_t sent_len, size_t resp_len)
+uint32_t ls_resp_window_sf_ms(struct ls_ctx *ctx, uint8_t sf, size_t sent_len, size_t resp_len)
 {
 	/* The response at the peer's slowest coding rate: it may differ. */
-	return ls_mac_airtime_ms(ctx, LS_FRAME_SIZE(sent_len)) +
-	       ls_radio_peer_airtime_ms(LS_FRAME_SIZE(resp_len)) + CONFIG_LORA_STAR_ACK_GUARD_MS +
-	       LS_DATA_ACK_PROC_GUARD_MS;
+	return ls_mac_airtime_sf_ms(ctx, sf, LS_FRAME_SIZE(sent_len)) +
+	       ls_radio_peer_airtime_sf_ms(sf, LS_FRAME_SIZE(resp_len)) +
+	       CONFIG_LORA_STAR_ACK_GUARD_MS + LS_DATA_ACK_PROC_GUARD_MS;
+}
+
+uint32_t ls_resp_window_ms(struct ls_ctx *ctx, size_t sent_len, size_t resp_len)
+{
+	return ls_resp_window_sf_ms(ctx, 0, sent_len, resp_len);
+}
+
+uint8_t ls_frame_sf(struct ls_ctx *ctx, uint8_t frame_sf, size_t frame_len)
+{
+	int64_t end;
+
+	if (frame_sf != LS_SF_PAIRING_WINDOW) {
+		return ls_radio_sf(frame_sf);
+	}
+	/* All of it on the air before the coordinator leaves the pairing SF. */
+	end = k_uptime_get() + ls_mac_airtime_sf_ms(ctx, LS_PAIRING_SF, frame_len);
+	if (end <= ctx->_pairing_sf_send_until) {
+		return LS_PAIRING_SF;
+	}
+	return CONFIG_LORA_STAR_MODEM_SF;
 }
 
 static struct ls_session *ls_session_get(struct ls_ctx *ctx, uint16_t peer);
@@ -501,7 +524,16 @@ void ls_session_start(struct ls_session *session, const uint8_t key[LS_NETWORK_K
 	session->active = true;
 }
 
-static int ls_transmit(struct ls_ctx *ctx, const struct ls_event *ev, uint32_t *fcnt,
+/*
+ * Send the frame of a TX event at sf (chosen with ls_frame_sf()), signed
+ * (and encrypted) with its key: the one given, or, resolved now, its destination's session key.
+ *
+ * *fcnt: the frame counter to send it with, 0 for a new one; returns the
+ * one it was sent with. A frame sent with a session takes the session's
+ * next counter, the session recorded in *sess_gen (if not NULL): a request
+ * sends its frame again with the same counter, unless the session changed.
+ */
+static int ls_transmit(struct ls_ctx *ctx, const struct ls_event *ev, uint8_t sf, uint32_t *fcnt,
 		       uint32_t *sess_gen)
 {
 	/* A copy: ls_mac_send() stamps it, and a request is sent again. */
@@ -509,8 +541,10 @@ static int ls_transmit(struct ls_ctx *ctx, const struct ls_event *ev, uint32_t *
 	const uint8_t *key = ev->tx.key;
 	int ret;
 
+	frame.sf = sf;
+
 	/* Each attempt: a retry that no longer fits ends the request. */
-	if (!ls_dc_fits(ctx, ls_frame_get_type(&frame), LS_FRAME_SIZE(frame.payload_len))) {
+	if (!ls_dc_fits(ctx, ls_frame_get_type(&frame), sf, LS_FRAME_SIZE(frame.payload_len))) {
 		return -EAGAIN;
 	}
 
@@ -597,6 +631,8 @@ static void ls_notify_session_unknown(struct ls_ctx *ctx, struct ls_frame *frame
 					 .payload = frame->buf + LS_HDR_SIZE + frame->payload_len,
 					 .payload_len = LS_MIC_SIZE,
 					 .key = ctx->network_key,
+					 /* The node listens at the SF it sent at. */
+					 .sf = frame->sf,
 				 });
 }
 
@@ -630,15 +666,39 @@ static void ls_request_finish(struct ls_ctx *ctx, struct ls_request *rq, int ret
 	}
 }
 
+/* Response window of an attempt of rq sent at sf. */
+static uint32_t ls_attempt_window_ms(struct ls_ctx *ctx, const struct ls_request *rq, uint8_t sf)
+{
+	const struct ls_event *ev = &rq->tx;
+
+	if (ev->tx.timeout_ms) {
+		return ev->tx.timeout_ms;
+	}
+	if (ev->tx.resp_len) {
+		return ls_radio_peer_airtime_sf_ms(sf, LS_FRAME_SIZE(ev->tx.resp_len)) +
+		       CONFIG_LORA_STAR_ACK_GUARD_MS + ev->tx.guard_ms;
+	}
+	/*
+	 * An ACK from the coordinator may carry a downlink (ls_coord_send()),
+	 * so a node waits long enough to receive the largest one.
+	 */
+	return ls_resp_window_sf_ms(ctx, sf, ev->tx.frame.payload_len,
+				    ls_is_coordinator(ctx) ? 0 : LS_MAX_PAYLOAD_SIZE);
+}
+
 /* Send the request (again) and wait for its response. */
 static void ls_request_send_attempt(struct ls_ctx *ctx, struct ls_request *rq)
 {
+	/* Each attempt: the pairing SF may be over meanwhile. */
+	uint8_t sf =
+		ls_frame_sf(ctx, rq->tx.tx.frame.sf, LS_FRAME_SIZE(rq->tx.tx.frame.payload_len));
 	int ret;
 
 	/* Before: the radio receives again as soon as the frame is sent. */
 	ctx->_rx_listen = true;
+	ctx->_rx_listen_sf = sf;
 
-	ret = ls_transmit(ctx, &rq->tx, &rq->fcnt, &rq->sess_gen);
+	ret = ls_transmit(ctx, &rq->tx, sf, &rq->fcnt, &rq->sess_gen);
 	if (ret < 0) {
 		ls_request_finish(ctx, rq, ret);
 		return;
@@ -646,7 +706,7 @@ static void ls_request_send_attempt(struct ls_ctx *ctx, struct ls_request *rq)
 
 	rq->state = REQ_WAIT_RESP;
 	rq->gen++;
-	ls_req_timer_start(&ack_timer, rq, K_MSEC(rq->window_ms));
+	ls_req_timer_start(&ack_timer, rq, K_MSEC(ls_attempt_window_ms(ctx, rq, sf)));
 }
 
 static void ls_request_start(struct ls_ctx *ctx, struct ls_request *rq, const struct ls_event *ev)
@@ -654,15 +714,6 @@ static void ls_request_start(struct ls_ctx *ctx, struct ls_request *rq, const st
 	rq->tx = *ev;
 	rq->retries_left = CONFIG_LORA_STAR_TX_MAX_RETRIES;
 	rq->fcnt = 0;
-	/*
-	 * An ACK from the coordinator may carry a downlink (ls_coord_send()),
-	 * so a node waits long enough to receive the largest one.
-	 */
-	rq->window_ms =
-		ev->tx.timeout_ms
-			? ev->tx.timeout_ms
-			: ls_resp_window_ms(ctx, ev->tx.frame.payload_len,
-					    ls_is_coordinator(ctx) ? 0 : LS_MAX_PAYLOAD_SIZE);
 	ls_request_send_attempt(ctx, rq);
 }
 
@@ -682,7 +733,9 @@ static void ls_handle_tx(struct ls_ctx *ctx, struct ls_request *rq, const struct
 		return;
 	}
 
-	ret = ls_transmit(ctx, ev, &(uint32_t){0}, NULL);
+	ret = ls_transmit(
+		ctx, ev, ls_frame_sf(ctx, ev->tx.frame.sf, LS_FRAME_SIZE(ev->tx.frame.payload_len)),
+		&(uint32_t){0}, NULL);
 	if (ev->tx.done_cb) {
 		ev->tx.done_cb(ret, ev->tx.user_data);
 	}
@@ -859,7 +912,8 @@ static void ls_send_ack(struct ls_ctx *ctx, struct ls_frame *data, bool again)
 	 * The ACK itself first. A downlink that does not fit stays queued,
 	 * the uplink counted all the same: it cannot wait forever.
 	 */
-	if (!ls_dc_fits(ctx, LS_TYPE_ACK, LS_FRAME_SIZE(LS_ACK_FCNT_SIZE))) {
+	/* At the SF of the DATA: its sender listens at it. */
+	if (!ls_dc_fits(ctx, LS_TYPE_ACK, data->sf, LS_FRAME_SIZE(LS_ACK_FCNT_SIZE))) {
 		if (ls_is_coordinator(ctx)) {
 			(void)ls_coord_dl_for_ack(peer, !again, 0, payload, &downlink_len, &dlseq);
 		}
@@ -875,7 +929,7 @@ static void ls_send_ack(struct ls_ctx *ctx, struct ls_frame *data, bool again)
 		if (IS_ENABLED(CONFIG_LORA_STAR_DUTY_CYCLE)) {
 			max_len = 0;
 			if (len > 0 &&
-			    ls_dc_frame_wait_ms(ctx, LS_TYPE_DATA,
+			    ls_dc_frame_wait_ms(ctx, LS_TYPE_DATA, data->sf,
 						LS_FRAME_SIZE(LS_ACK_FCNT_SIZE + len)) == 0) {
 				max_len = len;
 			}
@@ -889,6 +943,7 @@ static void ls_send_ack(struct ls_ctx *ctx, struct ls_frame *data, bool again)
 		       has_downlink ? (LS_FLAG_ACK_PENDING | LS_DLSEQ_FLAGS(dlseq)) : 0);
 	(void)ls_frame_set_payload(&ack, payload, LS_ACK_FCNT_SIZE + downlink_len);
 	ls_frame_set_fcnt(&ack, ++session->tx_fcnt);
+	ack.sf = data->sf;
 
 	(void)ls_mac_send(ctx, &ack, session->key);
 }
@@ -1595,7 +1650,8 @@ int ls_send_async(struct ls_ctx *ctx, const struct ls_send_req *req)
 	int ret;
 
 	if (!ctx || !req || req->payload_len > LS_MAX_PAYLOAD_SIZE ||
-	    (req->payload_len > 0 && !req->payload)) {
+	    (req->payload_len > 0 && !req->payload) ||
+	    (req->sf != 0 && req->sf != LS_SF_PAIRING_WINDOW && (req->sf < 7 || req->sf > 12))) {
 		return -EINVAL;
 	}
 
@@ -1616,6 +1672,8 @@ int ls_send_async(struct ls_ctx *ctx, const struct ls_send_req *req)
 			return ret;
 		}
 	}
+	/* After the build, which clears it. */
+	ev.tx.frame.sf = req->sf;
 	ev.tx.use_session = req->key == NULL;
 	if (req->key) {
 		memcpy(ev.tx.key, req->key, LS_NETWORK_KEY_SIZE);
@@ -1623,6 +1681,8 @@ int ls_send_async(struct ls_ctx *ctx, const struct ls_send_req *req)
 	ev.tx.resp_type = req->resp_type;
 	ev.tx.resp_src = req->resp_src;
 	ev.tx.timeout_ms = req->timeout_ms;
+	ev.tx.resp_len = req->resp_len;
+	ev.tx.guard_ms = req->guard_ms;
 	ev.tx.resp_cb = req->resp_cb;
 	ev.tx.done_cb = req->done_cb;
 	ev.tx.user_data = req->user_data;

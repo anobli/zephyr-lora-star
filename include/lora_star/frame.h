@@ -159,6 +159,11 @@ struct ls_frame {
 	int16_t rssi;
 	/** When the frame was received (k_uptime_get()), 0 if not received. */
 	int64_t rx_time;
+	/**
+	 * Spreading factor: the one it was received at, or to send it at;
+	 * 0 for CONFIG_LORA_STAR_MODEM_SF.  Not part of the frame on the air.
+	 */
+	uint8_t sf;
 };
 
 /**
