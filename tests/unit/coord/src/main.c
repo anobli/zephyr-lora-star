@@ -16,6 +16,7 @@
 #include <zephyr/kernel.h>
 #include <zephyr/storage/flash_map.h>
 #include <zephyr/ztest.h>
+#include <zephyr/settings/settings.h>
 #include "ls_fake_radio.h"
 
 #include <lora_star/lora_star.h>
@@ -346,6 +347,30 @@ ZTEST(coord_table, test_remove_node_flash_failure)
 	reload();
 	zassert_not_null(ls_coord_find_node(LS_ADDR_MIN));
 	zassert_equal(active_nodes(), 1);
+}
+
+/* next_addr lost: an address in use is not handed out again. */
+ZTEST_EXPECT_FAIL(coord_table, test_next_addr_lost);
+ZTEST(coord_table, test_next_addr_lost)
+{
+	zassert_equal(ls_coord_add_node_auto(g_ctx, eui(0), NULL), LS_ADDR_MIN);
+	zassert_equal(ls_coord_add_node_auto(g_ctx, eui(1), NULL), LS_ADDR_MIN + 1);
+	zassert_ok(settings_delete("ls/coord/next_addr"));
+	reload();
+	zassert_equal(ls_coord_add_node_auto(g_ctx, eui(2), NULL), LS_ADDR_MIN + 2);
+}
+
+/* next_addr damaged: the same. */
+ZTEST_EXPECT_FAIL(coord_table, test_next_addr_damaged);
+ZTEST(coord_table, test_next_addr_damaged)
+{
+	static const uint8_t bad = 1;
+
+	zassert_equal(ls_coord_add_node_auto(g_ctx, eui(0), NULL), LS_ADDR_MIN);
+	zassert_equal(ls_coord_add_node_auto(g_ctx, eui(1), NULL), LS_ADDR_MIN + 1);
+	zassert_ok(settings_save_one("ls/coord/next_addr", &bad, sizeof(bad)));
+	reload();
+	zassert_equal(ls_coord_add_node_auto(g_ctx, eui(2), NULL), LS_ADDR_MIN + 2);
 }
 
 ZTEST_SUITE(coord_table, NULL, coord_setup, coord_before, coord_after, NULL);

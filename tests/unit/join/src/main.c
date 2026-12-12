@@ -10,6 +10,7 @@
 #include <zephyr/drivers/lora.h>
 #include "ls_fake_radio.h"
 #include <zephyr/sys/byteorder.h>
+#include <zephyr/settings/settings.h>
 
 #include <lora_star/lora_star.h>
 #include <lora_star/frame.h>
@@ -995,6 +996,67 @@ ZTEST(lora_star_join_node, test_node_rejoins_after_timeouts)
 }
 
 /* Each join has the next JoinCnt, kept in flash (a retry keeps it). */
+/* Above any JoinCnt the coordinator may have seen from the node. */
+#define JOIN_CNT_JUMP 65536U
+
+static atomic_t g_storage_errors;
+static int g_storage_result;
+
+static void storage_notify_cb(struct ls_ctx *ctx, const struct ls_notify *notify, void *user_data)
+{
+	ARG_UNUSED(ctx);
+	ARG_UNUSED(user_data);
+	if (notify->type == LS_NOTIFY_STORAGE_ERROR) {
+		g_storage_result = notify->result;
+		atomic_inc(&g_storage_errors);
+	}
+}
+
+/* The JoinCnt of the join started now, and whether storage errors were notified. */
+static uint32_t join_cnt_sent(bool *notified)
+{
+	static struct ls_notify_listener listener = {.cb = storage_notify_cb};
+	uint8_t cnt[LS_JOIN_NONCE_SIZE];
+
+	atomic_clear(&g_storage_errors);
+	ls_notify_register(g_ctx, &listener);
+	zassert_ok(ls_join_start(g_ctx, node_eui, join_done, NULL));
+	k_msleep(10);
+	ls_notify_unregister(g_ctx, &listener);
+	*notified = atomic_get(&g_storage_errors) > 0;
+	sent_join_nonce(cnt);
+	return sys_get_le32(cnt);
+}
+
+/* JoinCnt damaged: reported, and the join goes above any the coordinator saw. */
+ZTEST_EXPECT_FAIL(lora_star_join_node, test_node_join_cnt_damaged);
+ZTEST(lora_star_join_node, test_node_join_cnt_damaged)
+{
+	static const uint16_t bad = 3;
+	uint32_t cnt, saved;
+	bool notified;
+
+	zassert_ok(settings_save_one("ls/node/join_cnt", &bad, sizeof(bad)));
+	cnt = join_cnt_sent(&notified);
+	zassert_true(cnt > JOIN_CNT_JUMP, "JoinCnt %u: may be refused as a replay", cnt);
+	zassert_true(notified, "not reported");
+	zassert_equal(g_storage_result, -EIO);
+	zassert_ok(ls_storage_node_load_join_cnt(&saved));
+	zassert_equal(saved, cnt, "not saved");
+}
+
+/* JoinCnt lost (the node has the network key): above any the coordinator saw. */
+ZTEST_EXPECT_FAIL(lora_star_join_node, test_node_join_cnt_lost);
+ZTEST(lora_star_join_node, test_node_join_cnt_lost)
+{
+	uint32_t cnt;
+	bool notified;
+
+	zassert_ok(settings_delete("ls/node/join_cnt"));
+	cnt = join_cnt_sent(&notified);
+	zassert_true(cnt > JOIN_CNT_JUMP, "JoinCnt %u: may be refused as a replay", cnt);
+}
+
 ZTEST(lora_star_join_node, test_node_join_cnt_increments)
 {
 	uint8_t cnt1[LS_JOIN_NONCE_SIZE], cnt2[LS_JOIN_NONCE_SIZE];

@@ -130,6 +130,11 @@ struct ls_stats {
 	uint32_t tx_ack_late;
 	/** Frames not sent: they did not fit in the duty cycle. */
 	uint32_t tx_dc_refused;
+	/**
+	 * Settings writes that failed, or values read back damaged (at boot
+	 * included, before any listener: see @ref LS_NOTIFY_STORAGE_ERROR).
+	 */
+	uint32_t storage_errors;
 };
 
 /**
@@ -824,6 +829,13 @@ enum ls_notify_type {
 	 * always 0.
 	 */
 	LS_NOTIFY_NODE_JOIN,
+	/**
+	 * Persistent storage (Settings) could not be written, or a value
+	 * read back was damaged: @c result is the error.  The stack carries
+	 * on (see @ref ls_stats.storage_errors); a fault that lasts may need
+	 * a reboot, which the application decides.
+	 */
+	LS_NOTIFY_STORAGE_ERROR,
 };
 
 /** @brief A stack notification. */
