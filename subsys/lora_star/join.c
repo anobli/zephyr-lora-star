@@ -170,6 +170,9 @@ static int ls_join_req_cb(struct ls_ctx *ctx, struct ls_frame *frame, void *user
 
 	/* Saved first: after a reboot, this JOIN_REQ is still a replay. */
 	ret = ls_coord_set_join_cnt(short_addr, join_cnt);
+	if (ret < 0 && ret != -ENOENT) {
+		ls_storage_error(ctx, ret);
+	}
 	if (ret < 0) {
 		LOG_ERR("Cannot save the JoinCnt of 0x%04x: %d", short_addr, ret);
 		memset(session_key, 0, sizeof(session_key));
@@ -277,6 +280,15 @@ int ls_join_coord_init(struct ls_ctx *ctx)
 	 * JoinCnt of a node that joins: the coordinator does not start.
 	 */
 	ret = ls_storage_coord_load_boot_cnt(&boot_cnt);
+	if (ret == -ENOENT) {
+		/* First boot. */
+		ret = 0;
+	} else if (ret == -EIO) {
+		/* Damaged: above any the nodes may have seen. */
+		ls_storage_error(ctx, ret);
+		boot_cnt = LS_STORAGE_COUNT_JUMP;
+		ret = 0;
+	}
 	if (ret == 0) {
 		boot_cnt++;
 		ret = ls_storage_coord_save_boot_cnt(boot_cnt);
@@ -323,6 +335,8 @@ struct join_node_state {
 };
 
 static struct join_node_state node_state;
+/* The last JoinCnt sent (RAM): a JoinCnt read back damaged stays above it. */
+static uint32_t join_cnt_last;
 
 /*
  * The join after a pairing (LoRa Star thread): waits for the join in flight,
@@ -781,15 +795,25 @@ static int ls_join_start_common(struct ls_ctx *ctx, const uint8_t dev_eui[LS_DEV
 	 * would be refused (a replay).
 	 */
 	ret = ls_storage_node_load_join_cnt(&join_cnt);
-	if (ret == 0) {
-		join_cnt++;
-		ret = ls_storage_node_save_join_cnt(join_cnt);
-	}
 	if (ret < 0) {
+		/*
+		 * Lost or damaged: above any the coordinator may have seen
+		 * (it refuses one not above it), and any sent since boot.
+		 */
+		if (ret != -ENOENT) {
+			ls_storage_error(ctx, ret);
+		}
+		join_cnt = LS_STORAGE_COUNT_JUMP;
+	}
+	join_cnt = MAX(join_cnt, join_cnt_last) + 1;
+	ret = ls_storage_node_save_join_cnt(join_cnt);
+	if (ret < 0) {
+		ls_storage_error(ctx, ret);
 		LOG_ERR("Cannot save the JoinCnt: %d", ret);
 		atomic_clear(&st->busy);
 		return ret;
 	}
+	join_cnt_last = join_cnt;
 	sys_put_le32(join_cnt, st->join_cnt);
 
 	memcpy(rq.dev_eui, dev_eui, LS_DEV_EUI_SIZE);

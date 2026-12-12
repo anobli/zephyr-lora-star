@@ -197,6 +197,7 @@ struct ls_ctx *ls_init(const struct device *lora_dev)
 
 	ls_set_role(ctx, ls_get_boot_role(ctx));
 	ls_storage_load_network_key(ctx);
+	ls_storage_report_load_errors(ctx);
 
 #ifdef CONFIG_LORA_STAR_DEFAULT_NETWORK_KEY
 	if (!ctx->network_key_found) {
@@ -1329,6 +1330,17 @@ static void ls_sync_call_fn(struct ls_ctx *ctx, void *arg)
 
 	call->ret = call->fn(ctx, call->arg);
 	k_sem_give(&call->done);
+}
+
+void ls_storage_error(struct ls_ctx *ctx, int err)
+{
+	LS_STAT_INC(ctx, storage_errors);
+	LOG_ERR("Storage error: %d", err);
+	ls_notify(ctx, &(struct ls_notify){
+			       .type = LS_NOTIFY_STORAGE_ERROR,
+			       .result = err,
+			       .addr = LS_ADDR_UNASSIGNED,
+		       });
 }
 
 bool ls_on_sys_workq(void)

@@ -1029,7 +1029,6 @@ static uint32_t join_cnt_sent(bool *notified)
 }
 
 /* JoinCnt damaged: reported, and the join goes above any the coordinator saw. */
-ZTEST_EXPECT_FAIL(lora_star_join_node, test_node_join_cnt_damaged);
 ZTEST(lora_star_join_node, test_node_join_cnt_damaged)
 {
 	static const uint16_t bad = 3;
@@ -1046,7 +1045,6 @@ ZTEST(lora_star_join_node, test_node_join_cnt_damaged)
 }
 
 /* JoinCnt lost (the node has the network key): above any the coordinator saw. */
-ZTEST_EXPECT_FAIL(lora_star_join_node, test_node_join_cnt_lost);
 ZTEST(lora_star_join_node, test_node_join_cnt_lost)
 {
 	uint32_t cnt;

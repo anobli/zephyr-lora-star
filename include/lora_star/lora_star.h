@@ -833,7 +833,9 @@ enum ls_notify_type {
 	 * Persistent storage (Settings) could not be written, or a value
 	 * read back was damaged: @c result is the error.  The stack carries
 	 * on (see @ref ls_stats.storage_errors); a fault that lasts may need
-	 * a reboot, which the application decides.
+	 * a reboot, which the application decides.  Faults found during
+	 * ls_init() (the loads, the join at boot) come before any listener
+	 * could register: check storage_errors after it.
 	 */
 	LS_NOTIFY_STORAGE_ERROR,
 };

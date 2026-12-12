@@ -11,6 +11,7 @@
 #include <zephyr/sys/reboot.h>
 #include <zephyr/logging/log.h>
 #include "storage.h"
+#include "lora_star_internal.h"
 
 LOG_MODULE_REGISTER(ls_storage, CONFIG_LORA_STAR_LOG_LEVEL);
 
@@ -32,11 +33,58 @@ LOG_MODULE_REGISTER(ls_storage, CONFIG_LORA_STAR_LOG_LEVEL);
 
 static struct ls_ctx *g_ctx;
 
+/* Values found damaged by the settings handlers (they cannot return it). */
+static atomic_t load_errors;
+
+void ls_storage_report_load_errors(struct ls_ctx *ctx)
+{
+	for (atomic_val_t n = atomic_set(&load_errors, 0); n > 0; n--) {
+		ls_storage_error(ctx, -EIO);
+	}
+}
+
+/* One value, read directly: its result (the loader ignores a callback's). */
+struct ls_storage_load_one {
+	void *dst;
+	size_t size;
+	int ret;
+};
+
+static int ls_storage_load_one_cb(const char *key, size_t len, settings_read_cb read_cb,
+				  void *cb_arg, void *param)
+{
+	struct ls_storage_load_one *l = param;
+	uint8_t buf[8];
+
+	/* A key below this one: not it. */
+	if (key != NULL) {
+		return 0;
+	}
+	if (len == l->size && len <= sizeof(buf) && read_cb(cb_arg, buf, len) == (ssize_t)len) {
+		memcpy(l->dst, buf, len);
+		l->ret = 0;
+	} else {
+		l->ret = -EIO;
+	}
+	return 0;
+}
+
+/* 0; -ENOENT if not saved; -EIO if damaged (@p dst then untouched). */
+static int __maybe_unused ls_storage_load_one(const char *key, void *dst, size_t size)
+{
+	struct ls_storage_load_one l = {.dst = dst, .size = size, .ret = -ENOENT};
+	int ret = settings_load_subtree_direct(key, ls_storage_load_one_cb, &l);
+
+	return ret < 0 ? ret : l.ret;
+}
+
 #ifdef CONFIG_LORA_STAR_COORDINATOR
 static struct {
 	uint16_t *next_addr;
 	ls_storage_node_load_cb cb;
 	void *user_data;
+	/* Highest address of a record loaded, 0 if none. */
+	uint16_t highest;
 } g_coord;
 
 static int ls_storage_coord_h_set(const char *key, size_t len, settings_read_cb read_cb,
@@ -48,11 +96,16 @@ static int ls_storage_coord_h_set(const char *key, size_t len, settings_read_cb 
 		if (!g_coord.next_addr) {
 			return 0;
 		}
-		n = read_cb(cb_arg, g_coord.next_addr, sizeof(uint16_t));
-		if (n != sizeof(uint16_t)) {
-			LOG_ERR("short read for next_addr: %zd", n);
+		uint16_t next_addr;
+
+		n = read_cb(cb_arg, &next_addr, sizeof(next_addr));
+		if (n != sizeof(next_addr) || len != sizeof(next_addr)) {
+			/* Damaged: the records loaded bound it (see ls_storage_coord_load()). */
+			LOG_ERR("next_addr damaged (%zd bytes)", n);
+			atomic_inc(&load_errors);
 			return -EINVAL;
 		}
+		*g_coord.next_addr = next_addr;
 	} else if (strncmp(key, "node/", 5) == 0) {
 		uint16_t addr = (uint16_t)strtoul(key + 5, NULL, 16);
 		struct ls_node_record rec;
@@ -60,7 +113,13 @@ static int ls_storage_coord_h_set(const char *key, size_t len, settings_read_cb 
 		/* Records saved before JoinCnt existed: JoinCnt 0. */
 		memset(&rec, 0, sizeof(rec));
 		n = read_cb(cb_arg, &rec, sizeof(rec));
-		if (n >= LS_DEV_EUI_SIZE && g_coord.cb) {
+		if (n < LS_DEV_EUI_SIZE) {
+			LOG_ERR("node 0x%04x record damaged (%zd bytes)", addr, n);
+			atomic_inc(&load_errors);
+			return -EINVAL;
+		}
+		g_coord.highest = MAX(g_coord.highest, addr);
+		if (g_coord.cb) {
 			g_coord.cb(addr, &rec, g_coord.user_data);
 		}
 	}
@@ -85,8 +144,12 @@ static int ls_storage_common_h_set(const char *key, size_t len, settings_read_cb
 
 	if (strcmp(key, "netkey") == 0) {
 		n = read_cb(cb_arg, g_ctx->network_key, LS_NETWORK_KEY_SIZE);
-		if (n != LS_NETWORK_KEY_SIZE) {
-			LOG_ERR("short read for netkey: %zd", n);
+		if (n != LS_NETWORK_KEY_SIZE || len != LS_NETWORK_KEY_SIZE) {
+			/* Not part of a key: none (unpaired). */
+			LOG_ERR("netkey damaged (%zd bytes)", n);
+			memset(g_ctx->network_key, 0, sizeof(g_ctx->network_key));
+			g_ctx->network_key_found = false;
+			atomic_inc(&load_errors);
 			return -EINVAL;
 		}
 
@@ -188,8 +251,20 @@ int ls_storage_coord_load(struct ls_ctx *ctx, uint16_t *next_addr, ls_storage_no
 	g_coord.next_addr = next_addr;
 	g_coord.cb = cb;
 	g_coord.user_data = user_data;
+	g_coord.highest = 0;
 
 	ret = settings_load_subtree(KEY_COORD_ROOT);
+
+	/*
+	 * next_addr, the next address to give to a node, must be above those
+	 * of all the nodes. If its record was lost or damaged, it is back to
+	 * LS_ADDR_MIN: set it just above the highest address of the node
+	 * records loaded, so that each node keeps an address of its own.
+	 */
+	if (g_coord.highest >= *next_addr) {
+		LOG_WRN("next_addr 0x%04x below node 0x%04x: raised", *next_addr, g_coord.highest);
+		*next_addr = g_coord.highest + 1;
+	}
 
 	g_coord.next_addr = NULL;
 	g_coord.cb = NULL;
@@ -248,7 +323,7 @@ static int ls_storage_read_u32_cb(const char *key, size_t len, settings_read_cb 
 int ls_storage_coord_load_boot_cnt(uint32_t *boot_cnt)
 {
 	*boot_cnt = 0;
-	return settings_load_subtree_direct(KEY_COORD_BOOT_CNT, ls_storage_read_u32_cb, boot_cnt);
+	return ls_storage_load_one(KEY_COORD_BOOT_CNT, boot_cnt, sizeof(*boot_cnt));
 }
 
 int ls_storage_coord_save_boot_cnt(uint32_t boot_cnt)
@@ -315,22 +390,10 @@ static void ls_storage_delete_tombs(void)
 #endif
 
 #ifdef CONFIG_LORA_STAR_NODE
-static int ls_storage_read_join_cnt_cb(const char *key, size_t len, settings_read_cb read_cb,
-				       void *cb_arg, void *param)
-{
-	ARG_UNUSED(key);
-
-	if (len == sizeof(uint32_t) && read_cb(cb_arg, param, len) == len) {
-		return 0;
-	}
-	return -EINVAL;
-}
-
 int ls_storage_node_load_join_cnt(uint32_t *join_cnt)
 {
 	*join_cnt = 0;
-	return settings_load_subtree_direct(KEY_NODE_JOIN_CNT, ls_storage_read_join_cnt_cb,
-					    join_cnt);
+	return ls_storage_load_one(KEY_NODE_JOIN_CNT, join_cnt, sizeof(*join_cnt));
 }
 
 int ls_storage_node_save_join_cnt(uint32_t join_cnt)

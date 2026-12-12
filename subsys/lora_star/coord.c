@@ -129,6 +129,7 @@ static int ls_coord_store_node(struct ls_ctx *ctx, const uint8_t dev_eui[LS_DEV_
 	if (short_addr >= coord->next_addr) {
 		ret = ls_storage_coord_save_next_addr(ctx, short_addr + 1);
 		if (ret < 0) {
+			ls_storage_error(ctx, ret);
 			LOG_ERR("Cannot save the next address: %d", ret);
 			return ret;
 		}
@@ -141,6 +142,7 @@ static int ls_coord_store_node(struct ls_ctx *ctx, const uint8_t dev_eui[LS_DEV_
 	rec.join_cnt = ls_storage_coord_load_tomb(dev_eui);
 	ret = ls_storage_coord_save_node(short_addr, &rec);
 	if (ret < 0) {
+		ls_storage_error(ctx, ret);
 		LOG_ERR("Cannot save node 0x%04x: %d", short_addr, ret);
 		return ret;
 	}
@@ -768,6 +770,7 @@ int ls_coord_table_init(struct ls_ctx *ctx)
 	coord->next_addr = LS_ADDR_MIN;
 
 	ret = ls_storage_coord_load(ctx, &coord->next_addr, ls_coord_on_node_loaded, coord);
+	ls_storage_report_load_errors(ctx);
 	if (ret < 0) {
 		return ret;
 	}

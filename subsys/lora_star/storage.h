@@ -23,15 +23,33 @@
  */
 int ls_storage_init(void);
 
+/*
+ * A count (JoinCnt, BootCnt) lost or damaged starts again above this: above
+ * any the other side may have seen (one per join or boot: years).
+ */
+#define LS_STORAGE_COUNT_JUMP 65536U
+
 /**
  * @brief Load the network key from Settings into @p ctx->network_key.
  *
- * Sets @p ctx->network_key_found if the key was stored.
+ * Sets @p ctx->network_key_found if the key was stored.  A damaged key
+ * (wrong length) is not loaded: counted, see ls_storage_report_load_errors().
  *
  * @param ctx  LoRa Star context.
  * @return 0 on success, negative errno on failure.
  */
 int ls_storage_load_network_key(struct ls_ctx *ctx);
+
+/**
+ * @brief Report the damaged values found by the last load from Settings.
+ *
+ * The settings handlers cannot return an error to the caller of the load:
+ * they count the damaged values. This reports each one with
+ * ls_storage_error(), so that it shows in @ref ls_stats::storage_errors.
+ *
+ * @param ctx  LoRa Star context.
+ */
+void ls_storage_report_load_errors(struct ls_ctx *ctx);
 
 /**
  * @brief Save a network key to Settings.
@@ -82,8 +100,9 @@ typedef void (*ls_storage_node_load_cb)(uint16_t short_addr, const struct ls_nod
  * @brief Load coordinator persistent state.
  *
  * Populates @p next_addr from coordinator storage and invokes @p cb for
- * every persisted node record. Does not touch common storage (the
- * network key) — see @ref ls_storage_load_network_key() for that.
+ * every persisted node record.  @p next_addr is raised above the addresses of
+ * all the records, in case its own was lost.  A damaged value is skipped and
+ * counted, see ls_storage_report_load_errors().
  *
  * @param ctx        LoRa Star context (reserved, not used).
  * @param next_addr  Receives the next ShortAddr to assign; defaults to LS_ADDR_MIN.
@@ -121,15 +140,30 @@ int ls_storage_coord_save_node(uint16_t short_addr, const struct ls_node_record 
 int ls_storage_coord_delete_node(uint16_t short_addr);
 
 /**
- * @brief Remember the JoinCnt of a node removed from the table (tombstone):
- *        its earlier JOIN_REQs, replayed, must not add it back.
+ * @brief Load the coordinator's BootCnt: the number of times it booted.
+ *
+ * @param boot_cnt  Receives it, 0 if none was saved or it is damaged.
+ * @return 0; -ENOENT if none was saved, -EIO if it is damaged.
  */
-/** @brief The coordinator's BootCnt (number of boots); 0 if none saved. */
 int ls_storage_coord_load_boot_cnt(uint32_t *boot_cnt);
 
-/** @brief Save the coordinator's BootCnt. */
+/**
+ * @brief Save the coordinator's BootCnt.
+ *
+ * @param boot_cnt  Number of boots, this one included.
+ * @return 0 on success, negative errno on failure.
+ */
 int ls_storage_coord_save_boot_cnt(uint32_t boot_cnt);
 
+/**
+ * @brief Remember the JoinCnt of a node removed from the table (tombstone).
+ *
+ * The JOIN_REQs it sent before, replayed, are then still refused.
+ *
+ * @param dev_eui   DevEUI of the node.
+ * @param join_cnt  JoinCnt of its last join accepted.
+ * @return 0 on success, negative errno on failure.
+ */
 int ls_storage_coord_save_tomb(const uint8_t dev_eui[LS_DEV_EUI_SIZE], uint32_t join_cnt);
 
 /**
@@ -147,8 +181,8 @@ uint32_t ls_storage_coord_load_tomb(const uint8_t dev_eui[LS_DEV_EUI_SIZE]);
  *        across factory resets: the coordinator refuses a JOIN_REQ whose
  *        JoinCnt is not above the last one it accepted.
  *
- * @param join_cnt  Receives it, 0 if none was saved yet.
- * @return 0, or the Settings error (then it is unknown).
+ * @param join_cnt  Receives it, 0 if none was saved or it is damaged.
+ * @return 0; -ENOENT if none was saved, -EIO if it is damaged.
  */
 int ls_storage_node_load_join_cnt(uint32_t *join_cnt);
 

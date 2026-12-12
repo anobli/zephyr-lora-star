@@ -208,6 +208,9 @@ static void on_notify(struct ls_ctx *ctx, const struct ls_notify *notify, void *
 	case LS_NOTIFY_NODE_JOIN:
 		EVENT("node_join addr=0x%04x eui=%s", notify->addr, eui_str(notify->dev_eui, eui));
 		break;
+	case LS_NOTIFY_STORAGE_ERROR:
+		EVENT("storage_error result=%s", result_str(notify->result));
+		break;
 	}
 }
 

@@ -305,6 +305,18 @@ void ls_shell_init(struct ls_ctx *ctx);
 void ls_notify(struct ls_ctx *ctx, const struct ls_notify *notify);
 
 /**
+ * @brief Report a Settings write that failed, or a value read back damaged.
+ *
+ * Counts it (@c ls_stats::storage_errors), logs it and notifies the listeners
+ * (@ref LS_NOTIFY_STORAGE_ERROR).  Call from the LoRa Star thread, or from
+ * ls_init().
+ *
+ * @param ctx  LoRa Star context.
+ * @param err  The error, a negative errno.
+ */
+void ls_storage_error(struct ls_ctx *ctx, int err);
+
+/**
  * @brief Cancel a request, in flight or waiting for its turn.
  *
  * Identifies the request (sent with @ref ls_send_async(), @c resp_type set)

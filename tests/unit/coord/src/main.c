@@ -350,7 +350,6 @@ ZTEST(coord_table, test_remove_node_flash_failure)
 }
 
 /* next_addr lost: an address in use is not handed out again. */
-ZTEST_EXPECT_FAIL(coord_table, test_next_addr_lost);
 ZTEST(coord_table, test_next_addr_lost)
 {
 	zassert_equal(ls_coord_add_node_auto(g_ctx, eui(0), NULL), LS_ADDR_MIN);
@@ -361,7 +360,6 @@ ZTEST(coord_table, test_next_addr_lost)
 }
 
 /* next_addr damaged: the same. */
-ZTEST_EXPECT_FAIL(coord_table, test_next_addr_damaged);
 ZTEST(coord_table, test_next_addr_damaged)
 {
 	static const uint8_t bad = 1;
