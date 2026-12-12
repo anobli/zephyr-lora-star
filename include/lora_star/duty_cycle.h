@@ -113,8 +113,11 @@ struct ls_dc_watcher;
  *
  * Call from any thread but an ISR; may be called from the LoRa Star thread.
  *
+ * @param ctx   LoRa Star context.
+ * @param info  Filled with the state.
  * @return 0, -EINVAL if @p info is NULL, -ENODEV if ls_init() was not
- *         called, -EWOULDBLOCK from an ISR.
+ *         called, -EWOULDBLOCK from an ISR, -EDEADLK from the system work
+ *         queue.
  */
 int ls_dc_get(struct ls_ctx *ctx, struct ls_dc_info *info);
 
@@ -135,7 +138,8 @@ int ls_dc_get(struct ls_ctx *ctx, struct ls_dc_info *info);
  * @param len  Application payload length, in bytes.
  * @return The wait in ms, 0 if it fits now; UINT32_MAX if it never fits
  *         (larger than the hourly limit, or @p len above
- *         @ref LS_MAX_PAYLOAD_SIZE), or on error (no context, ISR).
+ *         @ref LS_MAX_PAYLOAD_SIZE), or on error (no context, ISR, system
+ *         work queue).
  */
 uint32_t ls_dc_wait_ms(struct ls_ctx *ctx, size_t len);
 

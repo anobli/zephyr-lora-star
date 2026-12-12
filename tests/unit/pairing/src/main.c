@@ -1211,9 +1211,6 @@ static int coord_stop_fn(void)
 }
 
 /* Stopped from a work item (a button): the stop is posted, not waited for. */
-#if !SHORT_WINDOW
-ZTEST_EXPECT_FAIL(lora_star_pairing_sysworkq, test_coord_stop_from_sysworkq);
-#endif
 ZTEST(lora_star_pairing_sysworkq, test_coord_stop_from_sysworkq)
 {
 	call_during_tx(coord_stop_fn);
@@ -1230,9 +1227,6 @@ static int status_fn(void)
 }
 
 /* A call that waits for the LoRa Star thread: refused, not hung. */
-#if !SHORT_WINDOW
-ZTEST_EXPECT_FAIL(lora_star_pairing_sysworkq, test_sync_call_from_sysworkq_refused);
-#endif
 ZTEST(lora_star_pairing_sysworkq, test_sync_call_from_sysworkq_refused)
 {
 	call_during_tx(status_fn);
@@ -1247,9 +1241,6 @@ static int send_fn(void)
 }
 
 /* A send that waits for its end: refused, not hung. */
-#if !SHORT_WINDOW
-ZTEST_EXPECT_FAIL(lora_star_pairing_sysworkq, test_sync_send_from_sysworkq_refused);
-#endif
 ZTEST(lora_star_pairing_sysworkq, test_sync_send_from_sysworkq_refused)
 {
 	call_during_tx(send_fn);
@@ -1665,7 +1656,6 @@ static int node_cancel_fn(void)
 }
 
 /* Cancelled from a work item (a button): posted, not waited for. */
-ZTEST_EXPECT_FAIL(lora_star_pairing_node, test_node_cancel_from_sysworkq);
 ZTEST(lora_star_pairing_node, test_node_cancel_from_sysworkq)
 {
 	const uint8_t *sent;

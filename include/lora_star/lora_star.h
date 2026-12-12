@@ -462,12 +462,17 @@ struct ls_status {
  *
  * The snapshot is taken in the LoRa Star thread, so it never sees a frame
  * half processed; the caller waits for it.  May be called from that thread
- * too (e.g. from a frame or notification callback).  Not from an ISR.
+ * too (e.g. from a frame or notification callback).  Not from an ISR, nor
+ * from the system work queue: the radio driver ends a transmission from
+ * it, which the LoRa Star thread may be waiting for.  The other calls that
+ * wait for the LoRa Star thread are refused there the same way, with
+ * -EDEADLK.
  *
  * @param ctx     LoRa Star context, initialised by @ref ls_init().
  * @param status  Filled with the snapshot.
  * @return 0 on success, -EINVAL if @p status is NULL, -ENODEV if
- *         @ref ls_init() was not called, -EWOULDBLOCK from an ISR.
+ *         @ref ls_init() was not called, -EWOULDBLOCK from an ISR,
+ *         -EDEADLK from the system work queue.
  */
 int ls_get_status(struct ls_ctx *ctx, struct ls_status *status);
 
@@ -496,14 +501,15 @@ void ls_reset_stats(struct ls_ctx *ctx);
  * @brief Compute the check value of the network key.
  *
  * KCV = AES-CMAC(network key, "lora_star kcv"), first @ref LS_KCV_SIZE
- * bytes.  Two devices hold the same network key when their KCVs match, and
- * the KCV reveals nothing useful about the key, so it can be shown and
- * compared freely (e.g. by tests, or on a support call).
+ * bytes.  Devices with the same network key have the same KCV, and the key
+ * cannot be found from it: it can be shown and compared freely (e.g. by
+ * tests, or on a support call).
  *
  * @param ctx  LoRa Star context.
  * @param kcv  Receives the check value.
  * @return 0 on success, -ENOENT if no network key is set, -EIO on crypto
- *         failure.
+ *         failure, or an error of @ref ls_get_status() (-ENODEV,
+ *         -EWOULDBLOCK, -EDEADLK).
  */
 int ls_network_key_kcv(struct ls_ctx *ctx, uint8_t kcv[LS_KCV_SIZE]);
 
@@ -518,8 +524,9 @@ int ls_network_key_kcv(struct ls_ctx *ctx, uint8_t kcv[LS_KCV_SIZE]);
  *
  * @param ctx  LoRa Star context.
  * @param key  New 16-byte network key; must not be all zeros.
- * @return 0 on success, -EINVAL on an all-zero key, negative errno if it
- *         could not be saved (nothing changed then).
+ * @return 0 on success, -EINVAL on a NULL or all-zero key, negative errno if
+ *         it could not be saved (nothing changed then), or an error of
+ *         @ref ls_get_status() (-ENODEV, -EWOULDBLOCK, -EDEADLK).
  */
 int ls_network_key_update(struct ls_ctx *ctx, const uint8_t key[LS_NETWORK_KEY_SIZE]);
 
@@ -545,7 +552,8 @@ int ls_network_key_generate(struct ls_ctx *ctx);
  *
  * @param ctx  LoRa Star context.
  * @return 0 on success, negative errno if it could not be deleted (nothing
- *         changed then).
+ *         changed then), or an error of @ref ls_get_status() (-ENODEV,
+ *         -EWOULDBLOCK, -EDEADLK).
  */
 int ls_network_key_clear(struct ls_ctx *ctx);
 
@@ -578,7 +586,8 @@ int ls_session_clear(struct ls_ctx *ctx);
  * @param ctx  LoRa Star context.
  * @param on   true to keep receiving.
  * @return 0 on success, -ENOTSUP to turn it off on a coordinator, negative
- *         errno from the radio.
+ *         errno from the radio, or an error of @ref ls_get_status()
+ *         (-ENODEV, -EWOULDBLOCK, -EDEADLK).
  */
 int ls_set_rx_always_on(struct ls_ctx *ctx, bool on);
 
@@ -696,8 +705,9 @@ void ls_unregister_frame_cb(struct ls_ctx *ctx, struct ls_frame_handler *handler
  * @param len   Payload length in bytes.
  * @return 0 on success, -EAGAIN if it does not fit in the duty cycle (see
  *         ls_dc_wait_ms()), -EDEADLK from the LoRa Star thread (e.g. a
- *         frame callback: use @ref ls_send_data_async()), -EWOULDBLOCK from
- *         an ISR, negative errno on other failures.
+ *         frame callback: use @ref ls_send_data_async()) or from the system
+ *         work queue, -EWOULDBLOCK from an ISR, an error of
+ *         @ref ls_send_data_async(), or that of the radio.
  */
 int ls_send_data(struct ls_ctx *ctx, uint16_t dst, const uint8_t *data, size_t len);
 
@@ -722,9 +732,10 @@ int ls_send_data(struct ls_ctx *ctx, uint16_t dst, const uint8_t *data, size_t l
  * @param len   Payload length in bytes.
  * @return 0 on ACK received, -ETIMEDOUT if all retries are exhausted,
  *         -EAGAIN if an attempt did not fit in the duty cycle (see
- *         ls_dc_wait_ms()), -EDEADLK from the LoRa Star thread (e.g. a frame callback: use
- *         @ref ls_send_data_ack_async()), -EWOULDBLOCK from an ISR,
- *         negative errno on other failures.
+ *         ls_dc_wait_ms()), -EDEADLK from the LoRa Star thread (e.g. a
+ *         frame callback: use @ref ls_send_data_ack_async()) or from the
+ *         system work queue, -EWOULDBLOCK from an ISR, an error of
+ *         @ref ls_send_data_ack_async(), or that of the radio.
  */
 int ls_send_data_ack(struct ls_ctx *ctx, uint16_t dst, const uint8_t *data, size_t len);
 

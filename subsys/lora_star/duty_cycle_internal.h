@@ -19,7 +19,8 @@
  *        legal limit is no longer kept.
  *
  * @param ctx  LoRa Star context.
- * @return 0, -ENODEV if ls_init() was not called, -EWOULDBLOCK from an ISR.
+ * @return 0, -ENODEV if ls_init() was not called, -EWOULDBLOCK from an ISR,
+ *         -EDEADLK from the system work queue.
  */
 int ls_dc_reset(struct ls_ctx *ctx);
 

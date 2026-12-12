@@ -133,11 +133,26 @@ typedef int (*ls_sync_fn)(struct ls_ctx *ctx, void *arg);
 /**
  * @brief Run @p fn(ctx, @p arg) in the LoRa Star thread and wait for it.
  *
- * Runs @p fn directly when called from the LoRa Star thread.
+ * Runs @p fn directly when called from the LoRa Star thread.  Refused
+ * from the system work queue: the radio driver ends a transmission from
+ * it, which the LoRa Star thread may be waiting for.
  *
+ * @param ctx  LoRa Star context.
+ * @param fn   Function to run.
+ * @param arg  Forwarded to @p fn.
  * @return What @p fn returned, -ENODEV if @ref ls_init() was not called,
- *         -EWOULDBLOCK from an ISR.
+ *         -EWOULDBLOCK from an ISR, -EDEADLK from the system work queue.
  */
 int ls_call_sync(struct ls_ctx *ctx, ls_sync_fn fn, void *arg);
+
+/**
+ * @brief Check whether the caller runs on the system work queue.
+ *
+ * Such a caller must not wait for the LoRa Star thread (see
+ * @ref ls_call_sync()).
+ *
+ * @return true on the system work queue.
+ */
+bool ls_on_sys_workq(void);
 
 #endif /* LORA_STAR_EVENT_H */

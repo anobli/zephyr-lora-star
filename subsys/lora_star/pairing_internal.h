@@ -114,6 +114,10 @@ struct ls_coord_pairing_ctx {
 	int64_t _sf_end;
 	/** Hands @c _sf_end to the LoRa Star thread. */
 	struct k_work_delayable _sf_work;
+	/** Number of windows opened. */
+	uint32_t _gen;
+	/** Value of @c _gen for the window a posted stop is to close. */
+	uint32_t _stop_gen;
 	/** Spreading factor of the PAIR_REQ, used for the PAIR_ACCEPT too. */
 	uint8_t _req_sf;
 	/** A node was sent the key: the window waits for it to join. */
@@ -187,9 +191,15 @@ int ls_pairing_coord_start(struct ls_coord_pairing_ctx *pair_ctx, ls_pairing_cb 
  * @brief Close the pairing window now.
  *
  * The callback given at start is called with -ECANCELED.  Not from an ISR.
+ * From the system work queue, which must not wait for the LoRa Star
+ * thread, the stop is posted: the callback follows the return, and
+ * ls_pairing_in_progress() is true until then.  A window opened again
+ * meanwhile is not stopped.
  *
  * @param pair_ctx  Coordinator pairing context.
- * @return 0 when closed, -EALREADY if the window was not open.
+ * @return 0 when closed (or, from the system work queue, about to be),
+ *         -EALREADY if the window was not open, -EBUSY if the LoRa Star
+ *         event queue is full (system work queue only: try again).
  */
 int ls_pairing_coord_stop(struct ls_coord_pairing_ctx *pair_ctx);
 
@@ -290,6 +300,10 @@ struct ls_node_pairing_ctx {
 	uint8_t _nonce[LS_NONCE_SIZE];
 	/** An attempt is running: from ls_pairing_node_start() until it ends. */
 	atomic_t _busy;
+	/** Number of attempts started. */
+	uint32_t _gen;
+	/** Value of @c _gen for the attempt a posted cancel is to end. */
+	uint32_t _stop_gen;
 	/** @endcond */
 };
 
@@ -324,9 +338,16 @@ int ls_pairing_node_start(struct ls_ctx *ctx, struct ls_node_pairing_ctx *pair_c
  * @brief Abandon a pairing attempt.
  *
  * The callback given at start is called with -ECANCELED.  Not from an ISR.
+ * From the system work queue, which must not wait for the LoRa Star
+ * thread, the cancel is posted: the callback follows the return.  An
+ * attempt started again meanwhile is not cancelled.  @p pair_ctx must then
+ * stay valid until the LoRa Star thread ran the cancel, even if the
+ * attempt ended first.
  *
  * @param pair_ctx  Node pairing context.
- * @return 0 when abandoned, -EALREADY if no attempt was running.
+ * @return 0 when abandoned (or, from the system work queue, about to be),
+ *         -EALREADY if no attempt was running, -EBUSY if the LoRa Star
+ *         event queue is full (system work queue only: try again).
  */
 int ls_pairing_node_cancel(struct ls_node_pairing_ctx *pair_ctx);
 

@@ -73,9 +73,12 @@ int ls_pairing_trigger(ls_pairing_cb cb, void *user_data);
  * @brief Stop the pairing started with @ref ls_pairing_trigger().
  *
  * Its callback is called with -ECANCELED.  Not from an ISR, nor from a
- * pairing callback.
+ * pairing callback.  From the system work queue (a button, say), the stop
+ * is posted to the LoRa Star thread and the callback follows the return.
  *
- * @return 0 when stopped, -EALREADY if no pairing was in progress.
+ * @return 0 when stopped (or, from the system work queue, about to be),
+ *         -EALREADY if no pairing was in progress, -EBUSY if the LoRa Star
+ *         event queue is full (system work queue only: try again).
  */
 int ls_pairing_cancel(void);
 

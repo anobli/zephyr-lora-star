@@ -1329,6 +1329,11 @@ static void ls_sync_call_fn(struct ls_ctx *ctx, void *arg)
 	k_sem_give(&call->done);
 }
 
+bool ls_on_sys_workq(void)
+{
+	return k_current_get() == k_work_queue_thread_get(&k_sys_work_q);
+}
+
 int ls_call_sync(struct ls_ctx *ctx, ls_sync_fn fn, void *arg)
 {
 	struct sync_call call = {.fn = fn, .arg = arg};
@@ -1345,6 +1350,14 @@ int ls_call_sync(struct ls_ctx *ctx, ls_sync_fn fn, void *arg)
 	}
 	if (k_current_get() == ls_tid) {
 		return fn(ctx, arg);
+	}
+	/*
+	 * The radio driver ends a transmission from the system work queue:
+	 * waiting there for the LoRa Star thread may block both.
+	 */
+	if (ls_on_sys_workq()) {
+		LOG_ERR("Waiting for the LoRa Star thread from the system work queue: refused");
+		return -EDEADLK;
 	}
 
 	k_sem_init(&call.done, 0, 1);
@@ -1615,6 +1628,11 @@ static int ls_sync_send_check(void)
 	}
 	/* The frame is sent by the thread that would wait for it. */
 	if (k_current_get() == ls_tid) {
+		return -EDEADLK;
+	}
+	/* Its transmission ends from the system work queue. */
+	if (ls_on_sys_workq()) {
+		LOG_ERR("Blocking send from the system work queue: refused");
 		return -EDEADLK;
 	}
 	return 0;

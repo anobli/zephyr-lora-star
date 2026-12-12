@@ -333,13 +333,44 @@ static struct {
 	uint8_t dev_eui[LS_DEV_EUI_SIZE];
 } pair_join;
 
-static void ls_join_pair_confirm_send(struct ls_ctx *ctx, bool again);
+static void ls_join_pair_confirm_send(struct ls_ctx *ctx);
 
+static void ls_join_pair_confirm_call(struct ls_ctx *ctx, void *arg)
+{
+	ARG_UNUSED(arg);
+	ls_join_pair_confirm_send(ctx);
+}
+
+/*
+ * Once the duty cycle lets the confirmation go: posted to the LoRa Star
+ * thread, never waited for (the system work queue ends its transmissions).
+ */
+static void ls_join_pair_confirm_work_fn(struct k_work *work)
+{
+	struct k_work_delayable *dwork = k_work_delayable_from_work(work);
+
+	if (ls_post_call(node_state.ctx, ls_join_pair_confirm_call, NULL) < 0) {
+		/* Event queue full: try again shortly. */
+		k_work_reschedule(dwork, K_MSEC(10));
+	}
+}
+
+static K_WORK_DELAYABLE_DEFINE(pair_confirm_work, ls_join_pair_confirm_work_fn);
+static bool pair_confirm_retried;
+
+/* LoRa Star thread. */
 static void ls_join_pair_confirm_done(int ret, void *user_data)
 {
+	uint32_t wait_ms;
+
 	/* Refused by the duty cycle: once more, when it fits. */
 	if (ret == -EAGAIN && user_data == NULL) {
-		ls_join_pair_confirm_send(node_state.ctx, true);
+		wait_ms = ls_dc_wait_ms(node_state.ctx, 0);
+		if (wait_ms == UINT32_MAX) {
+			LOG_WRN("Pairing confirmation does not fit the duty cycle");
+			return;
+		}
+		k_work_reschedule(&pair_confirm_work, K_MSEC(wait_ms));
 		return;
 	}
 	if (ret < 0) {
@@ -347,39 +378,15 @@ static void ls_join_pair_confirm_done(int ret, void *user_data)
 	}
 }
 
-/* System work queue: ls_dc_wait_ms() cannot run in the LoRa Star thread. */
-static void ls_join_pair_confirm_work_fn(struct k_work *work)
-{
-	struct k_work_delayable *dwork = k_work_delayable_from_work(work);
-	uint32_t wait_ms = ls_dc_wait_ms(node_state.ctx, 0);
-
-	if (wait_ms == UINT32_MAX) {
-		LOG_WRN("Pairing confirmation does not fit the duty cycle");
-		return;
-	}
-	if (wait_ms > 0) {
-		k_work_reschedule(dwork, K_MSEC(wait_ms));
-		return;
-	}
-	ls_join_pair_confirm_send(node_state.ctx, false);
-}
-
-static K_WORK_DELAYABLE_DEFINE(pair_confirm_work, ls_join_pair_confirm_work_fn);
-static bool pair_confirm_retried;
-
 /*
  * The coordinator's pairing ends once the new session is used: an empty
- * uplink, not given to its application. again: the duty cycle refused it:
- * sent once more, when it fits.
+ * uplink, not given to its application.  Refused by the duty cycle, it is
+ * sent once more, when it fits (LoRa Star thread).
  */
-static void ls_join_pair_confirm_send(struct ls_ctx *ctx, bool again)
+static void ls_join_pair_confirm_send(struct ls_ctx *ctx)
 {
 	int ret;
 
-	if (again) {
-		k_work_reschedule(&pair_confirm_work, K_NO_WAIT);
-		return;
-	}
 	ret = ls_send_async(ctx,
 			    &(struct ls_send_req){
 				    .type = LS_TYPE_DATA,
@@ -407,7 +414,7 @@ static void ls_join_pair_join_done(struct ls_ctx *ctx, int ret, void *user_data)
 		return;
 	}
 	pair_confirm_retried = false;
-	ls_join_pair_confirm_send(ctx, false);
+	ls_join_pair_confirm_send(ctx);
 }
 
 /* The coordinator's processing of the join after a pairing (see ls_join_start_common()). */

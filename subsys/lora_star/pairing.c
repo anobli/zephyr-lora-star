@@ -601,6 +601,7 @@ int ls_pairing_coord_start(struct ls_coord_pairing_ctx *pair_ctx, ls_pairing_cb 
 	pair_ctx->_pending = false;
 	pair_ctx->_sf_end = k_uptime_get() + MSEC_PER_SEC * CONFIG_LORA_STAR_PAIRING_WINDOW_S +
 			    ls_pairing_sf_margin_ms();
+	pair_ctx->_gen++;
 	pair_ctx->_pairing_open = true;
 	k_work_schedule(&pair_ctx->_close_work, K_SECONDS(CONFIG_LORA_STAR_PAIRING_WINDOW_S));
 
@@ -625,10 +626,35 @@ static int ls_pairing_coord_stop_sync(struct ls_ctx *ctx, void *arg)
 	return 0;
 }
 
+/* A stop posted from the system work queue, for the window it saw open. */
+static void ls_pairing_coord_stop_call(struct ls_ctx *ctx, void *arg)
+{
+	struct ls_coord_pairing_ctx *pair_ctx = arg;
+
+	if (pair_ctx->_gen == pair_ctx->_stop_gen) {
+		(void)ls_pairing_coord_stop_sync(ctx, pair_ctx);
+	}
+}
+
 int ls_pairing_coord_stop(struct ls_coord_pairing_ctx *pair_ctx)
 {
 	if (pair_ctx->_ctx == NULL) {
 		return -EALREADY;
+	}
+
+	/*
+	 * Posted, not waited for: the system work queue (pairing button)
+	 * ends the transmissions the LoRa Star thread waits for.
+	 */
+	if (ls_on_sys_workq()) {
+		if (!pair_ctx->_pairing_open) {
+			return -EALREADY;
+		}
+		pair_ctx->_stop_gen = pair_ctx->_gen;
+		if (ls_post_call(pair_ctx->_ctx, ls_pairing_coord_stop_call, pair_ctx) < 0) {
+			return -EBUSY;
+		}
+		return 0;
 	}
 
 	return ls_call_sync(pair_ctx->_ctx, ls_pairing_coord_stop_sync, pair_ctx);
@@ -819,6 +845,7 @@ int ls_pairing_node_start(struct ls_ctx *ctx, struct ls_node_pairing_ctx *pair_c
 	}
 
 	/* Bound to this attempt: a new start returns -EALREADY until it ends. */
+	pair_ctx->_gen++;
 	pair_ctx->_cb = cb;
 	pair_ctx->_cb_ud = user_data;
 
@@ -882,10 +909,32 @@ static int ls_pairing_node_cancel_sync(struct ls_ctx *ctx, void *arg)
 	return 0;
 }
 
+/* A cancel posted from the system work queue, for the attempt it saw. */
+static void ls_pairing_node_cancel_call(struct ls_ctx *ctx, void *arg)
+{
+	struct ls_node_pairing_ctx *pair_ctx = arg;
+
+	if (pair_ctx->_gen == pair_ctx->_stop_gen) {
+		(void)ls_pairing_node_cancel_sync(ctx, pair_ctx);
+	}
+}
+
 int ls_pairing_node_cancel(struct ls_node_pairing_ctx *pair_ctx)
 {
 	if (pair_ctx->_ctx == NULL) {
 		return -EALREADY;
+	}
+
+	/* Posted, not waited for: see ls_pairing_coord_stop(). */
+	if (ls_on_sys_workq()) {
+		if (!atomic_get(&pair_ctx->_busy)) {
+			return -EALREADY;
+		}
+		pair_ctx->_stop_gen = pair_ctx->_gen;
+		if (ls_post_call(pair_ctx->_ctx, ls_pairing_node_cancel_call, pair_ctx) < 0) {
+			return -EBUSY;
+		}
+		return 0;
 	}
 
 	return ls_call_sync(pair_ctx->_ctx, ls_pairing_node_cancel_sync, pair_ctx);
@@ -978,7 +1027,8 @@ int ls_pairing_cancel(void)
 
 	/*
 	 * Not under trigger_lock: the pairing callback runs before this
-	 * returns, and may start a new pairing.
+	 * returns (after it, from the system work queue), and may start a
+	 * new pairing.
 	 */
 #ifdef CONFIG_LORA_STAR_COORDINATOR
 	if (ls_is_coordinator(ctx)) {
