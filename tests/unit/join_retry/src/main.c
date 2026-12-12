@@ -97,7 +97,6 @@ static void retry_before(void *fixture)
 }
 
 /* The boot join went unanswered: the node joins again, soon. */
-ZTEST_EXPECT_FAIL(lora_star_join_retry, test_1_retried);
 ZTEST(lora_star_join_retry, test_1_retried)
 {
 	struct ls_status st;
@@ -108,7 +107,6 @@ ZTEST(lora_star_join_retry, test_1_retried)
 }
 
 /* One JOIN_REQ at a time, a new join each (JoinCnt), neither a burst nor a stop. */
-ZTEST_EXPECT_FAIL(lora_star_join_retry, test_2_backoff);
 ZTEST(lora_star_join_retry, test_2_backoff)
 {
 	uint32_t cnt[8];
@@ -129,7 +127,6 @@ ZTEST(lora_star_join_retry, test_2_backoff)
 }
 
 /* Joined: no more retries. */
-ZTEST_EXPECT_FAIL(lora_star_join_retry, test_3_stops_once_joined);
 ZTEST(lora_star_join_retry, test_3_stops_once_joined)
 {
 	uint8_t network_key[LS_NETWORK_KEY_SIZE];

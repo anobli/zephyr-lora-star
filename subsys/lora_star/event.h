@@ -79,9 +79,12 @@ struct ls_event {
 			 * @c ls_send_req::timeout_ms).
 			 */
 			uint32_t timeout_ms;
-			/** As in struct ls_send_req. */
+			/** Payload length of the response (see @ref ls_send_req). */
 			size_t resp_len;
+			/** Added to the window computed from @c resp_len, in ms. */
 			uint32_t guard_ms;
+			/** A single attempt: no retry. */
+			bool once;
 			/** Checks a frame that may be the response; may be NULL. */
 			ls_resp_cb resp_cb;
 			/** Called once the send ended; may be NULL. */

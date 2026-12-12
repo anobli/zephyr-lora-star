@@ -129,6 +129,23 @@ int ls_join_node_init(struct ls_ctx *ctx);
 void ls_join_uplink_result(struct ls_ctx *ctx, int result);
 
 /**
+ * @brief Start the join retries, from the shortest delay.
+ *
+ * Joins later if the node has the network key but no session, and again after
+ * each failure, less and less often (see @c CONFIG_LORA_STAR_JOIN_RETRY).
+ * Call from the LoRa Star thread, or before it starts (ls_init()).
+ *
+ * @param ctx  LoRa Star context.
+ */
+void ls_join_retry_start(struct ls_ctx *ctx);
+
+/**
+ * @brief Stop the join retries: the node joined, pairs, or its session or key
+ *        was cleared.  Any thread.
+ */
+void ls_join_retry_stop(void);
+
+/**
  * @brief Join with the network key a pairing gave.
  *
  * A join in flight, with the previous key, is cancelled first.  Once joined,

@@ -516,10 +516,11 @@ int ls_network_key_kcv(struct ls_ctx *ctx, uint8_t kcv[LS_KCV_SIZE]);
 /**
  * @brief Replace the network key.
  *
- * Saves @p key to Settings, then installs it and drops every session, which
- * were derived from the old key: a node also forgets its address; a
- * coordinator keeps its node table.  Nothing is started: a node gets an
- * address and a session again with @ref ls_join_start() (or a reboot).
+ * Saves @p key to Settings, then uses it and drops every session, since they
+ * were derived from the old key.  A node also forgets its address, then joins
+ * the new network on its own (with @c CONFIG_LORA_STAR_JOIN_RETRY; else it
+ * joins with @ref ls_join_start() or at the next boot).  A coordinator keeps
+ * its node table and cancels the queued downlinks.
  * Runs in the LoRa Star thread, the caller waits.  Not from an ISR.
  *
  * @param ctx  LoRa Star context.
@@ -562,14 +563,15 @@ int ls_network_key_clear(struct ls_ctx *ctx);
  *
  * On a node, the session with the coordinator; on a coordinator, the
  * session of every node.  Addresses and keys are kept.  DATA and ACK frames
- * are then refused until a join establishes a session again: a node joins
- * with @ref ls_join_start(), and a coordinator answers the frames it can no
- * longer verify with SESSION_UNKNOWN, which makes nodes join.  Runs in the
- * LoRa Star thread, the caller waits.  Not from an ISR.
+ * are then refused until a new join.  A node whose session is cleared here
+ * joins when asked to with @ref ls_join_start(): its automatic retries stop.
+ * A coordinator answers the DATA it can no longer verify with
+ * SESSION_UNKNOWN, which makes the node join.  Runs in the LoRa Star thread,
+ * the caller waits.  Not from an ISR.
  *
  * @param ctx  LoRa Star context.
  * @return 0 on success, -ENODEV if @ref ls_init() was not called,
- *         -EWOULDBLOCK from an ISR.
+ *         -EWOULDBLOCK from an ISR, -EDEADLK from the system work queue.
  */
 int ls_session_clear(struct ls_ctx *ctx);
 

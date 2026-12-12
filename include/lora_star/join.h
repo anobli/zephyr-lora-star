@@ -71,12 +71,10 @@ typedef void (*ls_join_done_cb)(struct ls_ctx *ctx, int result, void *user_data)
  * returns it on every join). The outcome is also reported to listeners as
  * @ref LS_NOTIFY_JOIN.
  *
- * Called automatically by @ref ls_init() when the node holds a network key,
- * and by the pairing handshake right after a fresh pairing completes — most
- * applications never need to call this directly.
- * It is exposed for an application that wants to manually re-establish a
- * session after detecting it has gone stale (e.g. repeated ACK timeouts
- * following a coordinator reboot).
+ * The stack joins by itself when it is needed: at boot, after a pairing, when
+ * the session no longer works, and again after a failed join (with
+ * @c CONFIG_LORA_STAR_JOIN_RETRY). An application calls this to join at
+ * another time, e.g. after @ref ls_session_clear().
  *
  * @param ctx        LoRa Star context; @p ctx->network_key must already be set.
  * @param dev_eui    This device's DevEUI (e.g. from @ref ls_get_dev_eui()).

@@ -425,14 +425,156 @@ static void ls_join_pair_join_done(struct ls_ctx *ctx, int ret, void *user_data)
 #endif
 
 static int ls_join_start_common(struct ls_ctx *ctx, const uint8_t dev_eui[LS_DEV_EUI_SIZE],
-				uint8_t sf, ls_join_done_cb done_cb, void *user_data);
+				uint8_t sf, bool once, ls_join_done_cb done_cb, void *user_data);
 static void ls_join_on_done(int ret, void *user_data);
+
+/*
+ * Join retries: a node with the network key but no session joins again,
+ * one JOIN_REQ at a time, backing off (CONFIG_LORA_STAR_JOIN_RETRY_*).
+ * The LoRa Star thread decides when; the work item only posts the join
+ * (the system work queue must not wait for the LoRa Star thread).
+ */
+#ifdef CONFIG_LORA_STAR_JOIN_RETRY
+#define RETRY_FIRST_MS       (CONFIG_LORA_STAR_JOIN_RETRY_FIRST_S * 1000U)
+#define RETRY_MAX_MS         (CONFIG_LORA_STAR_JOIN_RETRY_MAX_S * 1000U)
+#define RETRY_FAST_MS        (CONFIG_LORA_STAR_JOIN_RETRY_FAST_S * 1000LL)
+#define RETRY_SLOW_MS        (CONFIG_LORA_STAR_JOIN_RETRY_SLOW_S * 1000U)
+#define RETRY_DC_MAX_PERCENT CONFIG_LORA_STAR_JOIN_RETRY_DC_MAX_PERCENT
+#else
+#define RETRY_FIRST_MS       0U
+#define RETRY_MAX_MS         0U
+#define RETRY_FAST_MS        0LL
+#define RETRY_SLOW_MS        0U
+#define RETRY_DC_MAX_PERCENT 100
+#endif
+
+static void ls_join_retry_work_fn(struct k_work *work);
+
+struct join_retry {
+	/* Posts the next retry. */
+	struct k_work_delayable work;
+	struct ls_ctx *ctx;
+	/* The node is retrying: cleared to stop it. */
+	atomic_t armed;
+	/* Retries scheduled since it is, and since when. */
+	unsigned int count;
+	int64_t started;
+};
+
+static struct join_retry retry = {
+	.work = Z_WORK_DELAYABLE_INITIALIZER(ls_join_retry_work_fn),
+};
+
+/* ms, +/-25%: the nodes of one power supply boot together. */
+static uint32_t ls_join_retry_jitter(uint32_t ms)
+{
+	return ms * 3U / 4U + sys_rand32_get() % (ms / 2U + 1U);
+}
+
+static bool ls_join_retry_wanted(struct ls_ctx *ctx)
+{
+	return !ls_is_coordinator(ctx) && ls_is_network_key_set(ctx) && !ls_is_session_active(ctx);
+}
+
+/* Schedules the next retry, if the node still needs one. */
+static void ls_join_retry_schedule(struct ls_ctx *ctx)
+{
+	int64_t now = k_uptime_get();
+	uint32_t delay;
+
+	if (!IS_ENABLED(CONFIG_LORA_STAR_JOIN_RETRY) || !ls_join_retry_wanted(ctx)) {
+		ls_join_retry_stop();
+		return;
+	}
+	if (atomic_cas(&retry.armed, 0, 1)) {
+		retry.count = 0;
+		retry.started = now;
+	}
+	if (retry.count == 0) {
+		delay = sys_rand32_get() % (RETRY_FIRST_MS + 1U);
+	} else if (now - retry.started < RETRY_FAST_MS) {
+		uint64_t d = (uint64_t)RETRY_FIRST_MS << MIN(retry.count - 1U, 16U);
+
+		delay = ls_join_retry_jitter((uint32_t)MIN(d, (uint64_t)RETRY_MAX_MS));
+	} else if (RETRY_SLOW_MS > 0) {
+		delay = ls_join_retry_jitter(RETRY_SLOW_MS);
+	} else {
+		LOG_WRN("No session: no more join retries");
+		ls_join_retry_stop();
+		return;
+	}
+	retry.count++;
+	retry.ctx = ctx;
+	LOG_INF("No session: joining again in %u ms", delay);
+	k_work_reschedule(&retry.work, K_MSEC(delay));
+}
+
+static void ls_join_retry_call(struct ls_ctx *ctx, void *arg)
+{
+	uint8_t dev_eui[LS_DEV_EUI_SIZE];
+	int ret;
+
+	ARG_UNUSED(arg);
+
+	if (!atomic_get(&retry.armed)) {
+		return;
+	}
+	if (!ls_join_retry_wanted(ctx)) {
+		ls_join_retry_stop();
+		return;
+	}
+#ifdef CONFIG_LORA_STAR_DUTY_CYCLE
+	{
+		struct ls_dc_info info;
+
+		/* The rest is kept for the session to come (ACKs to downlinks). */
+		if (ls_dc_get(ctx, &info) == 0 &&
+		    (uint64_t)info.used_ms * 100U >
+			    (uint64_t)info.limit_ms * RETRY_DC_MAX_PERCENT) {
+			LOG_INF("Join retry put off: %u of %u ms of the duty cycle used",
+				info.used_ms, info.limit_ms);
+			k_work_reschedule(&retry.work, K_MSEC(ls_join_retry_jitter(RETRY_MAX_MS)));
+			return;
+		}
+	}
+#endif
+	ls_get_dev_eui(dev_eui);
+	ret = ls_join_start_common(ctx, dev_eui, 0, true, NULL, NULL);
+	/* -EBUSY: a join is in flight, its end decides. */
+	if (ret < 0 && ret != -EBUSY) {
+		LOG_WRN("Join retry failed to start: %d", ret);
+		ls_join_retry_schedule(ctx);
+	}
+}
+
+static void ls_join_retry_work_fn(struct k_work *work)
+{
+	struct k_work_delayable *dwork = k_work_delayable_from_work(work);
+	struct join_retry *r = CONTAINER_OF(dwork, struct join_retry, work);
+
+	if (ls_post_call(r->ctx, ls_join_retry_call, NULL) < 0) {
+		/* Event queue full: try again shortly. */
+		k_work_reschedule(dwork, K_MSEC(10));
+	}
+}
+
+void ls_join_retry_start(struct ls_ctx *ctx)
+{
+	ls_join_retry_stop();
+	ls_join_retry_schedule(ctx);
+}
+
+void ls_join_retry_stop(void)
+{
+	atomic_clear(&retry.armed);
+	(void)k_work_cancel_delayable(&retry.work);
+}
 
 int ls_join_after_pairing(struct ls_ctx *ctx, const uint8_t dev_eui[LS_DEV_EUI_SIZE])
 {
 	/* While the coordinator listens at the pairing SF. */
-	int ret = ls_join_start_common(ctx, dev_eui, LS_SF_PAIRING_WINDOW, ls_join_pair_join_done,
-				       NULL);
+	int ret = ls_join_start_common(ctx, dev_eui, LS_SF_PAIRING_WINDOW, false,
+				       ls_join_pair_join_done, NULL);
 
 	if (ret == -EBUSY) {
 		/* First: its end (cancelled) starts this join. */
@@ -561,6 +703,7 @@ static void ls_join_on_done(int ret, void *user_data)
 	struct join_node_state *st = user_data;
 	ls_join_done_cb done_cb = st->done_cb;
 	void *done_user_data = st->done_user_data;
+	int result = ret;
 
 	/* First: the callbacks may start a new join. */
 	atomic_clear(&st->busy);
@@ -583,16 +726,26 @@ static void ls_join_on_done(int ret, void *user_data)
 			LOG_WRN("Join after pairing failed to start: %d", ret);
 		}
 	}
+
+	/*
+	 * Joined: no more retries.  Failed (not cancelled by a pairing,
+	 * and no other join started meanwhile): again, later.
+	 */
+	if (result == 0) {
+		ls_join_retry_stop();
+	} else if (result != -ECANCELED && !atomic_get(&st->busy)) {
+		ls_join_retry_schedule(st->ctx);
+	}
 }
 
 int ls_join_start(struct ls_ctx *ctx, const uint8_t dev_eui[LS_DEV_EUI_SIZE],
 		  ls_join_done_cb done_cb, void *user_data)
 {
-	return ls_join_start_common(ctx, dev_eui, 0, done_cb, user_data);
+	return ls_join_start_common(ctx, dev_eui, 0, false, done_cb, user_data);
 }
 
 static int ls_join_start_common(struct ls_ctx *ctx, const uint8_t dev_eui[LS_DEV_EUI_SIZE],
-				uint8_t sf, ls_join_done_cb done_cb, void *user_data)
+				uint8_t sf, bool once, ls_join_done_cb done_cb, void *user_data)
 {
 	struct join_node_state *st = &node_state;
 	struct ls_join_req_payload rq;
@@ -667,6 +820,7 @@ static int ls_join_start_common(struct ls_ctx *ctx, const uint8_t dev_eui[LS_DEV
 				     */
 				    .guard_ms = sf == LS_SF_PAIRING_WINDOW ? PAIR_JOIN_GUARD_MS : 0,
 				    .sf = sf,
+				    .once = once,
 				    .resp_cb = ls_join_accept_cb,
 				    .done_cb = ls_join_on_done,
 				    .user_data = st,
@@ -719,7 +873,8 @@ static void ls_join_hello_join_handler(struct k_work *work)
 	struct hello_join *join = CONTAINER_OF(dwork, struct hello_join, work);
 
 	if (ls_post_call(join->ctx, ls_join_hello_join_call, NULL) < 0) {
-		LOG_WRN("Event queue full: join after COORD_HELLO dropped");
+		/* Event queue full: try again shortly. */
+		k_work_reschedule(dwork, K_MSEC(10));
 	}
 }
 

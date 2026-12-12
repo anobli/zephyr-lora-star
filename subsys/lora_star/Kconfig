@@ -188,38 +188,49 @@ config LORA_STAR_HELLO_REJOIN_SPREAD_S
 	  random delay of up to this, so that their JOIN_REQs do not
 	  collide and the coordinator's duty cycle can answer them.
 
+config LORA_STAR_JOIN_RETRY
+	bool "Join again while the node has no session"
+	default y
+	help
+	  A node with the network key but no session (its join failed: at
+	  boot, after pairing, ...) joins again, one JOIN_REQ at a time:
+	  first after a random delay of up to LORA_STAR_JOIN_RETRY_FIRST_S,
+	  then after it, doubled each time up to LORA_STAR_JOIN_RETRY_MAX_S
+	  (each +/-25%), for LORA_STAR_JOIN_RETRY_FAST_S; then every
+	  LORA_STAR_JOIN_RETRY_SLOW_S.  The retries stop once the node has a
+	  session, pairs, or loses its network key (or its session is
+	  cleared).  Without it, a node without a session joins again only
+	  on a COORD_HELLO.
+
 config LORA_STAR_JOIN_RETRY_FIRST_S
 	int "Join retry: first delay (s)"
 	default 30
 	range 1 3600
-	help
-	  A node with the network key but no session (its join failed: at
-	  boot, after pairing, ...) joins again, one JOIN_REQ at a time:
-	  first after a random delay of up to this, then after this, doubled
-	  each time up to LORA_STAR_JOIN_RETRY_MAX_S (each +/-25%), for
-	  LORA_STAR_JOIN_RETRY_FAST_S; then every LORA_STAR_JOIN_RETRY_SLOW_S.
-	  The retries stop once the node has a session, pairs, or loses its
-	  network key.
+	depends on LORA_STAR_JOIN_RETRY
 
 config LORA_STAR_JOIN_RETRY_MAX_S
 	int "Join retry: longest delay of the first phase (s)"
 	default 480
 	range 1 3600
+	depends on LORA_STAR_JOIN_RETRY
 
 config LORA_STAR_JOIN_RETRY_FAST_S
 	int "Join retry: length of the first phase (s)"
 	default 900
 	range 0 86400
+	depends on LORA_STAR_JOIN_RETRY
 
 config LORA_STAR_JOIN_RETRY_SLOW_S
 	int "Join retry: delay after the first phase (s, 0: no more retries)"
 	default 3600
 	range 0 86400
+	depends on LORA_STAR_JOIN_RETRY
 
 config LORA_STAR_JOIN_RETRY_DC_MAX_PERCENT
 	int "Join retry: skipped above this use of the duty cycle (%)"
 	default 50
 	range 1 100
+	depends on LORA_STAR_JOIN_RETRY
 	help
 	  With LORA_STAR_DUTY_CYCLE, a retry waits while more than this
 	  share of the hourly limit is used: the rest is kept for the

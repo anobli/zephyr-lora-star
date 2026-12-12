@@ -218,6 +218,8 @@ struct ls_ctx *ls_init(const struct device *lora_dev)
 		ret = ls_join_start(ctx, dev_eui, NULL, NULL);
 		if (ret < 0) {
 			LOG_WRN("Automatic join failed to start: %d", ret);
+			/* Its failure would have scheduled the next: now. */
+			ls_join_retry_start(ctx);
 		}
 	}
 #endif
@@ -712,7 +714,7 @@ static void ls_request_send_attempt(struct ls_ctx *ctx, struct ls_request *rq)
 static void ls_request_start(struct ls_ctx *ctx, struct ls_request *rq, const struct ls_event *ev)
 {
 	rq->tx = *ev;
-	rq->retries_left = CONFIG_LORA_STAR_TX_MAX_RETRIES;
+	rq->retries_left = ev->tx.once ? 0 : CONFIG_LORA_STAR_TX_MAX_RETRIES;
 	rq->fcnt = 0;
 	ls_request_send_attempt(ctx, rq);
 }
@@ -1415,6 +1417,10 @@ static void ls_drop_sessions(struct ls_ctx *ctx, bool forget_addr)
 	if (forget_addr) {
 		ls_set_own_addr(ctx, LS_ADDR_UNASSIGNED);
 	}
+#ifdef CONFIG_LORA_STAR_NODE
+	/* Cleared on purpose: no join until asked (a new key: see below). */
+	ls_join_retry_stop();
+#endif
 }
 
 static int ls_kcv_sync_fn(struct ls_ctx *ctx, void *arg)
@@ -1449,6 +1455,12 @@ static int ls_key_update_sync_fn(struct ls_ctx *ctx, void *arg)
 		if (ls_is_coordinator(ctx)) {
 			ls_coord_cancel_all();
 		}
+#ifdef CONFIG_LORA_STAR_NODE
+		/* A node joins the new network on its own (retry schedule). */
+		if (!ls_is_coordinator(ctx)) {
+			ls_join_retry_start(ctx);
+		}
+#endif
 	}
 	return ret;
 }
@@ -1701,6 +1713,7 @@ int ls_send_async(struct ls_ctx *ctx, const struct ls_send_req *req)
 	ev.tx.timeout_ms = req->timeout_ms;
 	ev.tx.resp_len = req->resp_len;
 	ev.tx.guard_ms = req->guard_ms;
+	ev.tx.once = req->once;
 	ev.tx.resp_cb = req->resp_cb;
 	ev.tx.done_cb = req->done_cb;
 	ev.tx.user_data = req->user_data;

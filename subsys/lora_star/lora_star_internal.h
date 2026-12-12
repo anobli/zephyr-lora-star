@@ -136,6 +136,8 @@ struct ls_send_req {
 	size_t resp_len;
 	/** Added to a window computed from @c resp_len (ms). */
 	uint32_t guard_ms;
+	/** A single attempt: no retry (CONFIG_LORA_STAR_TX_MAX_RETRIES ignored). */
+	bool once;
 	/**
 	 * Spreading factor: 0 for CONFIG_LORA_STAR_MODEM_SF, 7 to 12, or
 	 * @ref LS_SF_PAIRING_WINDOW.

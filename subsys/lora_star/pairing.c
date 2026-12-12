@@ -797,6 +797,9 @@ static void ls_pairing_node_on_done(int ret, void *user_data)
 		if (join_ret < 0) {
 			LOG_WRN("Automatic join failed to start: %d", join_ret);
 		}
+	} else {
+		/* Still keyed (network of before) without a session: join it. */
+		ls_join_retry_start(pair_ctx->_ctx);
 	}
 
 	/* The attempt is over: a new one may be started from cb. */
@@ -883,6 +886,8 @@ int ls_pairing_node_start(struct ls_ctx *ctx, struct ls_node_pairing_ctx *pair_c
 				 });
 	memset(jr_key, 0, sizeof(jr_key));
 	if (ret == 0) {
+		/* Its join follows: none of the network of before meanwhile. */
+		ls_join_retry_stop();
 		return 0;
 	}
 
