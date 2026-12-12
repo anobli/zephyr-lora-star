@@ -1149,6 +1149,115 @@ static void coord_short_before(void *fixture)
 
 ZTEST_SUITE(lora_star_pairing_timeout, NULL, timeout_setup, coord_short_before, coord_after, NULL);
 
+/*
+ * Calls from the system work queue, which the radio driver needs while the
+ * LoRa Star thread transmits
+ */
+
+static struct k_work g_victim;
+static int (*g_victim_fn)(void);
+static int g_victim_ret;
+static atomic_t g_victim_done;
+
+static void victim_handler(struct k_work *work)
+{
+	ARG_UNUSED(work);
+	g_victim_ret = ls_fake_radio_wait_send(K_MSEC(1000)) == 0 ? g_victim_fn() : -ETIME;
+	atomic_set(&g_victim_done, 1);
+}
+
+static int raw_tx_fn(struct ls_ctx *ctx, void *arg)
+{
+	static const uint8_t raw[LS_OVERHEAD_SIZE] = {0xFF};
+
+	ARG_UNUSED(arg);
+	return ls_mac_send_raw(ctx, raw, sizeof(raw));
+}
+
+/*
+ * fn() runs on the system work queue while the LoRa Star thread transmits;
+ * its result in g_victim_ret.  The transmission must not have waited for it.
+ */
+static void call_during_tx(int (*fn)(void))
+{
+	g_victim_fn = fn;
+	atomic_clear(&g_victim_done);
+	ls_fake_radio_dio1_on_sysworkq(true);
+	k_work_init(&g_victim, victim_handler);
+	k_work_submit(&g_victim);
+	zassert_ok(ls_call_sync(g_ctx, raw_tx_fn, NULL));
+	for (int i = 0; i < 300 && !atomic_get(&g_victim_done); i++) {
+		k_msleep(10);
+	}
+	ls_fake_radio_dio1_on_sysworkq(false);
+	zassert_true(atomic_get(&g_victim_done), "the call did not return");
+	zassert_true(ls_fake_radio_last_send_wait_ms() < 500,
+		     "the transmission waited %u ms for the work queue",
+		     ls_fake_radio_last_send_wait_ms());
+}
+
+/* The pairing callback ran within ms. */
+static bool pair_cb_within(int ms)
+{
+	for (int t = 0; t < ms && g_pair_calls == 0; t += 10) {
+		k_msleep(10);
+	}
+	return g_pair_calls > 0;
+}
+
+static int coord_stop_fn(void)
+{
+	return ls_pairing_coord_stop(&g_pair_ctx);
+}
+
+/* Stopped from a work item (a button): the stop is posted, not waited for. */
+#if !SHORT_WINDOW
+ZTEST_EXPECT_FAIL(lora_star_pairing_sysworkq, test_coord_stop_from_sysworkq);
+#endif
+ZTEST(lora_star_pairing_sysworkq, test_coord_stop_from_sysworkq)
+{
+	call_during_tx(coord_stop_fn);
+	zassert_ok(g_victim_ret);
+	zassert_true(pair_cb_within(1000), "not stopped");
+	zassert_equal(g_pair_result, -ECANCELED);
+}
+
+static int status_fn(void)
+{
+	struct ls_status st;
+
+	return ls_get_status(g_ctx, &st);
+}
+
+/* A call that waits for the LoRa Star thread: refused, not hung. */
+#if !SHORT_WINDOW
+ZTEST_EXPECT_FAIL(lora_star_pairing_sysworkq, test_sync_call_from_sysworkq_refused);
+#endif
+ZTEST(lora_star_pairing_sysworkq, test_sync_call_from_sysworkq_refused)
+{
+	call_during_tx(status_fn);
+	zassert_equal(g_victim_ret, -EDEADLK);
+}
+
+static int send_fn(void)
+{
+	static const uint8_t data[] = {0x01};
+
+	return ls_send_data(g_ctx, 0x0001, data, sizeof(data));
+}
+
+/* A send that waits for its end: refused, not hung. */
+#if !SHORT_WINDOW
+ZTEST_EXPECT_FAIL(lora_star_pairing_sysworkq, test_sync_send_from_sysworkq_refused);
+#endif
+ZTEST(lora_star_pairing_sysworkq, test_sync_send_from_sysworkq_refused)
+{
+	call_during_tx(send_fn);
+	zassert_equal(g_victim_ret, -EDEADLK);
+}
+
+ZTEST_SUITE(lora_star_pairing_sysworkq, NULL, timeout_setup, coord_long_before, coord_after, NULL);
+
 #ifdef CONFIG_LORA_STAR_NODE
 
 /*
@@ -1549,6 +1658,28 @@ ZTEST(lora_star_pairing_node, test_sf_node_listens_back_at_modem_sf)
 }
 
 #endif /* CONFIG_LORA_STAR_MODEM_SF != LS_PAIRING_SF */
+
+static int node_cancel_fn(void)
+{
+	return ls_pairing_node_cancel(&g_node_pair_ctx);
+}
+
+/* Cancelled from a work item (a button): posted, not waited for. */
+ZTEST_EXPECT_FAIL(lora_star_pairing_node, test_node_cancel_from_sysworkq);
+ZTEST(lora_star_pairing_node, test_node_cancel_from_sysworkq)
+{
+	const uint8_t *sent;
+
+	zassert_ok(ls_pairing_node_start(g_ctx, &g_node_pair_ctx, test_pairing_cb, NULL));
+	for (int i = 0; i < 50 && (sent = ls_fake_radio_get_tx(NULL)) == NULL; i++) {
+		k_msleep(10);
+	}
+	zassert_not_null(sent, "PAIR_REQ not sent");
+	call_during_tx(node_cancel_fn);
+	zassert_ok(g_victim_ret);
+	zassert_true(pair_cb_within(1000), "not cancelled");
+	zassert_equal(g_pair_result, -ECANCELED);
+}
 
 ZTEST_SUITE(lora_star_pairing_node, NULL, node_setup, node_before, node_after, NULL);
 

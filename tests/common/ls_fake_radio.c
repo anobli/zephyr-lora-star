@@ -41,6 +41,24 @@ static struct lora_modem_config last_cfg[2]; /* [tx] */
 static uint32_t tx_frequency;
 static uint8_t tx_datarate;
 
+/*
+ * As the SX126x driver: the end of a transmission is handled by a work item
+ * on the system work queue, which lora_send() waits for (bounded here).
+ */
+#define DIO1_WAIT_MAX_MS 2000
+static bool dio1_sysworkq;
+static uint32_t last_send_wait_ms;
+static K_SEM_DEFINE(send_entered, 0, 1);
+static K_SEM_DEFINE(dio1_done, 0, 1);
+
+static void dio1_fn(struct k_work *work)
+{
+	ARG_UNUSED(work);
+	k_sem_give(&dio1_done);
+}
+
+static K_WORK_DEFINE(dio1_work, dio1_fn);
+
 /* Records the configuration; returns what a test set as return_val. */
 static int config_capture(const struct device *dev, const struct lora_modem_config *config)
 {
@@ -61,7 +79,36 @@ static int send_capture(const struct device *dev, uint8_t *data, uint32_t len)
 	memcpy(captured_tx.data, data, n);
 	captured_tx.len = n;
 	captured_tx.valid = true;
+
+	if (dio1_sysworkq) {
+		int64_t start = k_uptime_get();
+
+		k_sem_reset(&dio1_done);
+		k_sem_give(&send_entered);
+		k_work_submit(&dio1_work);
+		(void)k_sem_take(&dio1_done, K_MSEC(DIO1_WAIT_MAX_MS));
+		last_send_wait_ms = (uint32_t)(k_uptime_get() - start);
+	}
 	return 0;
+}
+
+void ls_fake_radio_dio1_on_sysworkq(bool on)
+{
+	if (on) {
+		k_sem_reset(&send_entered);
+		last_send_wait_ms = 0;
+	}
+	dio1_sysworkq = on;
+}
+
+int ls_fake_radio_wait_send(k_timeout_t timeout)
+{
+	return k_sem_take(&send_entered, timeout);
+}
+
+uint32_t ls_fake_radio_last_send_wait_ms(void)
+{
+	return last_send_wait_ms;
 }
 
 static int recv_async_capture(const struct device *dev, lora_recv_cb cb, void *user_data)
@@ -106,6 +153,8 @@ void ls_fake_radio_reset(void)
 	memset(last_cfg, 0, sizeof(last_cfg));
 	tx_frequency = 0;
 	tx_datarate = 0;
+	/* A test that stopped early does not slow the next ones down. */
+	dio1_sysworkq = false;
 
 	fake_lora_config_fake.custom_fake = config_capture;
 	fake_lora_send_fake.custom_fake = send_capture;

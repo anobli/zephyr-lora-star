@@ -27,6 +27,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <zephyr/device.h>
+#include <zephyr/kernel.h>
 #include <zephyr/drivers/lora.h>
 #include <zephyr/drivers/lora/lora_fake.h>
 
@@ -101,3 +102,27 @@ uint32_t ls_fake_radio_tx_frequency(void);
  * @return The spreading factor, 0 if none since ls_fake_radio_reset().
  */
 uint8_t ls_fake_radio_tx_datarate(void);
+
+/**
+ * @brief Make lora_send() wait, as the SX126x driver does, for a work item
+ *        on the system work queue that ends the transmission (at most 2 s).
+ *        Off after ls_fake_radio_reset().
+ *
+ * @param on  true to make it wait.
+ */
+void ls_fake_radio_dio1_on_sysworkq(bool on);
+
+/**
+ * @brief Wait until a send starts (with ls_fake_radio_dio1_on_sysworkq()).
+ *
+ * @param timeout  How long to wait.
+ * @return 0, or -EAGAIN on timeout.
+ */
+int ls_fake_radio_wait_send(k_timeout_t timeout);
+
+/**
+ * @brief Get how long the last send waited for its system work queue item.
+ *
+ * @return The time in ms: about 2000 if the queue was blocked meanwhile.
+ */
+uint32_t ls_fake_radio_last_send_wait_ms(void);
