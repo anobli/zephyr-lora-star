@@ -126,3 +126,19 @@ int ls_fake_radio_wait_send(k_timeout_t timeout);
  * @return The time in ms: about 2000 if the queue was blocked meanwhile.
  */
 uint32_t ls_fake_radio_last_send_wait_ms(void);
+
+/** A frame sent, as logged by the fake radio. */
+struct ls_fake_tx_entry {
+	uint8_t type;     /**< Its first byte (version and type) */
+	uint32_t len;     /**< Its length in bytes */
+	uint8_t data[32]; /**< Its first bytes */
+	int64_t at_ms;    /**< Uptime it was sent at, in ms */
+};
+
+/**
+ * @brief Get the frames sent since the last ls_fake_radio_reset().
+ *
+ * @param log  Set to the first of them.
+ * @return How many there are; the first 64 are kept.
+ */
+size_t ls_fake_radio_tx_log(const struct ls_fake_tx_entry **log);

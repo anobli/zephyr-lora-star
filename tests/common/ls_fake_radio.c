@@ -41,6 +41,11 @@ static struct lora_modem_config last_cfg[2]; /* [tx] */
 static uint32_t tx_frequency;
 static uint8_t tx_datarate;
 
+/* Every frame sent since the last reset: type byte and uptime. */
+#define TX_LOG_SIZE 64
+static struct ls_fake_tx_entry tx_log[TX_LOG_SIZE];
+static atomic_t tx_log_len;
+
 /*
  * As the SX126x driver: the end of a transmission is handled by a work item
  * on the system work queue, which lora_send() waits for (bounded here).
@@ -80,6 +85,19 @@ static int send_capture(const struct device *dev, uint8_t *data, uint32_t len)
 	captured_tx.len = n;
 	captured_tx.valid = true;
 
+	{
+		atomic_val_t i = atomic_inc(&tx_log_len);
+
+		if (i < TX_LOG_SIZE) {
+			tx_log[i].type = n > 0 ? data[0] : 0;
+			tx_log[i].len = n;
+			memcpy(tx_log[i].data, data, MIN(n, sizeof(tx_log[i].data)));
+			tx_log[i].at_ms = k_uptime_get();
+		} else {
+			atomic_set(&tx_log_len, TX_LOG_SIZE);
+		}
+	}
+
 	if (dio1_sysworkq) {
 		int64_t start = k_uptime_get();
 
@@ -104,6 +122,12 @@ void ls_fake_radio_dio1_on_sysworkq(bool on)
 int ls_fake_radio_wait_send(k_timeout_t timeout)
 {
 	return k_sem_take(&send_entered, timeout);
+}
+
+size_t ls_fake_radio_tx_log(const struct ls_fake_tx_entry **log)
+{
+	*log = tx_log;
+	return MIN((size_t)atomic_get(&tx_log_len), TX_LOG_SIZE);
 }
 
 uint32_t ls_fake_radio_last_send_wait_ms(void)
@@ -155,6 +179,7 @@ void ls_fake_radio_reset(void)
 	tx_datarate = 0;
 	/* A test that stopped early does not slow the next ones down. */
 	dio1_sysworkq = false;
+	atomic_clear(&tx_log_len);
 
 	fake_lora_config_fake.custom_fake = config_capture;
 	fake_lora_send_fake.custom_fake = send_capture;
