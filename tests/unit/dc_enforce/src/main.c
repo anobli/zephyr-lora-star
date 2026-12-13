@@ -21,6 +21,7 @@
 #include <lora_star/coord.h>
 #include <lora_star/frame.h>
 #include <lora_star/join.h>
+#include <lora_star/nvm.h>
 
 #include "coord_internal.h"
 #include "crypto.h"
@@ -55,7 +56,7 @@ struct dc_spend {
 static int spend_fn(struct ls_ctx *ctx, void *arg)
 {
 	struct dc_spend *s = arg;
-	int64_t now = k_uptime_get();
+	int64_t now = ls_dc_now();
 
 	ls_dc_state_restore(&ctx->_dc.band[s->band], s->ms, 1, now);
 	if (s->notice) {
@@ -96,8 +97,6 @@ static void *dc_setup(void)
 	g_ctx = ls_init(ls_fake_radio_dev());
 	zassert_not_null(g_ctx);
 	zassert_ok(ls_coord_table_init(g_ctx));
-	/* The airtime spent is counted in the hour before. */
-	k_sleep(K_MINUTES(61));
 	return NULL;
 }
 
@@ -401,7 +400,7 @@ static int spend_ago_fn(struct ls_ctx *ctx, void *arg)
 	struct dc_spend_at *s = arg;
 
 	ls_dc_state_restore(&ctx->_dc.band[LS_DC_BAND_G1], s->ms, s->long_ago ? LS_DC_MINUTES : 1,
-			    k_uptime_get());
+			    ls_dc_now());
 	return 0;
 }
 
@@ -410,7 +409,7 @@ static int set_used_fn(struct ls_ctx *ctx, void *arg)
 {
 	memset(&ctx->_dc, 0, sizeof(ctx->_dc));
 	ls_dc_state_restore(&ctx->_dc.band[LS_DC_BAND_G1], NODE_LIMIT * POINTER_TO_UINT(arg) / 100,
-			    1, k_uptime_get());
+			    1, ls_dc_now());
 	return 0;
 }
 
@@ -495,8 +494,8 @@ ZTEST(lora_star_dc_enforce, test_watch_level_expires)
 	struct ls_dc_watcher *w;
 
 	become_node();
-	/* The level of the tests before comes down within a minute. */
-	k_msleep(61000);
+	/* The level of the tests before, gone with ls_dc_reset(): no call for it. */
+	zassert_equal(level(), LS_DC_OK);
 	memset(wlog, 0, sizeof(wlog));
 	w = ls_dc_watch(g_ctx, watch_cb, &wlog[0]);
 	zassert_not_null(w);

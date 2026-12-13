@@ -15,7 +15,8 @@
  * @brief Duty-cycle accounting (EU868).
  *
  * The airtime a device spends on each band over the last hour, minute
- * by minute, RAM only: a reboot forgets it.
+ * by minute; kept across reboots with @c CONFIG_LORA_STAR_NVM
+ * (see lora_star/nvm.h).
  */
 
 /** Minutes in the accounting window. */
@@ -38,11 +39,11 @@ enum ls_dc_band {
 /**
  * @brief Airtime spent over the last hour, minute by minute.
  *
- * ms[] has one box per minute.  Minute m (uptime / 60 s) uses box
+ * ms[] has one box per minute.  Minute m (duty-cycle clock / 60 s) uses box
  * m % LS_DC_BOXES, so each box is used again 61 minutes later.
  */
 struct ls_dc_band_state {
-	/** Latest minute counted: uptime / 60 s. */
+	/** Latest minute counted: duty-cycle clock / 60 s. */
 	uint32_t last;
 	/** Time spent transmitting in each minute, in ms: 60000 at most. */
 	uint16_t ms[LS_DC_BOXES];

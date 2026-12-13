@@ -17,6 +17,7 @@
 #include <lora_star/pairing.h>
 #include <lora_star/coord.h>
 #include <lora_star/join.h>
+#include <lora_star/nvm.h>
 #ifdef CONFIG_LORA_STAR_NODE
 #include <zephyr/drivers/hwinfo.h>
 #endif
@@ -29,6 +30,7 @@
 #include "join_internal.h"
 #include "lora_star_internal.h"
 #include "mac.h"
+#include "nvm_internal.h"
 #include "pairing_internal.h"
 #include "radio.h"
 #include "storage.h"
@@ -226,6 +228,8 @@ struct ls_ctx *ls_init(const struct device *lora_dev)
 #endif
 
 done:
+	/* The airtime kept across reboots, on the band of the boot role. */
+	ls_nvm_boot(ctx);
 #ifdef CONFIG_LORA_STAR_SHELL
 	ls_shell_init(ctx);
 #endif

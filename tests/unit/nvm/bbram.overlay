@@ -1,0 +1,17 @@
+/*
+ * Copyright (c) 2026 Alexandre Bailon <abailon@baylibre.com>
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+/ {
+	chosen {
+		lora-star,bbram = &ls_bbram;
+	};
+
+	ls_bbram: bbram {
+		compatible = "zephyr,bbram-emul";
+		/* As the STM32WL's 20 backup registers. */
+		size = <80>;
+		status = "okay";
+	};
+};

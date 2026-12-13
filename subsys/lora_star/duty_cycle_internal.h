@@ -15,14 +15,31 @@
 #include <lora_star/frame.h>
 
 /**
- * @brief Forget the airtime spent, as a reboot does.  For tests only: the
- *        legal limit is no longer kept.
+ * @brief Forget the airtime spent, the one kept across reboots too.  For
+ *        tests only: the legal limit is no longer kept.
  *
  * @param ctx  LoRa Star context.
  * @return 0, -ENODEV if ls_init() was not called, -EWOULDBLOCK from an ISR,
  *         -EDEADLK from the system work queue.
  */
 int ls_dc_reset(struct ls_ctx *ctx);
+
+/**
+ * @brief Base of the duty-cycle clock, in ms: it starts at 2 hours at boot.
+ *
+ * So the airtime restored at boot (see lora_star/nvm.h), spent before it,
+ * falls in positive minutes.
+ */
+#define LS_DC_CLOCK_BASE_MS (2LL * 60 * 60 * 1000)
+
+/**
+ * @brief The duty-cycle clock: the uptime plus @ref LS_DC_CLOCK_BASE_MS.
+ *
+ * The stack passes it as @c now_ms to the functions below.
+ *
+ * @return The duty-cycle clock now, in ms.
+ */
+int64_t ls_dc_now(void);
 
 /**
  * @brief Band a frequency belongs to.
@@ -57,12 +74,12 @@ uint32_t ls_dc_limit_ms(enum ls_dc_band band);
  *
  * @param b           Airtime state to count it in.
  * @param airtime_ms  Time on air of the frame, in ms.
- * @param now_ms      When the frame started (uptime, in ms).
+ * @param now_ms      When the frame started (duty-cycle clock, in ms).
  */
 void ls_dc_state_record(struct ls_dc_band_state *b, uint32_t airtime_ms, int64_t now_ms);
 
 /**
- * @brief Count airtime spent earlier.
+ * @brief Count airtime spent earlier, as restored after a reboot.
  *
  * Fills the minute given up to 60 s, then the one before it, and so on.
  * What would be more than an hour old is dropped.
@@ -71,7 +88,7 @@ void ls_dc_state_record(struct ls_dc_band_state *b, uint32_t airtime_ms, int64_t
  * @param airtime_ms  Airtime, in ms.
  * @param age         Latest minute it was spent in: 1 for the one before
  *                    the current one, up to LS_DC_MINUTES.
- * @param now_ms      The uptime now, in ms.
+ * @param now_ms      The duty-cycle clock now, in ms.
  */
 void ls_dc_state_restore(struct ls_dc_band_state *b, uint32_t airtime_ms, uint32_t age,
 			 int64_t now_ms);
@@ -82,7 +99,7 @@ void ls_dc_state_restore(struct ls_dc_band_state *b, uint32_t airtime_ms, uint32
  * @param b       Airtime state.
  * @param age     Which minute: 0 for the current one, up to LS_DC_MINUTES
  *                for the oldest.
- * @param now_ms  The uptime now, in ms.
+ * @param now_ms  The duty-cycle clock now, in ms.
  * @return The time spent transmitting in that minute, in ms.
  */
 uint32_t ls_dc_state_minute_ms(const struct ls_dc_band_state *b, uint32_t age, int64_t now_ms);
@@ -91,7 +108,7 @@ uint32_t ls_dc_state_minute_ms(const struct ls_dc_band_state *b, uint32_t age, i
  * @brief Airtime spent in the last hour.
  *
  * @param b       Airtime state.
- * @param now_ms  The uptime now, in ms.
+ * @param now_ms  The duty-cycle clock now, in ms.
  * @return The airtime, in ms.
  */
 uint32_t ls_dc_state_used_ms(const struct ls_dc_band_state *b, int64_t now_ms);
@@ -102,7 +119,7 @@ uint32_t ls_dc_state_used_ms(const struct ls_dc_band_state *b, int64_t now_ms);
  * @param b         Airtime state.
  * @param limit_ms  Airtime allowed per hour, in ms.
  * @param need_ms   Time on air of the frame, in ms.
- * @param now_ms    The uptime now, in ms.
+ * @param now_ms    The duty-cycle clock now, in ms.
  * @return The wait in ms, 0 if the frame fits now, UINT32_MAX if it never
  *         does (@p need_ms above @p limit_ms).
  */
@@ -115,7 +132,7 @@ uint32_t ls_dc_state_fit_ms(const struct ls_dc_band_state *b, uint32_t limit_ms,
  * @param dc          Duty-cycle state.
  * @param band        Band the frame is sent on.
  * @param airtime_ms  Time on air of the frame, in ms.
- * @param now_ms      When the frame started (uptime, in ms).
+ * @param now_ms      When the frame started (duty-cycle clock, in ms).
  */
 void ls_dc_record(struct ls_dc *dc, enum ls_dc_band band, uint32_t airtime_ms, int64_t now_ms);
 
@@ -124,7 +141,7 @@ void ls_dc_record(struct ls_dc *dc, enum ls_dc_band band, uint32_t airtime_ms, i
  *
  * @param dc      Duty-cycle state.
  * @param band    The band.
- * @param now_ms  The uptime now, in ms.
+ * @param now_ms  The duty-cycle clock now, in ms.
  * @return The airtime spent on the band in the last hour, in ms.
  */
 uint32_t ls_dc_used_ms(const struct ls_dc *dc, enum ls_dc_band band, int64_t now_ms);
@@ -135,7 +152,7 @@ uint32_t ls_dc_used_ms(const struct ls_dc *dc, enum ls_dc_band band, int64_t now
  * @param dc       Duty-cycle state.
  * @param band     Band the frame is to be sent on.
  * @param need_ms  Time on air of the frame, in ms.
- * @param now_ms   The uptime now, in ms.
+ * @param now_ms   The duty-cycle clock now, in ms.
  * @return The wait in ms, 0 if the frame fits now, UINT32_MAX if it never
  *         does.
  */

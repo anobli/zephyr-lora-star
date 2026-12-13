@@ -13,6 +13,7 @@
 #include "ls_test_frames.h"
 
 #include <lora_star/lora_star.h>
+#include <lora_star/duty_cycle.h>
 #include <lora_star/frame.h>
 #include <lora_star/coord.h>
 
@@ -1977,9 +1978,7 @@ ZTEST(lora_star_status, test_duty_cycle_levels)
 	g_ctx->role = LS_ROLE_NODE;
 	zassert_ok(ls_dc_get(g_ctx, &info));
 	used = info.used_ms;
-	/* The airtime spent is counted in the minutes before. */
-	k_sleep(K_MINUTES(2));
-	now = k_uptime_get();
+	now = ls_dc_now();
 
 	/* Up to the LOW threshold. */
 	zassert_ok(ls_call_sync(

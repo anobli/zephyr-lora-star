@@ -8,6 +8,7 @@
 #include <zephyr/kernel.h>
 
 #include <lora_star/pairing.h>
+#include <lora_star/nvm.h>
 
 #include "crypto.h"
 #include "duty_cycle_internal.h"
@@ -15,6 +16,7 @@
 #include "frame_internal.h"
 #include "lora_star_internal.h"
 #include "mac.h"
+#include "nvm_internal.h"
 #include "pairing_internal.h"
 #include "radio.h"
 
@@ -97,7 +99,9 @@ static int ls_mac_radio_tx(struct ls_ctx *ctx, uint8_t *buf, size_t len, uint8_t
 {
 	bool coord = ls_is_coordinator(ctx);
 	/* Before the send, which blocks for the airtime. */
-	int64_t start = k_uptime_get();
+	int64_t start = ls_dc_now();
+	enum ls_dc_band band = ls_dc_band_of(ls_radio_tx_frequency(coord));
+	uint32_t air = ls_mac_airtime_sf_ms(ctx, sf, len);
 	bool on_air;
 	int ret;
 
@@ -109,16 +113,17 @@ static int ls_mac_radio_tx(struct ls_ctx *ctx, uint8_t *buf, size_t len, uint8_t
 	(void)ls_radio_rx_stop(ctx->radio_dev);
 
 	ls_radio_set_coordinator(coord);
+	/* Kept across a reboot before it goes out (RAM-like NVM). */
+	ls_nvm_dc_pre_tx(ctx, band, air, start);
 	ret = ls_radio_tx(ctx->radio_dev, buf, len, sf, &on_air);
 	/* Counted if it may have gone on air, even on error. */
 	if (on_air) {
-		uint32_t air = ls_mac_airtime_sf_ms(ctx, sf, len);
-
-		ls_dc_record(&ctx->_dc, ls_dc_band_of(ls_radio_tx_frequency(coord)), air, start);
+		ls_dc_record(&ctx->_dc, band, air, start);
 		if (notice) {
 			ls_dc_state_record(&ctx->_dc.notice, air, start);
 		}
 	}
+	ls_nvm_dc_tx_done(ctx, band, air, on_air);
 	if (ret < 0) {
 		LS_STAT_INC(ctx, tx_errors);
 	} else {

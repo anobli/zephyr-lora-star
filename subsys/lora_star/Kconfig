@@ -331,6 +331,105 @@ config LORA_STAR_MAX_DC_WATCHERS
 	default 2
 	range 1 16
 
+config LORA_STAR_NVM
+	bool "Keep the duty cycle across reboots"
+	default y
+	select CRC
+	help
+	  Keep the airtime of the last hour across reboots, with the time
+	  it was saved at (see lora_star/nvm.h): else each reboot gives a
+	  fresh hourly budget, and a device rebooting over and over sends
+	  without limit. Needs CONFIG_RTC=y and an RTC that keeps time
+	  across resets: DT chosen lora-star,rtc, else alias rtc (the build
+	  fails without). While it is not set, the airtime starts from
+	  nothing at boot.
+	  This option is about the duty cycle: the role, the network key
+	  and the paired nodes are always kept, in Settings.
+
+if LORA_STAR_NVM
+
+config LORA_STAR_NVM_RTC_INIT
+	bool "Set the RTC if it is not set"
+	default y
+	help
+	  Only the time elapsed matters: an RTC not set (first power-up, a
+	  power loss without backup battery) is set to 2000-01-01 at boot,
+	  the airtime then starting from nothing. Disable if the application
+	  sets it before ls_init(). An application that sets it later must
+	  not set it back: a record ahead of the RTC is dropped at the next
+	  boot.
+
+DT_CHOSEN_LS_BBRAM := lora-star,bbram
+DT_CHOSEN_LS_RETENTION := lora-star,retention
+
+choice LORA_STAR_NVM_BACKEND
+	prompt "Storage of the state kept across reboots"
+	default LORA_STAR_NVM_BACKEND_AUTO
+
+config LORA_STAR_NVM_BACKEND_AUTO
+	bool "Battery-backed RAM if the board names one, else flash"
+	help
+	  BBRAM if DT chosen lora-star,bbram names one and CONFIG_BBRAM=y,
+	  else flash (Settings).
+
+config LORA_STAR_NVM_BACKEND_BBRAM
+	bool "Battery-backed RAM (DT chosen lora-star,bbram)"
+	depends on BBRAM
+	depends on $(dt_chosen_enabled,$(DT_CHOSEN_LS_BBRAM))
+
+config LORA_STAR_NVM_BACKEND_RETENTION
+	bool "Retained RAM (DT chosen lora-star,retention)"
+	depends on RETENTION
+	depends on $(dt_chosen_enabled,$(DT_CHOSEN_LS_RETENTION))
+	help
+	  A retention area: survives resets, not a power loss.
+
+config LORA_STAR_NVM_BACKEND_FLASH
+	bool "Flash (Settings)"
+
+config LORA_STAR_NVM_BACKEND_CUSTOM
+	bool "The application's (ls_nvm_set_backend())"
+
+endchoice
+
+config LORA_STAR_NVM_BBRAM
+	def_bool LORA_STAR_NVM_BACKEND_BBRAM || \
+		(LORA_STAR_NVM_BACKEND_AUTO && $(dt_chosen_enabled,$(DT_CHOSEN_LS_BBRAM)))
+	depends on BBRAM
+
+config LORA_STAR_NVM_FLASH
+	def_bool LORA_STAR_NVM_BACKEND_FLASH || \
+		(LORA_STAR_NVM_BACKEND_AUTO && !LORA_STAR_NVM_BBRAM)
+
+config LORA_STAR_NVM_BBRAM_OFFSET
+	int "Offset of the records in the battery-backed RAM (bytes)"
+	default 0
+	depends on LORA_STAR_NVM_BBRAM
+	help
+	  The records take 40 bytes from there (64 with both roles,
+	  CONFIG_LORA_STAR_ROLE_DUAL).
+
+config LORA_STAR_NVM_FLASH_SAVE_MIN
+	int "On flash: store the duty cycle every (minutes), if it changed"
+	default 15
+	range 1 60
+	depends on LORA_STAR_NVM_FLASH || LORA_STAR_NVM_BACKEND_CUSTOM
+
+config LORA_STAR_NVM_FLASH_GUARD_PERCENT
+	int "On flash: airtime counted at each boot (% of the hourly limit)"
+	default 10
+	range 1 50
+	depends on LORA_STAR_NVM_FLASH || LORA_STAR_NVM_BACKEND_CUSTOM
+	help
+	  The duty cycle is also stored as soon as this much airtime went
+	  unsaved, so a reboot loses less: each boot counts it as spent,
+	  and a device rebooting over and over runs out of airtime. A frame
+	  that would take the unsaved airtime to it is stored before it goes
+	  out: at SF12, frames longer than the guard each cost a flash write
+	  before they are sent (a few ms, more if the flash erases a page).
+
+endif # LORA_STAR_NVM
+
 endmenu # Duty cycle
 
 menu "Modem"

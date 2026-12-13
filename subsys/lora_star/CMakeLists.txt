@@ -13,6 +13,7 @@ zephyr_library_sources(
   lora_star.c
   storage.c
   join.c
+  nvm.c
 )
 
 zephyr_library_sources_ifdef(CONFIG_LORA_STAR_COORDINATOR coord.c)

@@ -10,6 +10,8 @@
 #include <zephyr/settings/settings.h>
 #include <zephyr/sys/reboot.h>
 #include <zephyr/logging/log.h>
+#include <lora_star/nvm.h>
+#include "nvm_internal.h"
 #include "storage.h"
 #include "lora_star_internal.h"
 
@@ -27,6 +29,9 @@ LOG_MODULE_REGISTER(ls_storage, CONFIG_LORA_STAR_LOG_LEVEL);
 #define KEY_COORD_BOOT_CNT  "ls/coord/boot_cnt"
 #define KEY_COORD_TOMB_ROOT "ls/coord/tomb"
 #define KEY_COORD_TOMB_FMT  "ls/coord/tomb/%02x%02x%02x%02x%02x%02x%02x%02x"
+
+/* NVM records (CONFIG_LORA_STAR_NVM_FLASH), one per group. */
+#define KEY_NVM_FMT "ls/nvm/%u"
 
 /* Not under ls/common: a factory reset keeps it (see storage.h). */
 #define KEY_NODE_JOIN_CNT "ls/node/join_cnt"
@@ -54,7 +59,8 @@ static int ls_storage_load_one_cb(const char *key, size_t len, settings_read_cb 
 				  void *cb_arg, void *param)
 {
 	struct ls_storage_load_one *l = param;
-	uint8_t buf[8];
+	/* As large as the largest value loaded this way (an NVM record). */
+	uint8_t buf[64];
 
 	/* A key below this one: not it. */
 	if (key != NULL) {
@@ -434,8 +440,40 @@ static void ls_storage_delete_coord_nodes(void)
 }
 #endif
 
+#ifdef CONFIG_LORA_STAR_NVM_FLASH
+int ls_storage_nvm_load(unsigned int group, void *buf, size_t len)
+{
+	char key[16];
+
+	if (len > 64) {
+		return -EINVAL;
+	}
+	snprintf(key, sizeof(key), KEY_NVM_FMT, group);
+	return ls_storage_load_one(key, buf, len);
+}
+
+int ls_storage_nvm_save(unsigned int group, const void *buf, size_t len)
+{
+	char key[16];
+
+	snprintf(key, sizeof(key), KEY_NVM_FMT, group);
+	return settings_save_one(key, buf, len);
+}
+
+int ls_storage_nvm_delete(unsigned int group)
+{
+	char key[16];
+
+	snprintf(key, sizeof(key), KEY_NVM_FMT, group);
+	return settings_delete(key);
+}
+#endif
+
 int ls_factory_reset(void)
 {
+	/* The duty cycle too: the operator provisions the device again. */
+	ls_nvm_erase_all_sync();
+
 #ifdef CONFIG_LORA_STAR_COORDINATOR
 	/* Before next_addr itself is deleted: it bounds the node records. */
 	ls_storage_delete_coord_nodes();

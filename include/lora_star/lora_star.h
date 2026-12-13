@@ -907,9 +907,9 @@ void ls_notify_unregister(struct ls_ctx *ctx, struct ls_notify_listener *listene
 /**
  * @brief Perform a factory reset.
  *
- * Erases what the device saved: its network key, its boot role and the node
- * table (coordinator).  A node keeps its JoinCnt, which protects its joins
- * from replays.
+ * Erases what the device saved: its network key, its boot role, the node
+ * table (coordinator) and the airtime kept across reboots.  The counters that
+ * protect from replays stay: JoinCnt on a node, BootCnt on a coordinator.
  *
  * With @c CONFIG_REBOOT, the device then reboots and this does not return.
  * Without it, the state in RAM stays in use until the next reboot.

@@ -31,6 +31,7 @@
 #include "lora_star_internal.h"
 #include "mac.h"
 #include "radio.h"
+#include "nvm_internal.h"
 
 LOG_MODULE_REGISTER(ls_duty_cycle, CONFIG_LORA_STAR_LOG_LEVEL);
 
@@ -230,7 +231,7 @@ uint32_t ls_dc_frame_wait_ms(struct ls_ctx *ctx, enum ls_frame_type type, uint8_
 	enum ls_dc_band band = ls_dc_tx_band(ctx);
 	uint32_t need = ls_mac_airtime_sf_ms(ctx, sf, frame_len);
 	uint32_t floor = 0;
-	int64_t now = k_uptime_get();
+	int64_t now = ls_dc_now();
 	uint32_t wait;
 
 	if (class == DC_STD) {
@@ -311,7 +312,7 @@ static void ls_dc_timer_cb(struct k_timer *timer)
 static void ls_dc_info_fill(struct ls_ctx *ctx, struct ls_dc_info *info, enum ls_dc_level prev)
 {
 	enum ls_dc_band band = ls_dc_tx_band(ctx);
-	int64_t now = k_uptime_get();
+	int64_t now = ls_dc_now();
 	uint64_t pct100;
 
 	info->used_ms = ls_dc_used_ms(&ctx->_dc, band, now);
@@ -355,7 +356,7 @@ void ls_dc_level_update(struct ls_ctx *ctx, struct ls_dc_info *out)
 	if (dc_level == LS_DC_OK) {
 		k_timer_stop(&dc_timer);
 	} else if (k_timer_remaining_get(&dc_timer) == 0) {
-		int64_t now = k_uptime_get();
+		int64_t now = ls_dc_now();
 
 		k_timer_start(&dc_timer, K_MSEC(60000 - now % 60000 + 1), K_NO_WAIT);
 	}
@@ -447,6 +448,7 @@ static int ls_dc_reset_fn(struct ls_ctx *ctx, void *arg)
 {
 	ARG_UNUSED(arg);
 	memset(&ctx->_dc, 0, sizeof(ctx->_dc));
+	ls_nvm_erase_all();
 	return 0;
 }
 

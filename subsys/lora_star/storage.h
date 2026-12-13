@@ -23,9 +23,40 @@
  */
 int ls_storage_init(void);
 
-/*
- * A count (JoinCnt, BootCnt) lost or damaged starts again above this: above
- * any the other side may have seen (one per join or boot: years).
+/**
+ * @brief Load an NVM record (@c CONFIG_LORA_STAR_NVM_FLASH), saved under
+ *        `ls/nvm/<group>`.
+ *
+ * @param group  Group of the record (@ref ls_nvm_group).
+ * @param buf    Receives the record.
+ * @param len    Its length in bytes, 64 at most.
+ * @return 0, -ENOENT if there is none, -EIO if it is damaged (another
+ *         length), -EINVAL if @p len is above 64.
+ */
+int ls_storage_nvm_load(unsigned int group, void *buf, size_t len);
+
+/**
+ * @brief Save an NVM record.
+ *
+ * @param group  Group of the record (@ref ls_nvm_group).
+ * @param buf    The record.
+ * @param len    Its length in bytes, 64 at most.
+ * @return 0 on success, negative errno on failure.
+ */
+int ls_storage_nvm_save(unsigned int group, const void *buf, size_t len);
+
+/**
+ * @brief Delete an NVM record.
+ *
+ * @param group  Group of the record (@ref ls_nvm_group).
+ * @return 0 on success, negative errno on failure.
+ */
+int ls_storage_nvm_delete(unsigned int group);
+
+/**
+ * Where a count (JoinCnt, BootCnt) lost or damaged starts again.  Each join
+ * or boot adds one: it takes years to reach this, so the other side has only
+ * seen lower ones.
  */
 #define LS_STORAGE_COUNT_JUMP 65536U
 
