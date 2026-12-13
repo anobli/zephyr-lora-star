@@ -14,3 +14,34 @@
 		gpios = <&gpiob 13 (GPIO_ACTIVE_LOW | GPIO_PULL_UP)>;
 	};
 };
+
+/*
+ * The duty cycle kept across reboots (CONFIG_LORA_STAR_NVM): the RTC keeps
+ * the time across resets, the backup registers (80 bytes) the airtime.
+ * Both are in the backup domain: a power loss without VBAT clears them.
+ * The RTC runs from the module's 32.768 kHz crystal (LSE): the LSI is off
+ * by several percent, which would age the airtime out too early.  The RTC
+ * clock source can only be chosen once per backup-domain reset: a board
+ * run before with the LSI (the board's default) keeps it until a power
+ * cycle without VBAT.
+ */
+/ {
+	chosen {
+		lora-star,rtc = &rtc;
+		lora-star,bbram = &bbram;
+	};
+};
+
+&clk_lse {
+	status = "okay";
+};
+
+&rtc {
+	clocks = <&rcc STM32_CLOCK(APB1, 10)>,
+		 <&rcc STM32_SRC_LSE RTC_SEL(1)>;
+	status = "okay";
+};
+
+&bbram {
+	status = "okay";
+};

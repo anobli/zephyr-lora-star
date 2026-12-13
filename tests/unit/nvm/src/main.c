@@ -52,34 +52,6 @@
 #endif
 
 static struct ls_ctx *g_ctx;
-
-/* Not kept yet: the tests fail until the NVM layer is in. */
-ZTEST_EXPECT_FAIL(lora_star_nvm, test_record_encode);
-ZTEST_EXPECT_FAIL(lora_star_nvm, test_record_decode);
-ZTEST_EXPECT_FAIL(lora_star_nvm, test_record_decode_busy);
-#ifdef CONFIG_LORA_STAR_NVM_RTC_INIT
-ZTEST_EXPECT_FAIL(lora_star_nvm, test_restored);
-ZTEST_EXPECT_FAIL(lora_star_nvm, test_flushed);
-ZTEST_EXPECT_FAIL(lora_star_nvm, test_time_off);
-ZTEST_EXPECT_FAIL(lora_star_nvm, test_rtc_back);
-ZTEST_EXPECT_FAIL(lora_star_nvm, test_band_kept);
-ZTEST_EXPECT_FAIL(lora_star_nvm, test_crash_during_frame);
-#if defined(CONFIG_LORA_STAR_NVM_FLASH)
-ZTEST_EXPECT_FAIL(lora_star_nvm, test_damaged);
-ZTEST_EXPECT_FAIL(lora_star_nvm, test_erased);
-ZTEST_EXPECT_FAIL(lora_star_nvm, test_flash_boot_guard);
-ZTEST_EXPECT_FAIL(lora_star_nvm, test_flash_reboot_loop);
-ZTEST_EXPECT_FAIL(lora_star_nvm, test_flash_early_save);
-ZTEST_EXPECT_FAIL(lora_star_nvm, test_flash_periodic);
-ZTEST_EXPECT_FAIL(lora_star_nvm, test_flash_flush);
-#else
-ZTEST_EXPECT_FAIL(lora_star_nvm, test_ram_each_frame);
-#endif
-#endif
-#ifdef CONFIG_LORA_STAR_NVM_BACKEND_CUSTOM
-ZTEST_EXPECT_FAIL(lora_star_nvm, test_set_backend);
-#endif
-
 static const struct device *const rtc = DEVICE_DT_GET(DT_ALIAS(rtc));
 
 /* ---------------------------------------------------------------------- */
