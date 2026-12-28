@@ -11,3 +11,6 @@ target_sources(app PRIVATE
 )
 target_include_directories(app PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../common)
 target_include_directories(app PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../../subsys/lora_star)
+if(TEST_RTC_UNSET)
+  target_compile_definitions(app PRIVATE TEST_RTC_UNSET=1)
+endif()

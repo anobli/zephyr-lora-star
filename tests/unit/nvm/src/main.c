@@ -7,7 +7,9 @@
  * The duty cycle kept across reboots (lora_star/nvm.h). A reboot is
  * ls_nvm_boot() again, in the LoRa Star thread: the backend (flash, the
  * emulated BBRAM, the test's own) and the emulated RTC keep their state,
- * as across a real reboot. The RTC is moved to stand for the time off.
+ * as across a real reboot. The RTC is moved to stand for the time off;
+ * without its time (TEST_RTC_UNSET, or no CONFIG_RTC), the time off is not
+ * known and counts as none.
  */
 
 #include <errno.h>
@@ -42,8 +44,8 @@
 #define FLASH IS_ENABLED(CONFIG_LORA_STAR_NVM_FLASH)
 #define RAM                                                                                        \
 	(IS_ENABLED(CONFIG_LORA_STAR_NVM_BBRAM) || IS_ENABLED(CONFIG_LORA_STAR_NVM_BACKEND_CUSTOM))
-/* No RTC time: nothing is kept. */
-#define UNSET (!IS_ENABLED(CONFIG_LORA_STAR_NVM_RTC_INIT))
+/* No RTC time: the time off is not known. */
+#define UNSET (IS_ENABLED(TEST_RTC_UNSET) || !IS_ENABLED(CONFIG_RTC))
 
 #ifdef CONFIG_LORA_STAR_NVM_FLASH_GUARD_PERCENT
 #define GUARD_MS (NODE_LIMIT * CONFIG_LORA_STAR_NVM_FLASH_GUARD_PERCENT / 100U)
@@ -52,7 +54,6 @@
 #endif
 
 static struct ls_ctx *g_ctx;
-static const struct device *const rtc = DEVICE_DT_GET(DT_ALIAS(rtc));
 
 /* ---------------------------------------------------------------------- */
 /* The test's own backend: RAM, as BBRAM would be. */
@@ -151,7 +152,24 @@ static uint32_t rounded(uint32_t ms)
 /* The airtime a reboot starts with, nothing kept: the guard on flash. */
 static uint32_t fresh(void)
 {
-	return FLASH && !UNSET ? GUARD_MS : 0U;
+	return FLASH ? GUARD_MS : 0U;
+}
+
+#ifdef CONFIG_RTC
+static const struct device *const rtc = DEVICE_DT_GET(DT_ALIAS(rtc));
+
+/* 2026-01-01 00:00:00, a Thursday. */
+static void rtc_set(void)
+{
+	static const struct rtc_time t = {
+		.tm_year = 126,
+		.tm_mon = 0,
+		.tm_mday = 1,
+		.tm_wday = 4,
+		.tm_isdst = -1,
+	};
+
+	zassert_ok(rtc_set_time(rtc, &t));
 }
 
 /* Move the RTC by s seconds: the time off. */
@@ -169,6 +187,16 @@ static void rtc_shift(int64_t s)
 	rt.tm_isdst = -1;
 	zassert_ok(rtc_set_time(rtc, &rt));
 }
+#else
+static void rtc_set(void)
+{
+}
+
+static void rtc_shift(int64_t s)
+{
+	ARG_UNUSED(s);
+}
+#endif
 
 /* The record stored is damaged. */
 static void corrupt(void)
@@ -192,6 +220,9 @@ static void *nvm_setup(void)
 	if (IS_ENABLED(CONFIG_LORA_STAR_NVM_BACKEND_CUSTOM)) {
 		zassert_equal(ls_nvm_set_backend(NULL), -EINVAL);
 		zassert_ok(ls_nvm_set_backend(&custom_backend));
+	}
+	if (!UNSET) {
+		rtc_set();
 	}
 	ls_fake_radio_reset();
 	g_ctx = ls_init(ls_fake_radio_dev());
@@ -276,8 +307,22 @@ ZTEST(lora_star_nvm, test_record_decode)
 	zassert_true(ls_nvm_dc_decode(&rec, now, 100000 + 62 * 60, &dc));
 	zassert_equal(ls_dc_used_ms(&dc, LS_DC_BAND_G1, now), 0);
 
-	/* Refused: the RTC before the record, damaged, unknown. */
-	zassert_false(ls_nvm_dc_decode(&rec, now, 99999, &dc));
+	/* Time off not known (RTC set back, no time now): as if none. */
+	memset(&dc, 0, sizeof(dc));
+	zassert_true(ls_nvm_dc_decode(&rec, now, 99999, &dc));
+	zassert_equal(ls_dc_used_ms(&dc, LS_DC_BAND_G1, now + 55 * 60000LL), 3000);
+	zassert_equal(ls_dc_used_ms(&dc, LS_DC_BAND_G1, now + 60 * 60000LL), 0);
+	memset(&dc, 0, sizeof(dc));
+	zassert_true(ls_nvm_dc_decode(&rec, now, 0, &dc));
+	zassert_equal(ls_dc_used_ms(&dc, LS_DC_BAND_G1, now + 55 * 60000LL), 3000);
+
+	/* Nor if saved without the time, though the RTC has it now. */
+	ls_nvm_dc_encode(&src, &g1, 1, now, 0, &bad);
+	memset(&dc, 0, sizeof(dc));
+	zassert_true(ls_nvm_dc_decode(&bad, now, 100000, &dc));
+	zassert_equal(ls_dc_used_ms(&dc, LS_DC_BAND_G1, now + 55 * 60000LL), 3000);
+
+	/* Refused: damaged, unknown. */
 	bad = rec;
 	bad.b[0].slot[3] ^= 1;
 	zassert_false(ls_nvm_dc_decode(&bad, now, 100000, &dc));
@@ -318,10 +363,6 @@ ZTEST(lora_star_nvm, test_restored)
 	zassert_equal(used(), spent);
 	/* Not flushed: on flash, under the guard, which the boot counts. */
 	reboot();
-	if (UNSET) {
-		zassert_equal(used(), 0);
-		return;
-	}
 	zassert_true(used() >= spent, "%u < %u: a reboot forgot the airtime", used(), spent);
 	if (RAM) {
 		zassert_equal(used(), rounded(spent));
@@ -335,10 +376,6 @@ ZTEST(lora_star_nvm, test_flushed)
 
 	zassert_ok(ls_nvm_flush(g_ctx));
 	reboot();
-	if (UNSET) {
-		zassert_equal(used(), 0);
-		return;
-	}
 	zassert_equal(used(), rounded(spent) + fresh());
 }
 
@@ -365,25 +402,24 @@ ZTEST(lora_star_nvm, test_time_off)
 	zassert_equal(used(), fresh(), "an hour off, the airtime is still spent");
 }
 
-/* The RTC set back: the record cannot be aged, nothing is kept. */
+/* The RTC set back: the time off is not known, all of it is kept. */
 ZTEST(lora_star_nvm, test_rtc_back)
 {
+	uint32_t spent;
+
 	if (UNSET) {
 		ztest_test_skip();
 	}
-	send(3);
+	spent = send(3);
 	zassert_ok(ls_nvm_flush(g_ctx));
 	rtc_shift(-10 * 60);
 	reboot();
-	zassert_equal(used(), fresh());
+	zassert_equal(used(), rounded(spent) + fresh());
 }
 
 /* A damaged record: nothing is kept. */
 ZTEST(lora_star_nvm, test_damaged)
 {
-	if (UNSET) {
-		ztest_test_skip();
-	}
 	send(3);
 	zassert_ok(ls_nvm_flush(g_ctx));
 	corrupt();
@@ -408,9 +444,6 @@ ZTEST(lora_star_nvm, test_damaged)
 /* ls_dc_reset() and ls_factory_reset() erase it. */
 ZTEST(lora_star_nvm, test_erased)
 {
-	if (UNSET) {
-		ztest_test_skip();
-	}
 	send(3);
 	zassert_ok(ls_nvm_flush(g_ctx));
 	zassert_ok(ls_dc_reset(g_ctx));
@@ -443,9 +476,6 @@ ZTEST(lora_star_nvm, test_band_kept)
 	struct band_used b = {.band = LS_DC_BAND_G3};
 	uint32_t spent;
 
-	if (UNSET) {
-		ztest_test_skip();
-	}
 	g_ctx->role = LS_ROLE_COORDINATOR;
 	spent = send(3);
 	zassert_ok(ls_nvm_flush(g_ctx));
@@ -465,7 +495,7 @@ ZTEST(lora_star_nvm, test_ram_each_frame)
 {
 	uint32_t n;
 
-	if (!RAM || UNSET) {
+	if (!RAM) {
 		ztest_test_skip();
 	}
 	n = stores();
@@ -483,7 +513,7 @@ ZTEST(lora_star_nvm, test_flash_boot_guard)
 	/* (No guard without flash: skipped.) */
 	uint32_t boots = DIV_ROUND_UP(NODE_LIMIT, MAX(GUARD_MS, 1U));
 
-	if (!FLASH || UNSET) {
+	if (!FLASH) {
 		ztest_test_skip();
 	}
 	for (uint32_t i = 1; i <= boots; i++) {
@@ -509,9 +539,6 @@ static int crash_mid_frame_fn(struct ls_ctx *ctx, void *arg)
 
 ZTEST(lora_star_nvm, test_crash_during_frame)
 {
-	if (UNSET) {
-		ztest_test_skip();
-	}
 	zassert_ok(ls_call_sync(g_ctx, crash_mid_frame_fn, NULL));
 	reboot();
 	zassert_true(used() >= 7611, "%u: the frame on air at the crash forgotten", used());
@@ -524,7 +551,7 @@ ZTEST(lora_star_nvm, test_flash_reboot_loop)
 	uint32_t per_boot = (GUARD_MS - 1) / air;
 	uint32_t real = 0;
 
-	if (!FLASH || UNSET) {
+	if (!FLASH) {
 		ztest_test_skip();
 	}
 	reboot();
@@ -542,7 +569,7 @@ ZTEST(lora_star_nvm, test_flash_early_save)
 	uint32_t frames = DIV_ROUND_UP(GUARD_MS, air);
 	uint32_t n;
 
-	if (!FLASH || UNSET) {
+	if (!FLASH) {
 		ztest_test_skip();
 	}
 	n = stores();
@@ -557,7 +584,7 @@ ZTEST(lora_star_nvm, test_flash_periodic)
 {
 	uint32_t n;
 
-	if (!FLASH || UNSET) {
+	if (!FLASH) {
 		ztest_test_skip();
 	}
 	n = stores();
@@ -573,7 +600,7 @@ ZTEST(lora_star_nvm, test_flash_flush)
 {
 	uint32_t n;
 
-	if (!FLASH || UNSET) {
+	if (!FLASH) {
 		ztest_test_skip();
 	}
 	n = stores();
@@ -586,18 +613,44 @@ ZTEST(lora_star_nvm, test_flash_flush)
 	zassert_equal(stores(), n + 1);
 }
 
-/* No RTC time: nothing is stored, nothing restored. */
-ZTEST(lora_star_nvm, test_rtc_unset)
+/* No RTC time: kept across the reboot, then an hour of uptime clears it. */
+ZTEST(lora_star_nvm, test_no_time_kept)
+{
+	uint32_t spent;
+
+	if (!UNSET) {
+		ztest_test_skip();
+	}
+	spent = send(3);
+	zassert_ok(ls_nvm_flush(g_ctx));
+	reboot();
+	zassert_equal(used(), rounded(spent) + fresh());
+	k_sleep(K_MINUTES(50));
+	zassert_equal(used(), rounded(spent) + fresh());
+	k_sleep(K_MINUTES(11));
+	zassert_equal(used(), 0);
+}
+
+/*
+ * No RTC time: the airtime ages in the record while the device is up and
+ * silent, else one rebooting within the hour would never get it back.
+ */
+ZTEST(lora_star_nvm, test_no_time_ages)
 {
 	if (!UNSET) {
 		ztest_test_skip();
 	}
 	send(3);
-	zassert_ok(ls_nvm_flush(g_ctx));
-	zassert_equal(stores(), 0);
-	reboot();
-	zassert_equal(used(), 0);
-	zassert_equal(stores(), 0);
+	for (int i = 0; i < 12; i++) {
+		k_sleep(K_MINUTES(20));
+		reboot();
+	}
+	if (RAM) {
+		zassert_equal(used(), 0, "%u ms never aged", used());
+	} else {
+		/* Each boot counts the guard: 12 of them would fill the band. */
+		zassert_true(used() < NODE_LIMIT, "the guards never aged");
+	}
 }
 
 /* The backend is given before ls_init(), and only a custom one. */
