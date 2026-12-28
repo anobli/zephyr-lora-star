@@ -371,4 +371,15 @@ ZTEST(coord_table, test_next_addr_damaged)
 	zassert_equal(ls_coord_add_node_auto(g_ctx, eui(2), NULL), LS_ADDR_MIN + 2);
 }
 
+/* A factory reset erases every node, though next_addr does not bound them. */
+ZTEST(coord_table, test_factory_reset_next_addr_lost)
+{
+	fill_table();
+	zassert_ok(settings_delete("ls/coord/next_addr"));
+	zassert_ok(ls_factory_reset());
+	reload();
+	zassert_equal(active_nodes(), 0, "%d nodes left", active_nodes());
+	zassert_equal(ls_coord_get()->next_addr, LS_ADDR_MIN);
+}
+
 ZTEST_SUITE(coord_table, NULL, coord_setup, coord_before, coord_after, NULL);
