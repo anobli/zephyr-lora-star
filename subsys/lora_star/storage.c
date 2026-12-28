@@ -25,6 +25,7 @@ LOG_MODULE_REGISTER(ls_storage, CONFIG_LORA_STAR_LOG_LEVEL);
 
 #define KEY_COORD_ROOT      "ls/coord"
 #define KEY_COORD_NEXT_ADDR "ls/coord/next_addr"
+#define KEY_COORD_NODE_ROOT "ls/coord/node"
 #define KEY_COORD_NODE_FMT  "ls/coord/node/%04x"
 #define KEY_COORD_BOOT_CNT  "ls/coord/boot_cnt"
 #define KEY_COORD_TOMB_ROOT "ls/coord/tomb"
@@ -347,17 +348,18 @@ uint32_t ls_storage_coord_load_tomb(const uint8_t dev_eui[LS_DEV_EUI_SIZE])
 	return join_cnt;
 }
 
-/* Tombstone keys found by a pass of ls_storage_delete_tombs(). */
-struct tomb_list {
+/* Keys found by a pass of ls_storage_delete_subtree(). */
+struct key_list {
+	const char *root;
 	char keys[8][48];
 	size_t count;
 	bool more;
 };
 
-static int ls_storage_list_tomb_cb(const char *key, size_t len, settings_read_cb read_cb,
-				   void *cb_arg, void *param)
+static int ls_storage_list_key_cb(const char *key, size_t len, settings_read_cb read_cb,
+				  void *cb_arg, void *param)
 {
-	struct tomb_list *list = param;
+	struct key_list *list = param;
 
 	ARG_UNUSED(len);
 	ARG_UNUSED(read_cb);
@@ -370,22 +372,22 @@ static int ls_storage_list_tomb_cb(const char *key, size_t len, settings_read_cb
 		list->more = true;
 		return 0;
 	}
-	snprintf(list->keys[list->count++], sizeof(list->keys[0]), KEY_COORD_TOMB_ROOT "/%s", key);
+	snprintf(list->keys[list->count++], sizeof(list->keys[0]), "%s/%s", list->root, key);
 	return 0;
 }
 
 /*
- * Delete every tombstone: listed first, deleted after, a few at a time.
+ * Delete every key below root: listed first, deleted after, a few at a time.
  * Stops on the first failed delete (it would list the same keys again).
  */
-static void ls_storage_delete_tombs(void)
+static void ls_storage_delete_subtree(const char *root)
 {
-	struct tomb_list list;
+	struct key_list list;
 
 	do {
 		memset(&list, 0, sizeof(list));
-		(void)settings_load_subtree_direct(KEY_COORD_TOMB_ROOT, ls_storage_list_tomb_cb,
-						   &list);
+		list.root = root;
+		(void)settings_load_subtree_direct(root, ls_storage_list_key_cb, &list);
 		for (size_t i = 0; i < list.count; i++) {
 			if (settings_delete(list.keys[i]) < 0) {
 				return;
@@ -405,38 +407,6 @@ int ls_storage_node_load_join_cnt(uint32_t *join_cnt)
 int ls_storage_node_save_join_cnt(uint32_t join_cnt)
 {
 	return settings_save_one(KEY_NODE_JOIN_CNT, &join_cnt, sizeof(join_cnt));
-}
-#endif
-
-#ifdef CONFIG_LORA_STAR_COORDINATOR
-static int ls_storage_read_next_addr_cb(const char *key, size_t len, settings_read_cb read_cb,
-					void *cb_arg, void *param)
-{
-	ARG_UNUSED(key);
-
-	if (len == sizeof(uint16_t) && read_cb(cb_arg, param, len) == len) {
-		return 0;
-	}
-
-	return -EINVAL;
-}
-
-/*
- * Delete every per-node record. Addresses are handed out incrementally from
- * LS_ADDR_MIN, so all records sit below the persisted next_addr.
- */
-static void ls_storage_delete_coord_nodes(void)
-{
-	uint16_t next_addr = LS_ADDR_MIN;
-
-	settings_load_subtree_direct(KEY_COORD_NEXT_ADDR, ls_storage_read_next_addr_cb, &next_addr);
-
-	for (uint32_t addr = LS_ADDR_MIN; addr < next_addr; addr++) {
-		char key[32];
-
-		snprintf(key, sizeof(key), KEY_COORD_NODE_FMT, addr);
-		settings_delete(key);
-	}
 }
 #endif
 
@@ -475,9 +445,9 @@ int ls_factory_reset(void)
 	ls_nvm_erase_all_sync();
 
 #ifdef CONFIG_LORA_STAR_COORDINATOR
-	/* Before next_addr itself is deleted: it bounds the node records. */
-	ls_storage_delete_coord_nodes();
-	ls_storage_delete_tombs();
+	/* Those found, not those below next_addr: it may be lost or damaged. */
+	ls_storage_delete_subtree(KEY_COORD_NODE_ROOT);
+	ls_storage_delete_subtree(KEY_COORD_TOMB_ROOT);
 #endif
 
 	settings_delete(KEY_COMMON_ADDR);
