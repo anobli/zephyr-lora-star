@@ -74,6 +74,28 @@ devices:
 
     jmp shell -l lab=lora-star -- pytest tests/integration/cli --ls-testbed=lab.yaml
 
+Boards each behind an exporter of its own: give each a `selector`, and run
+pytest directly, it takes the leases (`client`: a client configuration):
+
+```yaml
+jumpstarter:
+  client: my-client
+devices:
+  e5-a:
+    selector: serial-id=0123
+    console: zephyr.console
+  e5-b:
+    selector: serial-id=4567
+    console: zephyr.console
+```
+
+The CLI sample enforces the duty cycle, at SF12.  For the tests, build it as
+twister does (SF7, duty cycle not enforced), and flash each board:
+
+    west build -b lora_e5_dev_board -d build/cli-e5 tests/integration/cli -- \
+        -DCONFIG_LORA_STAR_MODEM_SF=7 -DCONFIG_LORA_STAR_DUTY_CYCLE=n
+    jmp shell -l serial-id=0123 -- j zephyr flash --build-dir build/cli-e5
+
 The boards are a pool: a test takes them in the file's order, whatever it
 names its devices, and each is factory reset (then switched to the role
 the test wants) before use.  Tests needing more boards than listed, and

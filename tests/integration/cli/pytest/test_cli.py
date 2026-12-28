@@ -98,8 +98,11 @@ def test_uplink_without_ack_request(testbed):
     coord, node = testbed.coordinator(), testbed.node()
     addr = provision(coord, node)
 
-    send_id = node.get('send 0x0000 0102', 'id')
-    node.event(rf'send id={send_id} result=ok')
+    # Nothing sends it again: one is lost if the coordinator, just booted,
+    # is sending a HELLO meanwhile.
+    for _ in range(3):
+        send_id = node.get('send 0x0000 0102', 'id')
+        node.event(rf'send id={send_id} result=ok')
     coord.event(rf'rx type=data src={addr} .* ack_req=no len=2 data=0102')
 
 
@@ -200,9 +203,11 @@ def test_raw_frames(testbed):
     coord.cmd('raw rx on')
     coord.cmd('stats reset')
 
-    node.cmd('raw tx 0102ff')
+    # One may be lost: see test_uplink_without_ack_request().
+    for _ in range(3):
+        node.cmd('raw tx 0102ff')
     coord.event(r'raw rssi=-?\d+ snr=-?\d+ len=3 data=0102ff')
-    assert coord.get('stats', 'rx_malformed') == '1', 'too short to be a frame'
+    assert coord.get('stats', 'rx_malformed') != '0', 'too short to be a frame'
 
 
 @pytest.mark.needs_debug

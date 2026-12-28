@@ -3,7 +3,7 @@
 
 """Steps many tests share, through the CLI's output contract."""
 
-from .device import Device
+from .device import CommandError, Device
 
 ADDR = r'(0x[0-9a-f]{4})'
 EUI = r'([0-9a-f]{16})'
@@ -36,13 +36,19 @@ def provision(coord: Device, node: Device, key: str = DEFAULT_KEY) -> str:
     """Give both the same key and register the node, without pairing
     (needs_debug).  Returns the address the node got on joining.
     """
+    # Registered first: once it has the key, the node may join by itself.
+    eui = node.get('eui', 'eui')
+    addr = coord.get(f'nodes add {eui}', 'addr')
     kcv = node.get(f'netkey {key}', 'kcv')
     # Setting a key drops every session: only when it differs.
     if coord.get('state', 'netkey') != kcv:
         coord.cmd(f'netkey {key}')
-    eui = node.get('eui', 'eui')
-    addr = coord.get(f'nodes add {eui}', 'addr')
-    node.cmd('join')
+    try:
+        node.cmd('join')
+    except CommandError as e:
+        # Already joining by itself: that one reports the same way.
+        if e.name != 'EBUSY':
+            raise
     assert node.event(rf'join result=ok addr={ADDR}').group(1) == addr
     coord.event(rf'node_join addr={addr} eui={eui}')
     return addr
