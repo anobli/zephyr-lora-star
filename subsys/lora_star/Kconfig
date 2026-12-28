@@ -336,28 +336,16 @@ config LORA_STAR_NVM
 	default y
 	select CRC
 	help
-	  Keep the airtime of the last hour across reboots, with the time
-	  it was saved at (see lora_star/nvm.h): else each reboot gives a
-	  fresh hourly budget, and a device rebooting over and over sends
-	  without limit. Needs CONFIG_RTC=y and an RTC that keeps time
-	  across resets: DT chosen lora-star,rtc, else alias rtc (the build
-	  fails without). While it is not set, the airtime starts from
-	  nothing at boot.
+	  Keep the airtime of the last hour across reboots (see
+	  lora_star/nvm.h): else each reboot gives a fresh hourly budget,
+	  and a device rebooting over and over sends without limit.  It is
+	  restored as if no time went by while off.  Optional: with
+	  CONFIG_RTC=y and an RTC whose time is set (DT chosen
+	  lora-star,rtc, else alias rtc), the time off counts.
 	  This option is about the duty cycle: the role, the network key
 	  and the paired nodes are always kept, in Settings.
 
 if LORA_STAR_NVM
-
-config LORA_STAR_NVM_RTC_INIT
-	bool "Set the RTC if it is not set"
-	default y
-	help
-	  Only the time elapsed matters: an RTC not set (first power-up, a
-	  power loss without backup battery) is set to 2000-01-01 at boot,
-	  the airtime then starting from nothing. Disable if the application
-	  sets it before ls_init(). An application that sets it later must
-	  not set it back: a record ahead of the RTC is dropped at the next
-	  boot.
 
 DT_CHOSEN_LS_BBRAM := lora-star,bbram
 DT_CHOSEN_LS_RETENTION := lora-star,retention

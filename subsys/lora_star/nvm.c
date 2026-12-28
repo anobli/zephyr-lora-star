@@ -116,21 +116,24 @@ void ls_nvm_dc_encode(const struct ls_dc *dc, const enum ls_dc_band *bands, size
 bool ls_nvm_dc_decode(const struct ls_nvm_dc_rec *rec, int64_t now, uint32_t now_s,
 		      struct ls_dc *dc)
 {
-	uint32_t off_min;
+	uint32_t off_min = 0;
 
 	if (rec->version != DC_REC_VERSION || rec->group != LS_NVM_GROUP_DC ||
 	    rec->len != sizeof(*rec) || rec->bands != LS_NVM_DC_BANDS ||
-	    rec->crc != ls_nvm_rec_crc(rec) || now_s < rec->time_s) {
+	    rec->crc != ls_nvm_rec_crc(rec)) {
 		return false;
 	}
 
 	/*
 	 * Whole minutes off, one less: the dc minutes and the RTC's are out
 	 * of phase by up to a minute, so the airtime stays (up to) a minute
-	 * longer rather than shorter.
+	 * longer rather than shorter.  Not known (no time then or now, the
+	 * RTC set back): as if none, the airtime stays the longest.
 	 */
-	off_min = (now_s - rec->time_s) / 60U;
-	off_min = off_min > 0 ? off_min - 1 : 0;
+	if (rec->time_s != LS_NVM_TIME_NONE && now_s > rec->time_s) {
+		off_min = (now_s - rec->time_s) / 60U;
+		off_min = off_min > 0 ? off_min - 1 : 0;
+	}
 
 	for (size_t j = 0; j < LS_NVM_DC_BANDS; j++) {
 		if (rec->b[j].band >= LS_DC_BAND_COUNT) {
@@ -152,10 +155,6 @@ bool ls_nvm_dc_decode(const struct ls_nvm_dc_rec *rec, int64_t now, uint32_t now
 }
 
 #ifdef CONFIG_LORA_STAR_NVM
-
-#ifndef CONFIG_RTC
-#error "CONFIG_LORA_STAR_NVM (default y) needs CONFIG_RTC=y and an RTC: the duty cycle kept across reboots"
-#endif
 
 /*
  * Backends
@@ -313,62 +312,26 @@ int ls_nvm_set_backend(const struct ls_nvm_backend *be)
 
 #if DT_HAS_CHOSEN(lora_star_rtc)
 #define LS_RTC_NODE DT_CHOSEN(lora_star_rtc)
-#elif DT_NODE_EXISTS(DT_ALIAS(rtc))
-#define LS_RTC_NODE DT_ALIAS(rtc)
 #else
-#error "CONFIG_LORA_STAR_NVM needs an RTC: DT chosen lora-star,rtc or alias rtc"
+#define LS_RTC_NODE DT_ALIAS(rtc)
 #endif
 
-static const struct device *const rtc_dev = DEVICE_DT_GET(LS_RTC_NODE);
-
-/* RTC time in seconds since 1970; -ENODATA if not set. */
-static int ls_nvm_rtc_now_s(uint32_t *now_s)
+/* RTC time in seconds since 1970; LS_NVM_TIME_NONE if there is none. */
+static uint32_t ls_nvm_rtc_now_s(void)
 {
+#if defined(CONFIG_RTC) && DT_NODE_HAS_STATUS_OKAY(LS_RTC_NODE)
+	const struct device *const rtc_dev = DEVICE_DT_GET(LS_RTC_NODE);
 	struct rtc_time rt;
 	int64_t t;
-	int ret;
 
-	if (!device_is_ready(rtc_dev)) {
-		return -ENODEV;
-	}
-	ret = rtc_get_time(rtc_dev, &rt);
-	if (ret < 0) {
-		return ret;
+	if (!device_is_ready(rtc_dev) || rtc_get_time(rtc_dev, &rt) < 0) {
+		return LS_NVM_TIME_NONE;
 	}
 	t = timeutil_timegm64(rtc_time_to_tm(&rt));
-	if (t < 0 || t > UINT32_MAX) {
-		return -ERANGE;
-	}
-	*now_s = (uint32_t)t;
-	return 0;
-}
-
-/* Set the RTC if it is not set (CONFIG_LORA_STAR_NVM_RTC_INIT): 0 if it is now. */
-static int ls_nvm_rtc_init(void)
-{
-	/* 2000-01-01 00:00:00, a Saturday. */
-	static const struct rtc_time epoch = {
-		.tm_year = 100,
-		.tm_mon = 0,
-		.tm_mday = 1,
-		.tm_wday = 6,
-		.tm_yday = 0,
-		.tm_isdst = -1,
-	};
-	uint32_t now_s;
-	int ret = ls_nvm_rtc_now_s(&now_s);
-
-	if (ret != -ENODATA || !IS_ENABLED(CONFIG_LORA_STAR_NVM_RTC_INIT)) {
-		return ret;
-	}
-	ret = rtc_set_time(rtc_dev, &epoch);
-	if (ret < 0) {
-		LOG_ERR("RTC not set: %d", ret);
-		return ret;
-	}
-	LOG_INF("RTC was not set: set to 2000-01-01");
-	/* Not set until now: nothing stored can be aged. */
-	return -ENODATA;
+	return t > 0 && t <= UINT32_MAX ? (uint32_t)t : LS_NVM_TIME_NONE;
+#else
+	return LS_NVM_TIME_NONE;
+#endif
 }
 
 /*
@@ -386,8 +349,6 @@ static struct {
 	/* The frame being sent is in the record already. */
 	bool pre_stored;
 	uint32_t stores;
-	/* Warned once that the RTC is not set. */
-	bool rtc_warned;
 } dc_nvm;
 
 static struct ls_ctx *timer_ctx;
@@ -423,38 +384,54 @@ static uint32_t ls_nvm_guard_ms(enum ls_dc_band band)
 #endif
 }
 
+static void ls_nvm_save_timer_cb(struct k_timer *timer);
+static K_TIMER_DEFINE(save_timer, ls_nvm_save_timer_cb, NULL);
+
+/*
+ * The record last stored has airtime and no time: the next boot cannot age
+ * it, so it is stored again as it ages, else a device rebooting within the
+ * hour would never get the airtime back.
+ */
+static bool ls_nvm_must_age(void)
+{
+	if (!dc_nvm.last_valid || dc_nvm.last.time_s != LS_NVM_TIME_NONE) {
+		return false;
+	}
+	for (size_t j = 0; j < LS_NVM_DC_BANDS; j++) {
+		for (uint32_t k = 0; k < LS_NVM_DC_SLOTS; k++) {
+			if (dc_nvm.last.b[j].slot[k] != 0) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
 /*
  * Store the airtime of the kept bands at dc time now, x_ms more on x_band
  * (the frame about to go out; LS_DC_BAND_COUNT: none).  0; -EAGAIN if
- * nothing can be kept (no RTC time, no backend); the backend's error.
+ * nothing can be kept (no backend); the backend's error.
  */
 static int ls_nvm_dc_store_x(struct ls_ctx *ctx, int64_t now, enum ls_dc_band x_band, uint32_t x_ms)
 {
 	enum ls_dc_band bands[LS_NVM_DC_BANDS];
 	struct ls_nvm_dc_rec rec;
 	uint32_t minute = (uint32_t)(now / MINUTE_MS);
-	uint32_t now_s;
 	int ret;
 
 	if (backend == NULL) {
 		return -EAGAIN;
 	}
-	ret = ls_nvm_rtc_now_s(&now_s);
-	if (ret < 0) {
-		/* Without the time, a record could not be aged: none. */
-		if (!dc_nvm.rtc_warned) {
-			dc_nvm.rtc_warned = true;
-			LOG_WRN("No RTC time (%d): the duty cycle is not kept across reboots", ret);
-		}
-		return -EAGAIN;
-	}
-	ls_nvm_dc_encode_x(&ctx->_dc, bands, ls_nvm_kept_bands(ctx, bands), now, now_s, x_band,
-			   x_ms, &rec);
+	ls_nvm_dc_encode_x(&ctx->_dc, bands, ls_nvm_kept_bands(ctx, bands), now, ls_nvm_rtc_now_s(),
+			   x_band, x_ms, &rec);
 	/*
-	 * The same slots in the same dc minute: the record stored restores
-	 * as much. (A later minute moves the slots' ages: written again.)
+	 * The same slots in the same dc minute, or both without the time:
+	 * the record stored restores as much. (With the time, a later minute
+	 * moves the slots' ages: written again.)
 	 */
-	if (dc_nvm.last_valid && minute == dc_nvm.last_minute &&
+	if (dc_nvm.last_valid &&
+	    (minute == dc_nvm.last_minute ||
+	     (rec.time_s == LS_NVM_TIME_NONE && dc_nvm.last.time_s == LS_NVM_TIME_NONE)) &&
 	    memcmp(rec.b, dc_nvm.last.b, sizeof(rec.b)) == 0) {
 		ret = 0;
 	} else {
@@ -471,6 +448,10 @@ static int ls_nvm_dc_store_x(struct ls_ctx *ctx, int64_t now, enum ls_dc_band x_
 	}
 	dc_nvm.dirty = false;
 	memset(dc_nvm.unsaved_ms, 0, sizeof(dc_nvm.unsaved_ms));
+	/* (On flash, the timer runs anyway.) */
+	if (backend->ram_like && ls_nvm_must_age()) {
+		k_timer_start(&save_timer, K_MINUTES(LS_NVM_DC_SLOT_MIN), K_NO_WAIT);
+	}
 	return 0;
 }
 
@@ -479,18 +460,18 @@ static int ls_nvm_dc_store(struct ls_ctx *ctx)
 	return ls_nvm_dc_store_x(ctx, ls_dc_now(), LS_DC_BAND_COUNT, 0);
 }
 
-static void ls_nvm_save_timer_cb(struct k_timer *timer);
-static K_TIMER_DEFINE(save_timer, ls_nvm_save_timer_cb, NULL);
-
 static void ls_nvm_save_fn(struct ls_ctx *ctx, void *arg)
 {
 	ARG_UNUSED(arg);
-	if (dc_nvm.dirty) {
+	if (dc_nvm.dirty || ls_nvm_must_age()) {
 		(void)ls_nvm_dc_store(ctx);
 	}
 }
 
-/* Flash: every CONFIG_LORA_STAR_NVM_FLASH_SAVE_MIN minutes, in the thread. */
+/*
+ * In the thread.  Flash: every CONFIG_LORA_STAR_NVM_FLASH_SAVE_MIN minutes;
+ * RAM: while the record must age, started again by each store.
+ */
 static void ls_nvm_save_timer_cb(struct k_timer *timer)
 {
 	if (timer_ctx == NULL || ls_post_call(timer_ctx, ls_nvm_save_fn, NULL) < 0) {
@@ -499,7 +480,9 @@ static void ls_nvm_save_timer_cb(struct k_timer *timer)
 		return;
 	}
 #ifdef CONFIG_LORA_STAR_NVM_FLASH_SAVE_MIN
-	k_timer_start(timer, K_MINUTES(CONFIG_LORA_STAR_NVM_FLASH_SAVE_MIN), K_NO_WAIT);
+	if (!backend->ram_like) {
+		k_timer_start(timer, K_MINUTES(CONFIG_LORA_STAR_NVM_FLASH_SAVE_MIN), K_NO_WAIT);
+	}
 #endif
 }
 
@@ -508,7 +491,7 @@ void ls_nvm_boot(struct ls_ctx *ctx)
 	enum ls_dc_band bands[LS_NVM_DC_BANDS];
 	struct ls_nvm_dc_rec rec;
 	int64_t now = ls_dc_now();
-	uint32_t now_s = 0;
+	uint32_t now_s = ls_nvm_rtc_now_s();
 	bool charged = false;
 	size_t n;
 	int ret;
@@ -524,24 +507,15 @@ void ls_nvm_boot(struct ls_ctx *ctx)
 		return;
 	}
 
-	ret = ls_nvm_rtc_init();
-	if (ret == 0) {
-		ret = ls_nvm_rtc_now_s(&now_s);
-	}
-	if (ret < 0) {
-		dc_nvm.rtc_warned = !IS_ENABLED(CONFIG_LORA_STAR_NVM_RTC_INIT);
-		LOG_WRN("No RTC time (%d): the duty cycle starts from nothing", ret);
-		/* Stored once the RTC is set (flash: by the timer). */
-		goto start_timer;
+	if (now_s == LS_NVM_TIME_NONE) {
+		LOG_INF("No RTC time: the time off counts as none");
 	}
 
 	ret = backend->load(LS_NVM_GROUP_DC, &rec, sizeof(rec), backend->user_data);
 	if (ret == -ENOENT) {
 		LOG_INF("No duty cycle stored: it starts from nothing");
 	} else if (ret < 0 || !ls_nvm_dc_decode(&rec, now, now_s, &ctx->_dc)) {
-		LOG_WRN("Duty cycle stored damaged or ahead of the RTC (%d): "
-			"it starts from nothing",
-			ret);
+		LOG_WRN("Duty cycle stored damaged (%d): it starts from nothing", ret);
 		memset(&ctx->_dc, 0, sizeof(ctx->_dc));
 	}
 
@@ -571,10 +545,6 @@ void ls_nvm_boot(struct ls_ctx *ctx)
 	}
 	if (charged) {
 		(void)ls_nvm_dc_store(ctx);
-	}
-start_timer:
-	if (backend->ram_like) {
-		return;
 	}
 #ifdef CONFIG_LORA_STAR_NVM_FLASH_SAVE_MIN
 	k_timer_start(&save_timer, K_MINUTES(CONFIG_LORA_STAR_NVM_FLASH_SAVE_MIN), K_NO_WAIT);
@@ -672,7 +642,7 @@ int ls_nvm_flush(struct ls_ctx *ctx)
 {
 	int ret = ls_call_sync(ctx, ls_nvm_flush_fn, NULL);
 
-	/* No RTC time, no backend: nothing can be kept, not an error. */
+	/* No backend: nothing can be kept, not an error. */
 	return ret == -EAGAIN ? 0 : ret;
 }
 

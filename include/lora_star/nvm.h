@@ -23,17 +23,21 @@
  * gives (@c CONFIG_LORA_STAR_NVM_BACKEND_CUSTOM).
  *
  * The duty cycle (group @ref LS_NVM_GROUP_DC) is its first group: the
- * airtime of the last hour is kept with the time it was saved at, read
- * from an RTC (DT chosen @c lora-star,rtc, else alias @c rtc), so that
- * the time spent off counts.  A RAM-like backend stores the record before
+ * airtime of the last hour is kept, and restored as if no time went by
+ * while the device was off: never more is sent than allowed, and at worst
+ * the airtime is back an hour after the boot.  With an RTC (optional: DT
+ * chosen @c lora-star,rtc, else alias @c rtc) whose time is set, the time
+ * spent off counts.  Without it, the record is stored again as it ages.
+ *
+ * A RAM-like backend stores the record before
  * each frame goes out.  On flash, the record is stored every
  * @c CONFIG_LORA_STAR_NVM_FLASH_SAVE_MIN minutes if it changed, and as
  * soon as @c CONFIG_LORA_STAR_NVM_FLASH_GUARD_PERCENT of the limit went
  * unsaved; each boot then counts that much airtime as spent (a reboot
  * loses less), and stores it.
  *
- * The airtime starts from nothing (warning logged) if the RTC is not set,
- * reads earlier than the record, or the record is missing or damaged.
+ * The airtime starts from nothing if the record is missing (the backend
+ * lost its power, say) or damaged (warning logged).
  */
 
 /** Groups of state kept across reboots. */
@@ -116,7 +120,7 @@ struct ls_ctx;
  * an ISR or the system work queue: not from a fatal error handler.
  *
  * @param ctx  LoRa Star context.
- * @return 0 (also if nothing is kept: no RTC time, no backend), the
+ * @return 0 (also if nothing is kept: no backend), the
  *         backend's error, -ENODEV if ls_init() was not called,
  *         -EWOULDBLOCK from an ISR, -EDEADLK from the system work queue.
  */
