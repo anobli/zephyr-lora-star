@@ -1,0 +1,24 @@
+# Copyright (c) 2026 Alexandre Bailon <abailon@baylibre.com>
+# SPDX-License-Identifier: Apache-2.0
+
+common:
+  tags:
+    - lora_star
+    - lora_udp
+  platform_allow:
+    - native_sim
+    - native_sim/native/64
+  integration_platforms:
+    - native_sim
+tests:
+  lora_star.drivers.lora_udp: {}
+  lora_star.drivers.lora_udp.link_quality:
+    extra_configs:
+      - CONFIG_TEST_LORA_UDP_RSSI=-97
+      - CONFIG_TEST_LORA_UDP_SNR=-7
+      - CONFIG_NATIVE_EXTRA_CMDLINE_ARGS="--seed-random --lora-udp-port=47101
+        --lora-udp-rssi=-97 --lora-udp-snr=-7"
+  lora_star.drivers.lora_udp.bad_group:
+    extra_configs:
+      - CONFIG_TEST_LORA_UDP_EXPECT_INIT_FAIL=y
+      - CONFIG_NATIVE_EXTRA_CMDLINE_ARGS="--lora-udp-group=10.0.0.1"

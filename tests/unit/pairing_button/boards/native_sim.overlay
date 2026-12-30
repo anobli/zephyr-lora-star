@@ -1,0 +1,16 @@
+/*
+ * Copyright (c) 2026 Alexandre Bailon <abailon@baylibre.com>
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+/ {
+	fake_lora: lora {
+		compatible = "zephyr,fake-lora";
+		status = "okay";
+	};
+
+	pairing_button: pairing-button {
+		compatible = "zephyr,ls-pairing-button";
+		gpios = <&gpio0 5 GPIO_ACTIVE_HIGH>;
+	};
+};

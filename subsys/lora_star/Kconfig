@@ -1,0 +1,583 @@
+# Copyright (c) 2026 Alexandre Bailon <abailon@baylibre.com>
+# SPDX-License-Identifier: Apache-2.0
+
+menu "LoRa Star Protocol"
+
+config LORA_STAR
+	bool "LoRa Star protocol library"
+	depends on LORA
+	depends on MBEDTLS
+	depends on MBEDTLS_BUILTIN
+	depends on PSA_CRYPTO
+	depends on SETTINGS
+	depends on ENTROPY_GENERATOR
+	select PSA_WANT_ALG_ECDH
+	select PSA_WANT_ECC_MONTGOMERY_255
+	select PSA_WANT_KEY_TYPE_ECC_KEY_PAIR_GENERATE
+	select PSA_WANT_KEY_TYPE_ECC_KEY_PAIR_IMPORT
+	select PSA_WANT_KEY_TYPE_ECC_KEY_PAIR_EXPORT
+	select PSA_WANT_ALG_HKDF
+	select PSA_WANT_ALG_SHA_256
+	select PSA_WANT_KEY_TYPE_DERIVE
+	select PSA_WANT_ALG_CTR
+	select PSA_WANT_KEY_TYPE_AES
+	select PSA_WANT_ALG_CMAC
+	help
+	  Enable the LoRa Star custom star-topology protocol library.
+	  The Settings subsystem handles persistent state; choose a backend
+	  (CONFIG_SETTINGS_ZMS, CONFIG_SETTINGS_NVS, …) in your application.
+
+if LORA_STAR
+
+choice LORA_STAR_ROLE
+	prompt "LoRa Star device role"
+	default LORA_STAR_ROLE_COORDINATOR
+	help
+	  Select which role(s) this device builds.  Exactly one coordinator
+	  runs per network; every other device pairs with it as a node.
+
+config LORA_STAR_ROLE_COORDINATOR
+	bool "Coordinator role"
+	select LORA_STAR_COORDINATOR
+	help
+	  Build only the coordinator state machine.
+
+config LORA_STAR_ROLE_NODE
+	bool "Node role"
+	depends on HWINFO
+	select LORA_STAR_NODE
+	help
+	  Build only the node state machine.
+
+config LORA_STAR_ROLE_DUAL
+	bool "Dual role (coordinator + node)"
+	depends on HWINFO
+	select LORA_STAR_COORDINATOR
+	select LORA_STAR_NODE
+	help
+	  Build both the coordinator and node state machines into the same
+	  firmware image.  Useful for test rigs where the active role is
+	  chosen at runtime.
+
+endchoice
+
+config LORA_STAR_COORDINATOR
+	bool
+	depends on LORA
+	help
+	  Include the coordinator state machine.  Exactly one device in the
+	  network runs as coordinator.  Enabled via LORA_STAR_ROLE.
+
+config LORA_STAR_NODE
+	bool
+	depends on LORA
+	depends on HWINFO
+	help
+	  Include the node state machine.  Enabled via LORA_STAR_ROLE.
+
+config LORA_STAR_PAIRING
+	bool "Enable pairing support"
+	depends on (LORA_STAR_COORDINATOR || LORA_STAR_NODE)
+	help
+	  Include logic for pairing a node with a coordinator
+	  securely by using asymetric encryption for exchanging
+	  the network key.
+
+if LORA_STAR_PAIRING
+
+config LORA_STAR_PAIRING_WINDOW_S
+	int "Pairing window duration (seconds)"
+	default 10
+
+config LORA_STAR_PAIRING_RSSI_THRESHOLD_DBM
+	int "Minimum RSSI for PAIR_REQ acceptance (dBm)"
+	default -60
+
+config LORA_STAR_PAIRING_CRYPTO_GUARD_MS
+	int "Extra guard time for coordinator ECDH processing during pairing (ms)"
+	default 1000
+	help
+	  After transmitting a PAIR_REQ the node waits for a PAIR_ACCEPT for
+	  airtime(PAIR_ACCEPT) + ACK_GUARD_MS + this value, at the pairing SF
+	  (7).  The extra guard covers the coordinator's ECDH key agreement
+	  computation, which takes 200-500 ms in software on a typical
+	  Cortex-M MCU.  The join that follows pairing, at the same SF, waits
+	  for its JOIN_ACCEPT as long (key derivation, flash write).  Increase
+	  if pairing consistently times out on slow hardware.
+
+config LORA_STAR_PAIRING_BUTTON
+	bool "GPIO-triggered pairing button"
+	depends on GPIO && DT_HAS_ZEPHYR_LS_PAIRING_BUTTON_ENABLED
+	help
+	  Start pairing from a devicetree-configured GPIO button, with no
+	  application code required: the coordinator opens a pairing window
+	  and the node broadcasts a PAIR_REQ when the button is pressed.
+	  Requires a devicetree node with compatible = "lora_star,pairing-button"
+	  and a "gpios" phandle to the button GPIO.
+
+endif
+
+config LORA_STAR_DEFAULT_NETWORK_KEY
+	bool "Use a compile-time default network key"
+	help
+	  When enabled, the stack loads LORA_STAR_DEFAULT_NETWORK_KEY_VALUE as
+	  the network key on every boot if Settings contains no persisted key.
+	  Useful for fixed deployments where all devices share a pre-configured
+	  key without going through the pairing procedure.  The Settings key
+	  always takes precedence when present.
+
+if LORA_STAR_DEFAULT_NETWORK_KEY
+
+config LORA_STAR_DEFAULT_NETWORK_KEY_VALUE
+	string "Default network key (32 lowercase hex characters)"
+	default "00112233445566778899aabbccddeeff"
+	help
+	  16-byte network key encoded as exactly 32 lowercase hexadecimal
+	  characters.  Change this value to a secret key before deploying.
+
+endif # LORA_STAR_DEFAULT_NETWORK_KEY
+
+config LORA_STAR_MAX_NODES
+	int "Maximum number of paired nodes (coordinator)"
+	default 16
+	depends on LORA_STAR_COORDINATOR
+	help
+	  Size of the in-RAM node table.  Each entry is ~30 bytes.
+
+config LORA_STAR_COORD_HELLO_COUNT
+	int "Number of boot HELLO broadcasts (coordinator)"
+	default 3
+	depends on LORA_STAR_COORDINATOR
+	help
+	  On startup the coordinator broadcasts a network-key-signed HELLO this
+	  many times so an already-paired node currently listening learns its
+	  session is gone and re-runs the join handshake (see
+	  lora_star/join.h). Best-effort: a node that is asleep or
+	  duty-cycled at boot time won't see it — it recovers instead the next
+	  time it transmits and gets a SESSION_UNKNOWN notice back.
+
+config LORA_STAR_COORD_HELLO_INTERVAL_MS
+	int "Delay between boot HELLO broadcasts (ms)"
+	default 2000
+	depends on LORA_STAR_COORDINATOR
+
+menu "Joining again"
+	depends on LORA_STAR_NODE
+
+config LORA_STAR_REJOIN_AFTER_TIMEOUTS
+	int "Uplinks without ACK in a row after which a node joins again"
+	default 3
+	range 1 255
+	help
+	  The coordinator may have lost the node's session without the node
+	  hearing about it (its SESSION_UNKNOWN lost): after this many
+	  uplinks in a row time out, the node joins again.
+
+config LORA_STAR_REJOIN_MIN_INTERVAL_S
+	int "Least time between two joins started for timeouts (s)"
+	default 900
+	help
+	  Bounds the airtime a node out of range spends on joins.
+
+config LORA_STAR_HELLO_REJOIN_SPREAD_S
+	int "A node joins within this time after a COORD_HELLO (s)"
+	default 180
+	range 0 3600
+	help
+	  After a coordinator reboot, every node joins again: each waits a
+	  random delay of up to this, so that their JOIN_REQs do not
+	  collide and the coordinator's duty cycle can answer them.
+
+config LORA_STAR_JOIN_RETRY
+	bool "Join again while the node has no session"
+	default y
+	help
+	  A node with the network key but no session (its join failed: at
+	  boot, after pairing, ...) joins again, one JOIN_REQ at a time:
+	  first after a random delay of up to LORA_STAR_JOIN_RETRY_FIRST_S,
+	  then after it, doubled each time up to LORA_STAR_JOIN_RETRY_MAX_S
+	  (each +/-25%), for LORA_STAR_JOIN_RETRY_FAST_S; then every
+	  LORA_STAR_JOIN_RETRY_SLOW_S.  The retries stop once the node has a
+	  session, pairs, or loses its network key (or its session is
+	  cleared).  Without it, a node without a session joins again only
+	  on a COORD_HELLO.
+
+config LORA_STAR_JOIN_RETRY_FIRST_S
+	int "Join retry: first delay (s)"
+	default 30
+	range 1 3600
+	depends on LORA_STAR_JOIN_RETRY
+
+config LORA_STAR_JOIN_RETRY_MAX_S
+	int "Join retry: longest delay of the first phase (s)"
+	default 480
+	range 1 3600
+	depends on LORA_STAR_JOIN_RETRY
+
+config LORA_STAR_JOIN_RETRY_FAST_S
+	int "Join retry: length of the first phase (s)"
+	default 900
+	range 0 86400
+	depends on LORA_STAR_JOIN_RETRY
+
+config LORA_STAR_JOIN_RETRY_SLOW_S
+	int "Join retry: delay after the first phase (s, 0: no more retries)"
+	default 3600
+	range 0 86400
+	depends on LORA_STAR_JOIN_RETRY
+
+config LORA_STAR_JOIN_RETRY_DC_MAX_PERCENT
+	int "Join retry: skipped above this use of the duty cycle (%)"
+	default 50
+	range 1 100
+	depends on LORA_STAR_JOIN_RETRY
+	help
+	  With LORA_STAR_DUTY_CYCLE, a retry waits while more than this
+	  share of the hourly limit is used: the rest is kept for the
+	  frames of the session to come (ACKs to downlinks).
+
+endmenu # Joining again
+
+config LORA_STAR_SESSION_UNKNOWN_COOLDOWN_MS
+	int "Minimum time between SESSION_UNKNOWN notices to the same node (ms)"
+	default 5000
+	depends on LORA_STAR_COORDINATOR
+	help
+	  Rate-limits the coordinator's reactive "no active session, please
+	  join" notice sent when a known node's DATA/ACK cannot be verified
+	  (see lora_star/join.h). Bounds how often a spoofed SRC address can
+	  force a legitimate node into repeated join traffic.
+
+config LORA_STAR_ACK_GUARD_MS
+	int "Guard time added to the ACK timeout on top of computed airtime (ms)"
+	default 100
+	help
+	  After transmitting a DATA frame, the node waits for an ACK for
+	  airtime(data) + airtime(ack) + this guard.  The guard covers the
+	  receiver's processing and TX-switch latency.
+
+config LORA_STAR_TX_MAX_RETRIES
+	int "Maximum uplink retries before reporting failure"
+	range 0 7
+	default 3
+	help
+	  At most 7: a receiver acknowledges up to LS_MAX_REACKS copies
+	  of a frame.
+
+config LORA_STAR_TX_RETRY_BACKOFF_MS
+	int "Base backoff between retries (ms); uniform jitter [0,base) added"
+	default 500
+
+config LORA_STAR_DOWNLINK_MAX_ATTEMPTS
+	int "Uplinks a downlink waits for its confirmation on"
+	default 4
+	range 1 255
+	depends on LORA_STAR_COORDINATOR
+	help
+	  A downlink (ls_coord_send()) not confirmed after this many
+	  uplinks of its node, carried on their ACKs or not, ends with
+	  -ETIMEDOUT.
+
+menu "Duty cycle"
+
+config LORA_STAR_DUTY_CYCLE
+	bool "Keep within the EU868 duty cycle"
+	default y
+	help
+	  Refuse (-EAGAIN) a frame that would take the device over its
+	  hourly airtime limit on the band it sends on: with the
+	  default sub-bands, 1 % for a node and 10 % for the coordinator.
+	  The airtime is counted either way (see ls_dc_get()).  Disable
+	  only for tests.
+
+config LORA_STAR_DC_COORD_RESERVE_PERCENT
+	int "Share of the coordinator's limit kept for its replies (%)"
+	default 20
+	range 0 90
+	depends on LORA_STAR_COORDINATOR
+	help
+	  The coordinator's own sends, and the downlinks its ACKs carry, must
+	  leave this much of its hourly limit free: its ACKs, JOIN_ACCEPTs
+	  and PAIR_ACCEPTs use it.
+
+config LORA_STAR_DC_NOTICE_PERCENT
+	int "Most of the coordinator's limit its notices may take (%)"
+	default 10
+	range 1 100
+	depends on LORA_STAR_COORDINATOR
+	help
+	  Bounds the airtime of SESSION_UNKNOWN and COORD_HELLO, which
+	  frames from others trigger.
+
+config LORA_STAR_DC_LOW_PERCENT
+	int "Duty cycle used above which the level is LOW (%)"
+	default 80
+	range 1 100
+	help
+	  ls_dc_get() reports LS_DC_LOW once this share of the hourly
+	  airtime limit is used.
+
+config LORA_STAR_DC_OK_PERCENT
+	int "Duty cycle used below which the level is OK again (%)"
+	default 70
+	range 0 99
+	help
+	  Once LOW, the level goes back to OK only below this share of the
+	  limit, so that it does not change back and forth around
+	  CONFIG_LORA_STAR_DC_LOW_PERCENT. Must be below it.
+
+config LORA_STAR_MAX_DC_WATCHERS
+	int "Most duty-cycle level callbacks registered at once"
+	default 2
+	range 1 16
+
+config LORA_STAR_NVM
+	bool "Keep the duty cycle across reboots"
+	default y
+	select CRC
+	help
+	  Keep the airtime of the last hour across reboots (see
+	  lora_star/nvm.h): else each reboot gives a fresh hourly budget,
+	  and a device rebooting over and over sends without limit.  It is
+	  restored as if no time went by while off.  Optional: with
+	  CONFIG_RTC=y and an RTC whose time is set (DT chosen
+	  lora-star,rtc, else alias rtc), the time off counts.
+	  This option is about the duty cycle: the role, the network key
+	  and the paired nodes are always kept, in Settings.
+
+if LORA_STAR_NVM
+
+DT_CHOSEN_LS_BBRAM := lora-star,bbram
+DT_CHOSEN_LS_RETENTION := lora-star,retention
+
+choice LORA_STAR_NVM_BACKEND
+	prompt "Storage of the state kept across reboots"
+	default LORA_STAR_NVM_BACKEND_AUTO
+
+config LORA_STAR_NVM_BACKEND_AUTO
+	bool "Battery-backed RAM if the board names one, else flash"
+	help
+	  BBRAM if DT chosen lora-star,bbram names one and CONFIG_BBRAM=y,
+	  else flash (Settings).
+
+config LORA_STAR_NVM_BACKEND_BBRAM
+	bool "Battery-backed RAM (DT chosen lora-star,bbram)"
+	depends on BBRAM
+	depends on $(dt_chosen_enabled,$(DT_CHOSEN_LS_BBRAM))
+
+config LORA_STAR_NVM_BACKEND_RETENTION
+	bool "Retained RAM (DT chosen lora-star,retention)"
+	depends on RETENTION
+	depends on $(dt_chosen_enabled,$(DT_CHOSEN_LS_RETENTION))
+	help
+	  A retention area: survives resets, not a power loss.
+
+config LORA_STAR_NVM_BACKEND_FLASH
+	bool "Flash (Settings)"
+
+config LORA_STAR_NVM_BACKEND_CUSTOM
+	bool "The application's (ls_nvm_set_backend())"
+
+endchoice
+
+config LORA_STAR_NVM_BBRAM
+	def_bool LORA_STAR_NVM_BACKEND_BBRAM || \
+		(LORA_STAR_NVM_BACKEND_AUTO && $(dt_chosen_enabled,$(DT_CHOSEN_LS_BBRAM)))
+	depends on BBRAM
+
+config LORA_STAR_NVM_FLASH
+	def_bool LORA_STAR_NVM_BACKEND_FLASH || \
+		(LORA_STAR_NVM_BACKEND_AUTO && !LORA_STAR_NVM_BBRAM)
+
+config LORA_STAR_NVM_BBRAM_OFFSET
+	int "Offset of the records in the battery-backed RAM (bytes)"
+	default 0
+	depends on LORA_STAR_NVM_BBRAM
+	help
+	  The records take 40 bytes from there (64 with both roles,
+	  CONFIG_LORA_STAR_ROLE_DUAL).
+
+config LORA_STAR_NVM_FLASH_SAVE_MIN
+	int "On flash: store the duty cycle every (minutes), if it changed"
+	default 15
+	range 1 60
+	depends on LORA_STAR_NVM_FLASH || LORA_STAR_NVM_BACKEND_CUSTOM
+
+config LORA_STAR_NVM_FLASH_GUARD_PERCENT
+	int "On flash: airtime counted at each boot (% of the hourly limit)"
+	default 10
+	range 1 50
+	depends on LORA_STAR_NVM_FLASH || LORA_STAR_NVM_BACKEND_CUSTOM
+	help
+	  The duty cycle is also stored as soon as this much airtime went
+	  unsaved, so a reboot loses less: each boot counts it as spent,
+	  and a device rebooting over and over runs out of airtime. A frame
+	  that would take the unsaved airtime to it is stored before it goes
+	  out: at SF12, frames longer than the guard each cost a flash write
+	  before they are sent (a few ms, more if the flash erases a page).
+
+endif # LORA_STAR_NVM
+
+endmenu # Duty cycle
+
+menu "Modem"
+
+choice LORA_STAR_UPLINK_BAND
+	prompt "Uplink sub-band: nodes send, the coordinator listens"
+	default LORA_STAR_UPLINK_BAND_G1
+	help
+	  EU868 sub-band, with its duty cycle and the frequency used in it.
+	  Every device of a network needs the same choice.
+
+config LORA_STAR_UPLINK_BAND_G1
+	bool "868.0-868.6 MHz, 1 % (868.1 MHz)"
+
+config LORA_STAR_UPLINK_BAND_G3
+	bool "869.4-869.65 MHz, 10 % (869.525 MHz)"
+
+config LORA_STAR_UPLINK_BAND_OTHER
+	bool "Other frequency"
+	help
+	  Set LORA_STAR_UPLINK_FREQUENCY by hand: another channel of a
+	  sub-band above, to keep two networks apart for instance.  Outside
+	  of them, the stack counts a 1 % duty cycle: check that the
+	  frequency allows it.  The build refuses the 0.1 % sub-bands
+	  (863-865 MHz and 868.7-869.2 MHz).
+
+endchoice
+
+config LORA_STAR_UPLINK_FREQUENCY
+	int "Uplink frequency (Hz)" if LORA_STAR_UPLINK_BAND_OTHER
+	default 869525000 if LORA_STAR_UPLINK_BAND_G3
+	default 868100000
+
+choice LORA_STAR_DOWNLINK_BAND
+	prompt "Downlink sub-band: the coordinator sends, nodes listen"
+	default LORA_STAR_DOWNLINK_BAND_G3
+	help
+	  EU868 sub-band, with its duty cycle and the frequency used in it.
+	  The coordinator answers every node: the 10 % sub-band gives it ten
+	  times the airtime of one node.
+	  Every device of a network needs the same choice.
+
+config LORA_STAR_DOWNLINK_BAND_G1
+	bool "868.0-868.6 MHz, 1 % (868.1 MHz)"
+
+config LORA_STAR_DOWNLINK_BAND_G3
+	bool "869.4-869.65 MHz, 10 % (869.525 MHz)"
+
+config LORA_STAR_DOWNLINK_BAND_OTHER
+	bool "Other frequency"
+	help
+	  Set LORA_STAR_DOWNLINK_FREQUENCY by hand: another channel of a
+	  sub-band above, to keep two networks apart for instance.  Outside
+	  of them, the stack counts a 1 % duty cycle: check that the
+	  frequency allows it.  The build refuses the 0.1 % sub-bands
+	  (863-865 MHz and 868.7-869.2 MHz).
+
+endchoice
+
+config LORA_STAR_DOWNLINK_FREQUENCY
+	int "Downlink frequency (Hz)" if LORA_STAR_DOWNLINK_BAND_OTHER
+	default 868100000 if LORA_STAR_DOWNLINK_BAND_G1
+	default 869525000
+
+config LORA_STAR_MODEM_SF
+	int "Spreading factor (lower it for tests only)"
+	range 7 12
+	default 12
+	help
+	  SF12, the longest range, is what LoRa Star is designed for: keep it
+	  in products. Tests on a simulated radio lower it so that response
+	  windows, which follow the time on air, stay short.
+
+choice LORA_STAR_CODING_RATE
+	prompt "Coding rate"
+	default LORA_STAR_CODING_RATE_4_8
+	help
+	  The coding rate of the frames this device sends. A receiver decodes
+	  either (LoRa explicit header), so both ends may differ: response
+	  windows assume 4/8 for the peer.
+
+config LORA_STAR_CODING_RATE_4_8
+	bool "4/8: most error correction (default)"
+
+config LORA_STAR_CODING_RATE_4_5
+	bool "4/5: about 20-35% less time on air, less robust"
+	help
+	  To be validated in the field before use: frames are shorter on air
+	  (more of the duty-cycle budget left) but survive less interference.
+
+endchoice
+
+config LORA_STAR_TX_POWER_DBM
+	int "LoRa TX power (dBm)"
+	default 14
+
+endmenu # Modem
+
+config LORA_STAR_MSGQ_DEPTH
+	int "Unified event queue depth"
+	default 8
+	help
+	  Number of events (received frames, TX commands, and timeout
+	  notifications) that can be buffered in the shared protocol queue.
+	  Increase if high traffic causes frames to be dropped.
+
+config LORA_STAR_MAX_FRAME_CBS
+	int "Maximum number of registered frame callbacks"
+	default 5
+	help
+	  Size of the static callback registry.  Slots are consumed by the
+	  coordinator's PAIR_REQ (while its pairing window is open) and
+	  JOIN_REQ handlers, the node's SESSION_UNKNOWN and COORD_HELLO
+	  handlers, the shell, and application handlers.  The responses to
+	  a node's own requests (PAIR_ACCEPT, JOIN_ACCEPT) take none.
+
+config LORA_STAR_THREAD_STACK_SIZE
+	int "Protocol thread stack size (bytes)"
+	default 2048
+	help
+	  Stack for the single LoRa Star protocol thread.  Must be large enough
+	  to cover the full radio TX/RX call stack including AES-CTR/CMAC and
+	  lora_send/lora_recv_async.  Increase if stack overflow is observed.
+
+config LORA_STAR_THREAD_PRIORITY
+	int "Protocol thread priority"
+	default 5
+	help
+	  Must be a preemptive priority (>= 0) so the system workqueue thread
+	  remains free to service the LoRa radio DIO1 IRQ work item while the
+	  protocol thread is blocked in lora_send().
+
+config LORA_STAR_SHELL
+	bool "LoRa Star shell commands"
+	depends on SHELL
+	default y
+	help
+	  Add a "lora_star" shell command to drive and inspect the stack by
+	  hand or from test scripts: state, network key check value, role,
+	  pairing, join, sessions, sending, statistics, factory reset.
+	  Commands end with "Done" or "Error <errno> (<NAME>): <text>", and
+	  asynchronous events print "[ls] <event> key=value ..." lines.
+
+config LORA_STAR_SHELL_DEBUG
+	bool "LoRa Star debug shell commands"
+	depends on LORA_STAR_SHELL
+	help
+	  Add commands for development and testing that a product must not
+	  ship, as they reveal or bypass the network's security:
+	    netkey show|generate|clear|<hex>  read or set the network key
+	    nodes add <eui> [addr] | del <addr>  edit the coordinator's table
+	    raw tx <hex>                      transmit bytes as they are
+	    raw rx [on|off]                   print every frame received
+	  A full-size frame takes 256 hex digits: raise SHELL_CMD_BUFF_SIZE
+	  to send one with "raw tx".
+
+module = LORA_STAR
+module-str = lora_star
+source "subsys/logging/Kconfig.template.log_config"
+
+endif # LORA_STAR
+
+endmenu

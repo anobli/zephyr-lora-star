@@ -1,0 +1,53 @@
+# Copyright (c) 2026 Alexandre Bailon <abailon@baylibre.com>
+# SPDX-License-Identifier: Apache-2.0
+
+common:
+  tags:
+    - lora_star
+  platform_allow:
+    - native_sim
+    - native_sim/native/64
+  integration_platforms:
+    - native_sim
+tests:
+  lora_star.unit.fuzz_rx.coordinator:
+    extra_configs:
+      - CONFIG_LORA_STAR_ROLE_COORDINATOR=y
+  lora_star.unit.fuzz_rx.node:
+    extra_configs:
+      - CONFIG_LORA_STAR_ROLE_NODE=y
+  # The CLI image: both roles built in, running as coordinator.
+  lora_star.unit.fuzz_rx.dual:
+    extra_configs:
+      - CONFIG_LORA_STAR_ROLE_DUAL=y
+  # The stack's default timings (retries, backoff, ACK guard), as shipped:
+  # the other scenarios shorten them to run faster.
+  lora_star.unit.fuzz_rx.coordinator.defaults:
+    extra_configs:
+      - CONFIG_LORA_STAR_ROLE_COORDINATOR=y
+      - CONFIG_LORA_STAR_TX_MAX_RETRIES=3
+      - CONFIG_LORA_STAR_TX_RETRY_BACKOFF_MS=500
+      - CONFIG_LORA_STAR_ACK_GUARD_MS=100
+  lora_star.unit.fuzz_rx.node.defaults:
+    extra_configs:
+      - CONFIG_LORA_STAR_ROLE_NODE=y
+      - CONFIG_LORA_STAR_TX_MAX_RETRIES=3
+      - CONFIG_LORA_STAR_TX_RETRY_BACKOFF_MS=500
+      - CONFIG_LORA_STAR_ACK_GUARD_MS=100
+  # Longer, with a new seed each run (printed): twister --enable-slow.
+  # native_sim draws it from its entropy: pass twister --seed <n> too, or
+  # each run repeats the last.
+  lora_star.unit.fuzz_rx.dual.long:
+    slow: true
+    timeout: 1800
+    extra_configs:
+      - CONFIG_LORA_STAR_ROLE_DUAL=y
+      - CONFIG_TEST_FUZZ_ITERATIONS=200000
+      - CONFIG_TEST_FUZZ_SEED=0
+  lora_star.unit.fuzz_rx.node.long:
+    slow: true
+    timeout: 1800
+    extra_configs:
+      - CONFIG_LORA_STAR_ROLE_NODE=y
+      - CONFIG_TEST_FUZZ_ITERATIONS=200000
+      - CONFIG_TEST_FUZZ_SEED=0

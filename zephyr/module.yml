@@ -1,0 +1,9 @@
+# Copyright (c) 2026 Alexandre Bailon <abailon@baylibre.com>
+# SPDX-License-Identifier: Apache-2.0
+
+name: lora-star
+build:
+  cmake: .
+  kconfig: Kconfig
+  settings:
+    dts_root: .

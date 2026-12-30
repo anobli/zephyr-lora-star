@@ -1,0 +1,17 @@
+# Copyright (c) 2026 Alexandre Bailon <abailon@baylibre.com>
+# SPDX-License-Identifier: Apache-2.0
+
+common:
+  tags:
+    - lora_star
+  filter: CONFIG_CSPRNG_ENABLED
+  platform_allow:
+    - native_sim
+    - native_sim/native/64
+  integration_platforms:
+    - native_sim
+tests:
+  lora_star.unit.shell: {}
+  lora_star.unit.shell.debug:
+    extra_configs:
+      - CONFIG_LORA_STAR_SHELL_DEBUG=y

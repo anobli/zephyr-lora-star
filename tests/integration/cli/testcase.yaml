@@ -1,0 +1,28 @@
+# Copyright (c) 2026 Alexandre Bailon <abailon@baylibre.com>
+# SPDX-License-Identifier: Apache-2.0
+
+common:
+  tags:
+    - lora_star
+  platform_allow:
+    - native_sim
+  integration_platforms:
+    - native_sim
+  timeout: 900
+  # Test profile: SF7 keeps response windows short.
+  extra_configs:
+    - CONFIG_LORA_STAR_MODEM_SF=7
+    # Duty cycle not enforced: these tests send freely.
+    - CONFIG_LORA_STAR_DUTY_CYCLE=n
+  harness: pytest
+tests:
+  lora_star.integration.cli:
+    harness_config:
+      pytest_root:
+        - "pytest/test_cli.py"
+  # Frames injected on, and link quality given to, the simulated radio.
+  lora_star.integration.cli.adversarial:
+    harness_config:
+      pytest_root:
+        - "pytest/test_malformed_frames.py"
+        - "pytest/test_pairing_rssi.py"

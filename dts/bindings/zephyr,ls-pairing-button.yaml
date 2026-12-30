@@ -1,0 +1,12 @@
+# Copyright (c) 2026 Alexandre Bailon <abailon@baylibre.com>
+# SPDX-License-Identifier: Apache-2.0
+
+compatible: "zephyr,ls-pairing-button"
+description: |
+  Enable and configure the button for enabling pairing process
+  for LoRa Star device or coordinator.
+
+properties:
+  gpios:
+    type: phandle-array
+    required: true

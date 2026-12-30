@@ -1,0 +1,17 @@
+# Copyright (c) 2026 Alexandre Bailon <abailon@baylibre.com>
+# SPDX-License-Identifier: Apache-2.0
+
+common:
+  tags:
+    - lora_star
+  sysbuild: true
+  platform_allow:
+    - native_sim
+  integration_platforms:
+    - native_sim
+  harness: pytest
+  harness_config:
+    pytest_root:
+      - "pytest/test_pairing.py"
+tests:
+  lora_star.integration.pairing: {}

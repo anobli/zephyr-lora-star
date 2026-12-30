@@ -1,0 +1,12 @@
+# Copyright (c) 2026 Alexandre Bailon <abailon@baylibre.com>
+# SPDX-License-Identifier: Apache-2.0
+
+config TEST_FUZZ_ITERATIONS
+	int "Frames injected per test"
+	default 5000
+
+config TEST_FUZZ_SEED
+	int "Seed of the frame generator (0: a new one each run, printed)"
+	default 1
+
+source "Kconfig.zephyr"

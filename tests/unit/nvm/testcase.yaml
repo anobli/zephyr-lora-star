@@ -1,0 +1,39 @@
+# Copyright (c) 2026 Alexandre Bailon <abailon@baylibre.com>
+# SPDX-License-Identifier: Apache-2.0
+
+common:
+  tags:
+    - lora_star
+  platform_allow:
+    - native_sim
+    - native_sim/native/64
+  integration_platforms:
+    - native_sim
+tests:
+  # No board BBRAM: flash (Settings).
+  lora_star.unit.nvm.flash: {}
+  lora_star.unit.nvm.bbram:
+    extra_args:
+      - EXTRA_DTC_OVERLAY_FILE=bbram.overlay
+    extra_configs:
+      - CONFIG_BBRAM=y
+  lora_star.unit.nvm.custom:
+    extra_configs:
+      - CONFIG_LORA_STAR_NVM_BACKEND_CUSTOM=y
+  # The RTC has no time: the time off counts as none.
+  lora_star.unit.nvm.rtc_unset.flash:
+    extra_args:
+      - TEST_RTC_UNSET=1
+  lora_star.unit.nvm.rtc_unset.bbram:
+    extra_args:
+      - TEST_RTC_UNSET=1
+      - EXTRA_DTC_OVERLAY_FILE=bbram.overlay
+    extra_configs:
+      - CONFIG_BBRAM=y
+  # No RTC at all.
+  lora_star.unit.nvm.no_rtc:
+    extra_args:
+      - EXTRA_DTC_OVERLAY_FILE=bbram.overlay
+    extra_configs:
+      - CONFIG_BBRAM=y
+      - CONFIG_RTC=n

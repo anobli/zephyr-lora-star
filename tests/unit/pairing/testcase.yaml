@@ -1,0 +1,32 @@
+# Copyright (c) 2026 Alexandre Bailon <abailon@baylibre.com>
+# SPDX-License-Identifier: Apache-2.0
+
+common:
+  tags:
+    - lora_star
+  filter: CONFIG_CSPRNG_ENABLED
+  platform_allow:
+    - native_sim
+    - native_sim/native/64
+  integration_platforms:
+    - native_sim
+tests:
+  lora_star.unit.pairing: {}
+  lora_star.unit.pairing.timeout:
+    extra_configs:
+      - CONFIG_LORA_STAR_PAIRING_WINDOW_S=2
+  lora_star.unit.pairing.dual:
+    extra_configs:
+      - CONFIG_LORA_STAR_ROLE_DUAL=y
+      - CONFIG_HWINFO=y
+  lora_star.unit.pairing.sf:
+    extra_configs:
+      - CONFIG_LORA_STAR_MODEM_SF=8
+      - CONFIG_LORA_STAR_ROLE_DUAL=y
+      - CONFIG_HWINFO=y
+  lora_star.unit.pairing.sf.timeout:
+    extra_configs:
+      - CONFIG_LORA_STAR_MODEM_SF=8
+      - CONFIG_LORA_STAR_PAIRING_WINDOW_S=2
+      - CONFIG_LORA_STAR_ROLE_DUAL=y
+      - CONFIG_HWINFO=y
